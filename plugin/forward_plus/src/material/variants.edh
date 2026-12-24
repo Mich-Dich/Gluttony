@@ -46,8 +46,8 @@ namespace forward_plus {
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // A shader of the renderer that isn't a draw (culling, tonemapping), compiled: the header, `defines`,
-    // common.glsl and `body`
+    // A shader of the renderer that isn't a draw (culling, tonemapping), compiled: the header, the
+    // contract, common.glsl and `body`
     std::result<vk::shader<GLT::platform::vulkan>, std::string> compile_plain(vk::device<GLT::platform::vulkan>& g,
         mut shaders::compiler& c, std::str body,
         std::str name, shaders::stage stage);

@@ -1,0 +1,32 @@
+// A scene view a render feature asked for (core: render/feature.edh), from the depth it was drawn into: how many meters along
+// the view the first surface is, `range` where there is none. The depth pipelines are the shadows', which push every surface
+// back by twice its slope (a shadow must not fall on what casts it): that is taken off again
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D drawn;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D target;
+
+layout(push_constant, std430) uniform scene_view_constants {
+    uint size;                  // texels a side
+    float unused;               // (the block is the sky light passes')
+    float range;                // the meters the view sees
+    uint unused_too;
+} pc;
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (uint(at.x) >= pc.size || uint(at.y) >= pc.size) {
+        return;
+    }
+    float here = texelFetch(drawn, at, 0).x;
+    float slope = 0.0;
+    for (int axis = 0; axis < 2; axis++) {
+        // (the smaller step of the two sides: the other one may be an edge)
+        ivec2 beside = axis == 0 ? ivec2(1, 0) : ivec2(0, 1);
+        float before = abs(here - texelFetch(drawn, max(at - beside, ivec2(0)), 0).x);
+        float after = abs(here - texelFetch(drawn, min(at + beside, ivec2(int(pc.size) - 1)), 0).x);
+        slope = max(slope, min(before, after));
+    }
+    imageStore(target, at, vec4(here >= 1.0 ? pc.range : max(here - 2.0 * slope, 0.0) * pc.range));
+}

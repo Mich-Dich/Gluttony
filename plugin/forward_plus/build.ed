@@ -16,10 +16,12 @@ namespace build {
         // one file in a debugger, give it `@std::optimize{ .level = std::build::optimization::none };`
         graph.optimize_files(forward_plus, "src/**/*.ed", std::build::optimization::speed);
         graph.import_modules(forward_plus, core, "engine");
-        graph.link(forward_plus, graph.target_of(core, "core"));           // its code and state: the engine's libcore.so
+        graph.link(forward_plus, graph.target_of(core, "engine"));         // its code and state: in the engine, the program that loads it
         // the path tracer's modules as `path_tracer::...`: its tracer lights the scene by rays when asked (optional)
         std::build::project tracer = graph.dependency(std::build::local{ .path = "../path_tracer" });
         graph.import_modules(forward_plus, tracer, "path_tracer");
+        // what the test of a plugin that adds to the picture imports as `forward_plus::...` (realistic_sky's)
+        graph.export_modules(forward_plus, "forward_plus", "src");
         std::trace::add_options(mut graph, forward_plus);              // -Dtracing=on|off, -Dtrace_allocations=on|off
 
         // the ray traced lighting offscreen on a real device (lavapipe in CI): traced shadows and reflections checked

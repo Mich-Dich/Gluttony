@@ -1,0 +1,136 @@
+
+import std;
+import physics::body;
+import wind::wind;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The wind's push on what can move: before every step of a session's physics, every dynamic body is pushed by the
+// drag of the air rushing past it (the wind at the body less the body's own speed), on the area it shows that air. So
+// light things with a big side drift away, a body moving with the wind is left alone, and a long body is pushed at
+// several points along it: a gust on its bow turns it, and one whose weight is not in its middle swings round.
+// Roadmap: docs/roadmap/wind.md (W1).
+//
+// Every dynamic body with a collider that is not a sensor is pushed while its world has a wind (GLT::wind::state)
+// whose `push` is over 0. GLT::wind::response on a body tunes it or leaves it out.
+//
+// What a body shows the wind comes from its collider: a box, a sphere, a capsule and a cylinder as they are, a
+// compound collider as the box around its pieces. Colliders made of the entity's geometry (convex_hull, mesh) and
+// height fields are not pushed.
+//
+// The push is level, as the wind is: what a body gains or loses in height does not count.
+//
+// Water takes its share: of a body in a body of water (the world's GLT::render::water_volumes) only what is above
+// the still water level is pushed, and a body under it not at all.
+//
+// A body that lies still on land is left alone while the push is one the ground holds anyway, so the wind does not
+// keep a world's resting bodies awake (a push wakes a body): a box while the push would neither slide it (half of what
+// its collider's friction holds) nor tip it over (half of what its narrowest side stands), anything round while it is
+// under a hundredth of its weight. What floats, what a joint holds and what has no weight is held by nothing: it is
+// pushed however little (joints: under that hundredth it is left alone too)
+
+namespace GLT::wind {
+
+    // CONSTANTS =======================================================================================================
+
+    // The air's density (kg/m³) and the drag of a body without a response of its own (a box's)
+    compile_time f32 air_density = 1.225;
+    compile_time f32 body_drag = 1.05;
+
+    // A body lies still when it is slower than `rest_speed` (m/s) and turns slower than `rest_turn` (rad/s). At rest it
+    // is not pushed by less than `rest_share` of its weight, or, a box, by less than `held_share` of what holds it
+    compile_time f32 rest_speed = 0.02;
+    compile_time f32 rest_turn = 0.02;
+    compile_time f32 rest_share = 0.01;
+    compile_time f32 held_share = 0.5;
+
+    // A body is pushed at one point for every `span_per_point` meters of its longest side, at most `most_points`
+    compile_time f32 span_per_point = 3.0;
+    compile_time usize most_points = 5;
+
+    // The name of the step hook that pushes the bodies (GLT::physics::add_step_hook)
+    compile_time std::static_str hook_name = "engine wind";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The kind of shape a body shows the wind
+    enum outline_kind : u8 {
+
+        box,                                                        // half_extent
+        ball,                                                       // radius
+        upright,                                                    // round along its own y: radius and half_height
+    }
+
+
+    // What a body shows the wind: a shape around `center`, both in the body's own axes and in meters (its scale is in)
+    struct outline {
+
+        GLT::wind::outline_kind                     kind = GLT::wind::outline_kind::box;
+        std::math::vec3                             center = default;
+        std::math::vec3                             half_extent = default;
+        f32                                         radius = 0.0;
+        f32                                         half_height = 0.0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers the component types of this module in `world` and adds the step hook that pushes its bodies
+    void register_force(mut std::ecs::world& world);
+
+    // What a body with the collider `c` shows the wind, scaled by `scale`; `parts`: the pieces of a compound collider.
+    // None for a collider the wind does not push (made of the entity's geometry, a height field, a compound without
+    // pieces)
+    std::option<GLT::wind::outline> outline_of(GLT::physics::collider& c, std::option<GLT::physics::collider_parts&> parts,
+        std::math::vec3 scale);
+
+    // The area `o` shows to air moving along `along` (a unit vector in the body's own axes), m²
+    f32 area_across(GLT::wind::outline& o, std::math::vec3 along);
+
+    // How far `o` reaches up and down from its middle (m) when the body is turned by `turn`
+    f32 reach_up(GLT::wind::outline& o, std::math::quat turn);
+
+    // The share of a shape from `bottom` to `top` (world heights) that is above water standing at `level`: 1 over
+    // it, 0 under it
+    f32 share_above(f64 bottom, f64 top, f64 level);
+
+    // The share of its weight a body lying still can be pushed with before the wind moves it: `o` turned by `turn` on
+    // ground it has `friction` with (see above); `jointed`: a joint holds it, so the ground may not
+    f32 share_held(GLT::wind::outline& o, std::math::quat turn, f32 friction, bool jointed);
+
+    // The air's push on `area` m² with the drag number `drag`, moving at `velocity` in `wind` (N; level: y is 0)
+    std::math::vec3 drag_force(std::math::vec3 wind, std::math::vec3 velocity, f32 area, f32 drag);
+
+    // One step's push on every dynamic body of `world` through `simulation` (what the step hook does). Nothing while
+    // the world has no wind or its wind does not push
+    void push_bodies(mut std::ecs::world& world, mut GLT::physics::simulation& simulation);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // COMPONENTS ======================================================================================================
+
+    // How the wind pushes this body, for one that should differ: not at all, with another drag (a streamlined hull
+    // has less, a sail more), or on a share of its side only (what is hidden behind a bulwark; water takes its own
+    // share by itself)
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.wind_response" }
+    struct response {
+
+        @std::ui::tooltip{ .text = "Whether the wind pushes this body" }
+        bool                                        pushed = true;
+        @std::ui::range{ .min = 0.0, .max = 3.0 }
+        @std::ui::tooltip{ .text = "Its drag: 1.05 a box, 0.5 a ball, 0.1 a streamlined shape, 1.3 a flat plate or a sail" }
+        f32                                         drag = 1.05;
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "The share of its side the wind reaches (what is under water is left out by itself)" }
+        f32                                         exposed = 1.0;
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

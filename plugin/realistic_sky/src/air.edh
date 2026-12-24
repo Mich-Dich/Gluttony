@@ -1,0 +1,49 @@
+
+import std;
+import weather;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The air of the sky: how much of it there is and what light loses on its way through. The numbers are the ones
+// shader/air.glsl has (Hillaire 2020: "A Scalable and Production Ready Sky and Atmosphere Rendering Technique"): light
+// scattered by the air itself, by haze, and taken by ozone. Lengths are kilometers here, as in the shaders
+
+namespace sky::air {
+
+    // CONSTANTS =======================================================================================================
+
+    compile_time f32 ground_radius = 6360.0;                // km
+    compile_time f32 top_radius = 6460.0;                   // km
+
+    // The most haze the sky's tables take (per km at the ground): thicker haze is a fog near the ground, which the
+    // renderers draw as the environment's fog
+    compile_time f32 most_haze = 0.12;
+
+    // TYPES ===========================================================================================================
+
+    // The haze in the air
+    struct haze {
+
+        f32                                         density = 0.004;        // the share of light it scatters per km at the ground
+        f32                                         height = 1.2;           // km: it thins to a third every so many
+        f32                                         under = 0.0;            // how deep what is thicker than most_haze is, straight up
+    }
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The haze of a weather
+    sky::air::haze haze_of(sky::conditions& c);
+
+    // What is left (rgb, 0 to 1) of the light from outside the air at `height` km over the ground, coming from `to_light`:
+    // red near the horizon, 0 when the Earth is in the way
+    std::math::vec3 light_through(sky::air::haze& h, f32 height, std::math::vec3 to_light);
+
+    // How much of the light a deck of clouds `thickness` km thick lets through (0 to 1)
+    f32 through_clouds(f32 thickness);
+
+    // How much of the sky a cover of `cover` hides behind a closed deck: broken clouds hide nothing yet
+    f32 closed(f32 cover);
+
+}

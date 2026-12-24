@@ -1,0 +1,92 @@
+import std;
+import engine::render::scene;
+import engine::physics::body;
+import engine::world::space;
+import weather;
+import sky;
+import fall;
+
+
+
+namespace sky {
+
+    // CONSTANTS =======================================================================================================
+
+    // How far up covered() looks
+    private compile_time f32 cover_reach = 300.0;
+
+    private compile_time std::static_str cover_layer = "sky cover";
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The first collider from `at` against the way the rain falls
+    private std::option<GLT::physics::hit> cover_over(std::ecs::world& world, std::math::vec3<f64> at) {
+
+        if (!world.has_resource<GLT::physics::scene>() || !world.has_resource<sky::now>()) { return std::none; }
+        std::math::vec3 up = -world.resource<sky::now>().fall.direction;
+        // (a little off the point: not the surface it is on)
+        return world.resource<GLT::physics::scene>().simulation->cast_ray(GLT::physics::ray{ .origin = at + up.to<f64>() * 0.02, .direction = up * sky::cover_reach });
+    }
+
+
+    private bool wants_cover(mut std::ecs::world& world) {
+
+        if (!world.has_resource<sky::now>() || !world.has_resource<GLT::physics::scene>()) { return false; }
+        mut bool shown = false;
+        world.each([mut &shown](std::ecs::entity e, sky::weather& w) { shown = shown || w.show_cover; });
+        return shown;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    bool covered(std::ecs::world& world, std::math::vec3<f64> at) { return sky::cover_over(world, at).is_some(); }
+
+
+    void draw_cover(mut std::ecs::world& world) {
+
+        mut std::darray<GLT::render::debug_batch> batches = default;
+        std::option<std::ecs::entity> camera = if (sky::wants_cover(mut world)) { GLT::render::view_camera(mut world) } else { std::none };
+        match (camera) {
+            std::some(e) => {
+                std::math::mat4x3 placed = match (world.find<GLT::render::transform>(e)) {
+                    std::some(t) => t.world,
+                    std::none => std::math::mat4x3::identity(),
+                };
+                std::math::vec3<f64> eye = GLT::world::frame_of(world, e).to_world(placed.c3).at;
+                std::math::vec3 along = world.resource<sky::now>().fall.direction;
+                mut GLT::render::debug_batch lines = GLT::render::debug_batch{};
+                for (i32 a : -12..13) {
+                    for (i32 b : -12..13) {
+                        // the ground under a point of a grid of the world
+                        std::math::vec3<f64> from = std::math::vec3<f64>::make((std::math::floor(eye.x / 2.0) + cast<f64>(a)) * 2.0, eye.y + 1.0,
+                            (std::math::floor(eye.z / 2.0) + cast<f64>(b)) * 2.0);
+                        std::option<GLT::physics::hit> ground = world.resource<GLT::physics::scene>().simulation->cast_ray(
+                            GLT::physics::ray{ .origin = from, .direction = std::math::vec3::make(0.0, -60.0, 0.0) });
+                        match (ground) {
+                            std::some(met) => {
+                                bool dry = sky::covered(world, met.point);
+                                std::math::vec4 color = if (dry) { std::math::vec4::make(1.0, 0.55, 0.15, 0.9) } else { std::math::vec4::make(0.3, 0.6, 1.0, 0.9) };
+                                std::math::vec3 at = met.point.to<f32>();
+                                GLT::render::debug_line(mut lines, at, at - along * 0.6, color);
+                            },
+                            std::none => {},
+                        }
+                    }
+                }
+                batches.push(move lines);
+            },
+            std::none => {
+                // (nothing to draw: the layer is only touched when it has something)
+                mut bool drawn = false;
+                if (world.has_resource<GLT::render::debug_draw>()) {
+                    for (GLT::render::debug_layer& l : world.resource<GLT::render::debug_draw>().layers) {
+                        if (l.name.as_str() == sky::cover_layer && !l.batches.is_empty()) { drawn = true; }
+                    }
+                }
+                if (!drawn) { return; }
+            },
+        }
+        GLT::render::set_debug_layer(mut world, sky::cover_layer, move batches);
+    }
+
+}

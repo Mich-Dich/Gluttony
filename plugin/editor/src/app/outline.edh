@@ -41,6 +41,7 @@ namespace GLT::editor {
     compile_time u16 has_procedural = 1024;                             // a procedural mesh (made by a recipe or graph)
     compile_time u16 has_terrain = 2048;                                // terrain tiles, or one of their tiles
     compile_time u16 has_prefab = 4096;                                 // an instance of a prefab
+    compile_time u16 is_backdrop = 8192;                                // GLT::prefab::backdrop: in no list
 
     // MACROS ==========================================================================================================
 

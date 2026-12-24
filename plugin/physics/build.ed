@@ -20,7 +20,7 @@ namespace build {
         // through one file in a debugger, give it `@std::optimize{ .level = std::build::optimization::none };`
         graph.optimize_files(physics, "src/**/*.ed", std::build::optimization::speed);
         graph.import_modules(physics, core, "engine");
-        graph.link(physics, graph.target_of(core, "core"));           // its code and state: the engine's libcore.so
+        graph.link(physics, graph.target_of(core, "engine"));         // its code and state: in the engine, the program that loads it
         graph.import_modules(physics, jolt, "jolt");
         graph.link(physics, graph.target_of(jolt, "jolt"));
         std::trace::add_options(mut graph, physics);            // -Dtracing=on|off, -Dtrace_allocations=on|off

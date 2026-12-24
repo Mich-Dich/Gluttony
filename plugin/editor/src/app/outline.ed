@@ -464,6 +464,7 @@ namespace GLT::editor {
             if (world.has<GLT::render::material>(e)) { x.mask = x.mask | GLT::editor::has_material; }
             if (world.has<GLT::world::observer>(e)) { x.mask = x.mask | GLT::editor::has_observer; }
             if (world.has<GLT::render::hidden>(e)) { x.mask = x.mask | GLT::editor::is_hidden; }
+            if (world.has<GLT::prefab::backdrop>(e)) { x.mask = x.mask | GLT::editor::is_backdrop; }
         }
 
 
@@ -620,6 +621,7 @@ namespace GLT::editor {
             // entities: under their parent, else their folder, else their group (prepended from the back: in order)
             for (usize k : 0..entry_count) {
                 usize i = entry_count - 1 - k;
+                if ((entries[i].mask & GLT::editor::is_backdrop) != 0) { continue; }
                 u32 me = cast::truncate<u32>(i + 1);
                 u32 parent = entries[i].parent;
                 u32 folder = entries[i].folder;
@@ -679,6 +681,7 @@ namespace GLT::editor {
             match_count = 0;
             if (!searching.is_empty()) {
                 for (usize i : 0..entries.length()) {
+                    if ((entries[i].mask & GLT::editor::is_backdrop) != 0) { continue; }
                     mut bool hit = false;
                     for (std::darray<GLT::editor::search_term>& terms : searching.alternatives) {
                         if (GLT::editor::matches_all(mut world, entries[i], terms.as_span(), region_names.as_span(),

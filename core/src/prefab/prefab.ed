@@ -419,6 +419,7 @@ namespace GLT::prefab {
         world.register_component<GLT::prefab::built>();
         world.register_component<GLT::prefab::editor_only>();
         world.register_component<GLT::prefab::made_at_run_time>();
+        world.register_component<GLT::prefab::backdrop>();
     }
 
 

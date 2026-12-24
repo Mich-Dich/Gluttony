@@ -135,6 +135,11 @@ void glt_set_position(glt_context* ctx, glt_entity entity, float x, float y, flo
 void glt_rotation(glt_context* ctx, glt_entity entity, float out[4]);            /* quaternion x, y, z, w */
 void glt_set_rotation(glt_context* ctx, glt_entity entity, float x, float y, float z, float w);
 
+/* ---- the world's wind (GLT::wind) ---- */
+void glt_wind(glt_context* ctx, glt_entity entity, float out[3]);                /* at the entity, m/s, gusts included; 0: no wind */
+void glt_set_wind(glt_context* ctx, float direction, float speed);               /* blows to degrees from +x towards +z, m/s */
+void glt_release_wind(glt_context* ctx);                                         /* the world's own settings count again */
+
 /* ---- messages: plain structs known by name, delivered at the start of the next pass ---- */
 void glt_send(glt_context* ctx, glt_entity to, const char* name, const void* data, uint32_t size);   /* to none: everyone */
 int glt_message_is(const glt_message* message, const char* name);

@@ -1,0 +1,28 @@
+
+import std;
+import engine::render::feature;
+import engine::render::material;
+import engine::util::plugin_use;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The sky on the GPU: the tables the material "sky:atmosphere" reads (Hillaire 2020), made by compute passes in every
+// renderer (engine::render::feature). `sky:through` (light through the air) and the table of light scattered more than
+// once are drawn when the haze changes, `sky:view` (the sky from the camera's height) and `sky:state` every frame. While
+// rain or snow falls the scene is seen along the way it falls too: `sky:cover` and `sky:cover_far`, how far it gets (a scene
+// view, GLT::render::scene_view). A world without a sky::day costs nothing
+
+namespace sky {
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // What the plugin registers with the engine's features
+    GLT::render::feature_source sky_source(std::option<std::shared_ptr<GLT::plugin_use>> library);
+
+    // Adds the plugin's materials: "sky:atmosphere" (the sky), "sky:falling" (rain and snow) and "sky:splash" (rain that lands),
+    // each with the functions it shares with the others before its code (shader/*.glsl). The error says which file and line
+    std::result<void, std::string> add_materials(mut GLT::render::material_library& materials);
+
+}

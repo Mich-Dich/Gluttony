@@ -9,6 +9,7 @@ import engine::game::session_manager;
 import engine::plugin_system::plugin_manager;
 import engine::platform::window_system;
 import engine::render::render_system;
+import engine::loading::report;
 
 
 
@@ -163,6 +164,15 @@ namespace game_loop {
                     std::windowing::size framebuffer = GLT::application::windows().framebuffer_size(GLT::application::main_window());
                     GLT::application::renderer().frame(mut GLT::application::sessions(), shown, mut GLT::application::services(),
                         GLT::application::frame(), seconds, framebuffer, mut timing);
+                }
+                {
+                    // the engine's compositor draws the main window (the renderer's image, the loading screen); nothing
+                    // when a plugin draws it
+                    std::trace::zone traced = std::trace::begin("present window");
+                    timing.enter("present the window");
+                    GLT::loading::pass(seconds);
+                    GLT::application::present_window(seconds);
+                    timing.leave();
                 }
                 {
                     std::trace::zone traced = std::trace::begin("world update");

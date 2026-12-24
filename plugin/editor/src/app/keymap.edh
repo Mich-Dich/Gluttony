@@ -28,6 +28,7 @@ namespace GLT::editor {
         undo,                               // takes back the last edit: the edited world's, or the Mesh editor's when it is focused
         redo,                               // does an undone edit again
         toggle_recording,                   // std::trace starts or stops recording (the Profiler window shows it)
+        catch_spikes,                       // the same, but only frames that take too long are kept, in a file at once
         save_world,                         // the world plugin writes the world file and the regions that changed
         play,                               // plays a copy of the edited world in the Scene, or stops playing
         pause,                              // pauses the played world, or lets it go on

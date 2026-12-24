@@ -1,0 +1,313 @@
+
+import std;
+import engine::render::feature;
+import engine::render::material;
+import engine::render::water;
+import engine::util::plugin_use;
+import almanac;
+import weather;
+import air;
+import fall;
+import sky;
+
+
+
+namespace rg = std::graphics::graph;
+
+namespace sky {
+
+    // CONSTANTS =======================================================================================================
+
+    // How much the haze may change before the tables that depend on it are drawn again
+    private compile_time f32 haze_step = 0.002;
+
+    // The covers: how far each reaches from the camera, their texels a side, and how far along the falling direction they see
+    // (half of it before the camera)
+    private compile_time f64 near_cover = 32.0;
+    private compile_time f64 far_cover = 256.0;
+    private compile_time u32 cover_texels = 1024;
+    private compile_time f64 cover_depth = 400.0;
+
+    // The near cover is drawn every other frame, the far one every so many
+    private compile_time u32 far_cover_every = 16;
+
+    // How many texels "sky:state" has (shader/state.glsl)
+    private compile_time u32 state_texels = 22;
+
+    // TYPES ===========================================================================================================
+
+    // The passes' parameters (sky_parameters_glsl has the same)
+    private struct sky_parameters {
+
+        std::math::vec4                             haze = default;         // density per km, height (km), the camera's height (km)
+        std::math::vec4                             sun = default;          // towards it, its light before the air
+        std::math::vec4                             moon = default;
+        std::math::vec4                             pole = default;         // the stars' pole; w: how bright they are
+        std::math::vec4                             zero = default;         // their zero meridian
+        std::math::vec4                             clouds = default;       // the share of the sky behind a closed deck, the light through it
+        std::array<std::math::vec4, 15>             fall = default;         // "sky:state" from its texel 6 on (shader/state.glsl)
+        std::math::vec4                             star = default;         // the colour of the sun's light, how large the moon looks (degrees)
+    }
+
+
+    // One of the covers as it was drawn last: which way it looked and where, in the world
+    private struct drawn_cover {
+
+        f64                                         half_width = 0.0;
+        std::math::vec3<f64>                        right = default;
+        std::math::vec3<f64>                        up = default;
+        std::math::vec3<f64>                        along = default;
+        std::math::vec3<f64>                        middle = default;
+    }
+
+    private compile_time std::static_str sky_parameters_glsl =
+        "    vec4 haze;\n    vec4 sun;\n    vec4 moon;\n    vec4 pole;\n    vec4 zero;\n    vec4 clouds;\n    vec4 fall[15];\n    vec4 star;";
+
+    // The cover of `half_width` around `eye` for what falls along `direction`: its middle on a grid of its texels, so that a moving
+    // camera doesn't make its edges swim
+    private sky::drawn_cover cover_around(std::math::vec3<f64> eye, std::math::vec3 direction, f64 half_width) {
+
+        std::math::vec3<f64> along = std::math::normalize(direction.to<f64>());
+        // (upright rain: rows along x, the first row towards -z)
+        std::math::vec3<f64> right = std::math::normalize(std::math::cross(along, std::math::vec3<f64>::make(0.0, 0.0, -1.0)));
+        std::math::vec3<f64> up = std::math::cross(right, along);
+        f64 texel = 2.0 * half_width / cast::round<f64>(sky::cover_texels);
+        f64 x = std::math::floor(std::math::dot(eye, right) / texel) * texel;
+        f64 y = std::math::floor(std::math::dot(eye, up) / texel) * texel;
+        return sky::drawn_cover{ .half_width = half_width, .right = right, .up = up, .along = along,
+            .middle = right * x + up * y + along * std::math::dot(eye, along) };
+    }
+
+
+    // Its place for the shaders (cover_place in shader/cover.glsl): a point relative to `eye` to u, v and the meters along it
+    private void place_cover(mut std::array<std::math::vec4, 15>& fall, usize first, sky::drawn_cover& c, std::math::vec3<f64> eye) {
+
+        std::math::vec3<f64> from = eye - c.middle;
+        std::math::vec3<f64> across = c.right / (2.0 * c.half_width);
+        std::math::vec3<f64> down = c.up / (-2.0 * c.half_width);
+        fall[first] = std::math::vec4::make(cast::round<f32>(across.x), cast::round<f32>(across.y), cast::round<f32>(across.z),
+            cast::round<f32>(std::math::dot(from, across) + 0.5));
+        fall[first + 1] = std::math::vec4::make(cast::round<f32>(down.x), cast::round<f32>(down.y), cast::round<f32>(down.z),
+            cast::round<f32>(std::math::dot(from, down) + 0.5));
+        fall[first + 2] = std::math::vec4::make(cast::round<f32>(c.along.x), cast::round<f32>(c.along.y), cast::round<f32>(c.along.z),
+            cast::round<f32>(std::math::dot(from, c.along) + 0.5 * sky::cover_depth));
+    }
+
+
+    private GLT::render::scene_view view_of(std::str name, sky::drawn_cover& c, std::math::vec3<f64> eye, bool draw) {
+
+        return GLT::render::scene_view{
+            .name = std::string::from(name),
+            .middle = (c.middle - eye).to<f32>(),
+            .right = c.right.to<f32>(),
+            .up = c.up.to<f32>(),
+            .direction = c.along.to<f32>(),
+            .half_width = cast::round<f32>(c.half_width),
+            .depth = cast::round<f32>(sky::cover_depth),
+            .texels = sky::cover_texels,
+            .draw = draw
+        };
+    }
+
+
+    // The level of the water at `at`, relative to it; far below without any
+    private f32 water_under(std::ecs::world& world, std::math::vec3<f64> at) {
+
+        mut f64 level = -1.0e6;
+        if (!world.has_resource<GLT::render::water_volumes>()) { return cast::round<f32>(level); }
+        for (GLT::render::water_volume& v : world.resource<GLT::render::water_volumes>().volumes) {
+            if (std::math::abs(at.x - v.center.x) > cast<f64>(v.half_size) || std::math::abs(at.z - v.center.z) > cast<f64>(v.half_size)) { continue; }
+            f64 here = v.center.y - at.y;
+            if (std::math::abs(here) < std::math::abs(level)) { level = here; }
+        }
+        return cast::round<f32>(level);
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // One renderer's sky
+    private class sky_feature : GLT::render::feature {
+
+        void extract(mut GLT::render::feature_extract& ctx) mut override {
+
+            shown = std::none;
+            if (!ctx.world.has_resource<sky::now>()) { return; }
+            sky::now& n = ctx.world.resource<sky::now>();
+            sky::almanac::heavens& h = n.heavens;
+            f32 height = cast::round<f32>((ctx.eye.y - cast<f64>(n.ground)) / 1000.0).clamp(0.002, 90.0);
+            eye = ctx.eye;
+            raining = sky::falls(n.fall);
+            direction = n.fall.direction;
+            mut std::array<std::math::vec4, 15> fall = default;
+            fall[0] = std::math::vec4::make(direction.x, direction.y, direction.z, cast::round<f32>(n.fall.clock));
+            // (a drizzle has fewer drops than a cloudburst, not as few as its mm/h: they are smaller)
+            f32 drops = if (n.fall.rain < sky::least_fall) { 0.0 } else { std::math::pow((n.fall.rain / 35.0).clamp(0.0, 1.0), 0.55).max(0.03) };
+            f32 flakes = if (n.fall.snow < sky::least_fall) { 0.0 } else { std::math::pow((n.fall.snow / 8.0).clamp(0.0, 1.0), 0.6).max(0.04) };
+            fall[1] = std::math::vec4::make(drops, flakes, sky::water_under(ctx.world, ctx.eye), drops * drops.min(1.0));
+            for (usize i : 0..4) {
+                std::math::vec3 gone = n.fall.drops[i].gone.to<f32>();
+                fall[2 + i] = std::math::vec4::make(gone.x, gone.y, gone.z, n.fall.drops[i].speed);
+            }
+            for (usize i : 0..2) {
+                std::math::vec3 gone = n.fall.flakes[i].gone.to<f32>();
+                fall[6 + i] = std::math::vec4::make(gone.x, gone.y, gone.z, n.fall.flakes[i].speed);
+            }
+            shown = std::some(sky::sky_parameters{
+                .fall = fall,
+                .star = std::math::vec4::make(n.star_color.x, n.star_color.y, n.star_color.z, n.moon_size),
+                .haze = std::math::vec4::make(n.haze.density, n.haze.height, height, 0.0),
+                .sun = std::math::vec4::make(h.to_sun.x, h.to_sun.y, h.to_sun.z, n.sunlight),
+                .moon = std::math::vec4::make(h.to_moon.x, h.to_moon.y, h.to_moon.z, n.moonlight),
+                .pole = std::math::vec4::make(h.to_pole.x, h.to_pole.y, h.to_pole.z, n.stars),
+                .zero = std::math::vec4::make(h.to_zero.x, h.to_zero.y, h.to_zero.z, 0.0),
+                .clouds = std::math::vec4::make(sky::air::closed(n.weather.cover),
+                    sky::air::through_clouds((n.weather.cloud_top - n.weather.cloud_base) / 1000.0), 0.0, 0.0)
+            });
+        }
+
+
+        void prepare(mut GLT::render::frame_builder& frame) mut override {
+
+            mut sky::sky_parameters p = match (shown) {
+                std::some(known) => known,
+                std::none => return,
+            };
+            // what the falling rain or snow meets: only while something falls
+            if (raining) {
+                if (cover_frames % 2 == 0) { near = sky::cover_around(eye, direction, sky::near_cover); }
+                if (cover_frames % sky::far_cover_every == (if (cover_frames == 0) { 0 } else { 1 })) { far = sky::cover_around(eye, direction, sky::far_cover); }
+                GLT::render::feature_texture cover = frame.view(sky::view_of("cover", near, eye, cover_frames % 2 == 0));
+                GLT::render::feature_texture cover_far = frame.view(sky::view_of("cover far", far, eye,
+                    cover_frames % sky::far_cover_every == (if (cover_frames == 0) { 0 } else { 1 })));
+                frame.publish("sky:cover", cover);
+                frame.publish("sky:cover_far", cover_far);
+                sky::place_cover(mut p.fall, 8, near, eye);
+                sky::place_cover(mut p.fall, 11, far, eye);
+                f64 across = std::math::dot(eye, near.right);
+                f64 down = -std::math::dot(eye, near.up);
+                p.fall[14] = std::math::vec4::make(cast::round<f32>(across - std::math::floor(across / 32.0) * 32.0),
+                    cast::round<f32>(down - std::math::floor(down / 32.0) * 32.0), cast::round<f32>(sky::cover_depth), 0.0);
+                cover_frames += 1;
+            } else { cover_frames = 0; }
+            std::darray<u8> parameters = GLT::render::parameter_bytes(p);
+            GLT::render::feature_texture through = frame.texture(GLT::render::feature_texture_desc{ .name = std::string::from("through"),
+                .width = 256, .height = 64 });
+            GLT::render::feature_texture again = frame.texture(GLT::render::feature_texture_desc{ .name = std::string::from("again"),
+                .width = 32, .height = 32 });
+            GLT::render::feature_texture seen = frame.texture(GLT::render::feature_texture_desc{ .name = std::string::from("view"),
+                .width = 384, .height = 192 });
+            GLT::render::feature_texture state = frame.texture(GLT::render::feature_texture_desc{ .name = std::string::from("state"),
+                .format = rg::pixel_format::rgba32_float, .width = sky::state_texels, .height = 1 });
+
+            bool other_haze = (p.haze.x - drawn_haze.x).abs() > sky::haze_step * drawn_haze.x || (p.haze.y - drawn_haze.y).abs() > sky::haze_step * drawn_haze.y;
+            if (frame.is_new(through) || frame.is_new(again) || other_haze) {
+                drawn_haze = std::math::vec2::make(p.haze.x, p.haze.y);
+                frame.compute(GLT::render::feature_pass{
+                    .name = "sky: light through the air",
+                    .shared = std::embed_text("../shader/air.glsl"),
+                    .code = std::embed_text("../shader/through.comp"),
+                    .parameters_glsl = sky::sky_parameters_glsl,
+                    .parameters = parameters.clone(),
+                    .outputs = std::darray<GLT::render::feature_output>::from([GLT::render::feature_output{ .name = "target", .texture = through }]),
+                    .groups_x = 32,
+                    .groups_y = 8 });
+                frame.compute(GLT::render::feature_pass{
+                    .name = "sky: light scattered again",
+                    .shared = std::embed_text("../shader/air.glsl"),
+                    .code = std::embed_text("../shader/again.comp"),
+                    .parameters_glsl = sky::sky_parameters_glsl,
+                    .parameters = parameters.clone(),
+                    .inputs = std::darray<GLT::render::feature_input>::from([GLT::render::feature_input{ .name = "through", .texture = through }]),
+                    .outputs = std::darray<GLT::render::feature_output>::from([GLT::render::feature_output{ .name = "target", .texture = again }]),
+                    .groups_x = 4,
+                    .groups_y = 4 });
+            }
+            frame.compute(GLT::render::feature_pass{
+                .name = "sky: the view",
+                .shared = std::embed_text("../shader/air.glsl"),
+                .code = std::embed_text("../shader/view.comp"),
+                .parameters_glsl = sky::sky_parameters_glsl,
+                .parameters = parameters.clone(),
+                .inputs = std::darray<GLT::render::feature_input>::from([GLT::render::feature_input{ .name = "through", .texture = through },
+                    GLT::render::feature_input{ .name = "again", .texture = again }]),
+                .outputs = std::darray<GLT::render::feature_output>::from([GLT::render::feature_output{ .name = "target", .texture = seen }]),
+                .groups_x = 48,
+                .groups_y = 24 });
+            frame.compute(GLT::render::feature_pass{
+                .name = "sky: its state",
+                .shared = std::embed_text("../shader/air.glsl"),
+                .code = std::embed_text("../shader/state.comp"),
+                .parameters_glsl = sky::sky_parameters_glsl,
+                .parameters = move parameters,
+                .inputs = std::darray<GLT::render::feature_input>::from([GLT::render::feature_input{ .name = "through", .texture = through },
+                    GLT::render::feature_input{ .name = "seen", .texture = seen, .wrap = GLT::render::feature_wrap::repeat }]),
+                .outputs = std::darray<GLT::render::feature_output>::from([GLT::render::feature_output{ .name = "target", .texture = state }]),
+                .groups_x = sky::state_texels });
+            frame.publish("sky:through", through);
+            frame.publish("sky:view", seen);
+            frame.publish("sky:state", state);
+        }
+
+
+        std::option<sky::sky_parameters>            shown = std::none;      // this frame's (none: no sky in the world)
+        std::math::vec2                             drawn_haze = default;   // the haze the tables were drawn with
+        std::math::vec3<f64>                        eye = default;
+        bool                                        raining = false;    // or snowing
+        std::math::vec3                             direction = std::math::vec3::make(0.0, -1.0, 0.0);
+        sky::drawn_cover                            near = default;
+        sky::drawn_cover                            far = default;
+        u32                                         cover_frames = 0;       // since it began to fall
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private std::unique_ptr<GLT::render::feature> make_feature() {
+
+        return std::unique_ptr<sky::sky_feature>::make(sky::sky_feature{});
+    }
+
+    // The material `name` from its file's `text`, with the functions `before` put before its code
+    private std::result<void, std::string> add_one(mut GLT::render::material_library& materials, std::str name, std::str file, std::str text,
+        std::str before) {
+
+        match (GLT::render::parse_material(text)) {
+            std::ok(parsed) => {
+                mut GLT::render::material_source source = move parsed;
+                source.code = std::format(f"{before}#line {source.code_line}\n{source.code.as_str()}");
+                materials.add_material(name, move source);
+                return std::ok();
+            },
+            std::error(problem) => return std::error(std::format(f"shader/{file} line {problem.line}: {problem.message.as_str()}")),
+        }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::render::feature_source sky_source(std::option<std::shared_ptr<GLT::plugin_use>> library) {
+
+        return GLT::render::feature_source{
+            .name = std::string::from("sky"),
+            .publishes = std::darray<GLT::render::feature_publication>::from([
+                GLT::render::feature_publication{ .name = std::string::from("sky:through") },
+                GLT::render::feature_publication{ .name = std::string::from("sky:view") },
+                GLT::render::feature_publication{ .name = std::string::from("sky:state") },
+                GLT::render::feature_publication{ .name = std::string::from("sky:cover") },
+                GLT::render::feature_publication{ .name = std::string::from("sky:cover_far") }]),
+            .make = sky::make_feature,
+            .library = move library
+        };
+    }
+
+    std::result<void, std::string> add_materials(mut GLT::render::material_library& materials) {
+
+        std::str state = std::embed_text("../shader/state.glsl");
+        std::str cover = std::embed_text("../shader/cover.glsl");
+        sky::add_one(mut materials, sky::material_name, "atmosphere.material", std::embed_text("../shader/atmosphere.material"),
+            std::format(f"{std::embed_text("../shader/air.glsl")}{state}").as_str())?;
+        sky::add_one(mut materials, sky::falling_name, "falling.material", std::embed_text("../shader/falling.material"),
+            std::format(f"{state}{cover}").as_str())?;
+        return sky::add_one(mut materials, sky::splash_name, "splash.material", std::embed_text("../shader/splash.material"),
+            std::format(f"{state}{cover}").as_str());
+    }
+
+}

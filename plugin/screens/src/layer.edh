@@ -1,0 +1,42 @@
+
+import std;
+import engine::ui::layer;
+import engine::util::plugin_use;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What the screens plugin draws over a world's picture: the shown screens of the world (screens::screen), lowest
+// order first. Whoever draws a window makes one layer of the source below (the compositor in a game, the editor's
+// Scene) and calls it every frame; the layer keeps each shown screen's widgets, reads its widget file and design
+// (again when they change on disk), gives it the world's values, lets its buttons follow the pointer and hands what
+// they say to the world (screens::spoken). Nothing is drawn for a world that doesn't simulate (an editor's).
+
+namespace screens {
+
+    // CONSTANTS =======================================================================================================
+
+    // The name the layer source is registered under
+    compile_time std::static_str                    layer_name = "screens";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The source the plugin registers in the engine's services; `library` keeps the plugin's code loaded while one of
+    // its layers lives
+    GLT::ui::layer_source layer_source(std::option<std::shared_ptr<GLT::plugin_use>> library);
+
+    // A layer as the source makes it (tests draw with one)
+    std::unique_ptr<GLT::ui::window_layer> make_layer();
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

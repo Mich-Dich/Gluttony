@@ -2,6 +2,7 @@
 import std;
 import app::keymap;
 import app::state;
+import app::spikes;
 import asset::content;
 
 
@@ -66,12 +67,14 @@ namespace GLT::editor {
     // `view.icons` = on | off); the defaults for what isn't there
     GLT::editor::view_flags load_view_flags();
 
+    // Which frames the Profiler catches as spikes, as kept in editor.cfg
+    GLT::editor::spike_rules load_spike_rules();
 
     // Writes editor.cfg: the key bindings, how windows open, the gizmo's settings, the Inspector's closed sections, the
-    // kinds of files the Content browser hides and what the Scene shows
+    // kinds of files the Content browser hides, what the Scene shows and which frames the Profiler catches
     std::result<void, std::io_error> save_settings(GLT::editor::keymap& keys, bool open_floating,
         GLT::editor::gizmo_settings& gizmo, std::span<std::string> collapsed, std::span<GLT::editor::asset_kind> hidden,
-        GLT::editor::view_flags& view);
+        GLT::editor::view_flags& view, GLT::editor::spike_rules& spikes);
 
 
     // Where every window is, in the main dockspace and the ones inside windows (editor.layout); none when there is no

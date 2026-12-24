@@ -1,0 +1,1162 @@
+
+import std;
+import app::state;
+import engine::ui::assets;
+import panel::interface_view;
+import settings_page::rows;
+import ui::skin;
+import ui::widgets;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // How far the pointer moves with the button down before a row of the Hierarchy is dragged (pixels)
+    private compile_time f32                            drag_start = 5.0;
+
+    // How many of the things its widgets said a preview lists
+    private compile_time usize                          said_kept = 6;
+
+    // The times the placed files changed at are added up below this (a sum that can't overflow)
+    private compile_time i64                            stamp_modulus = 1000000007;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What the Elements panel adds
+    private enum element : u8 {
+        panel,
+        text,
+        image,
+        button,
+        progress,
+        spinner,
+        row,
+        column,
+        grid,
+    }
+
+
+    // An entry of the Elements panel
+    private struct element_entry {
+
+        GLT::editor::element                        which = GLT::editor::element::panel;
+        std::static_str                             label = "";
+        std::static_str                             note = "";
+        std::ui::icon                               symbol = std::ui::icon::none;
+    }
+
+
+    // A row of the Hierarchy: the widget, how deep it is, whether it has children and shows them, and whether it came
+    // from a placed file
+    private struct hierarchy_row {
+
+        std::ui::retained::widget_id                id = default;
+        usize                                       depth = 0;
+        bool                                        parent = false;
+        bool                                        open = true;
+        bool                                        placed = false;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // What the Elements panel offers, in its order
+    private std::darray<GLT::editor::element_entry> elements() {
+
+        mut std::darray<GLT::editor::element_entry> all = default;
+        all.push(GLT::editor::element_entry{ .which = GLT::editor::element::panel, .label = "Panel", .note = "A box with a look: holds other widgets",
+            .symbol = std::ui::icon::layout });
+        all.push(GLT::editor::element_entry{ .which = GLT::editor::element::text, .label = "Text", .note = "A line or lines of text; {name} shows a value",
+            .symbol = std::ui::icon::menu });
+        all.push(GLT::editor::element_entry{ .which = GLT::editor::element::image, .label = "Image", .note = "A PNG of the content, tinted or as it is",
+            .symbol = std::ui::icon::camera });
+        all.push(GLT::editor::element_entry{ .which = GLT::editor::element::button, .label = "Button", .note = "Follows the pointer and the keyboard, says its action",
+            .symbol = std::ui::icon::cursor });
+        all.push(GLT::editor::element_entry{ .which = GLT::editor::element::progress, .label = "Progress bar", .note = "Fills by a value from 0 to 1",
+            .symbol = std::ui::icon::chart });
+        all.push(GLT::editor::element_entry{ .which = GLT::editor::element::spinner, .label = "Spinner", .note = "Turns while something is busy",
+            .symbol = std::ui::icon::refresh });
+        all.push(GLT::editor::element_entry{ .which = GLT::editor::element::row, .label = "Row", .note = "Its children side by side",
+            .symbol = std::ui::icon::more });
+        all.push(GLT::editor::element_entry{ .which = GLT::editor::element::column, .label = "Column", .note = "Its children below each other",
+            .symbol = std::ui::icon::list });
+        all.push(GLT::editor::element_entry{ .which = GLT::editor::element::grid, .label = "Grid", .note = "Its children in columns",
+            .symbol = std::ui::icon::grid });
+        return all;
+    }
+
+
+    // The widget an element starts as
+    private std::ui::retained::widget widget_of(GLT::editor::element which) {
+
+        return match (which) {
+            GLT::editor::element::panel => std::ui::retained::widget{
+                .name = std::string::from("panel"),
+                .look = std::string::from("panel"),
+                .width = std::ui::px(280.0),
+                .height = std::ui::px(160.0),
+                .flow = std::ui::retained::flow::column,
+            },
+            GLT::editor::element::text => std::ui::retained::widget{ .name = std::string::from("text"), .text = std::string::from("Text") },
+            GLT::editor::element::image => std::ui::retained::widget{
+                .name = std::string::from("image"),
+                // the image fills the widget's box: sizing the widget sizes the image
+                .image = std::string::from(GLT::ui::logo_image),
+                .image_place = std::ui::retained::image_place::behind,
+                .width = std::ui::px(96.0),
+                .height = std::ui::px(96.0),
+                .tint = std::ui::retained::ink::of(std::ui::retained::color_role::primary),
+            },
+            GLT::editor::element::button => std::ui::retained::widget{
+                .name = std::string::from("button"),
+                .kind = std::ui::retained::widget_kind::button,
+                .look = std::string::from("button"),
+                .text = std::string::from("Button"),
+            },
+            GLT::editor::element::progress => std::ui::retained::widget{
+                .name = std::string::from("bar"),
+                .kind = std::ui::retained::widget_kind::progress,
+                .look = std::string::from("progress"),
+                .width = std::ui::px(240.0),
+                .height = std::ui::px(8.0),
+                .amount = 0.5,
+            },
+            GLT::editor::element::spinner => std::ui::retained::widget{
+                .name = std::string::from("spinner"),
+                .kind = std::ui::retained::widget_kind::spinner,
+                .width = std::ui::px(32.0),
+                .height = std::ui::px(32.0),
+            },
+            GLT::editor::element::row => std::ui::retained::widget{ .name = std::string::from("row"), .flow = std::ui::retained::flow::row, .gap = 8.0 },
+            GLT::editor::element::column => std::ui::retained::widget{ .name = std::string::from("column"), .flow = std::ui::retained::flow::column, .gap = 8.0 },
+            GLT::editor::element::grid => std::ui::retained::widget{ .name = std::string::from("grid"), .flow = std::ui::retained::flow::grid, .gap = 8.0, .columns = 3 },
+        };
+    }
+
+
+    // What a widget is, in a word: for the Hierarchy and the Details' heading
+    private std::static_str kind_note(std::ui::retained::widget& described) {
+
+        if (!described.file.is_empty()) { return "widget file"; }
+        return match (described.kind) {
+            std::ui::retained::widget_kind::button => "button",
+            std::ui::retained::widget_kind::progress => "progress bar",
+            std::ui::retained::widget_kind::spinner => "spinner",
+            std::ui::retained::widget_kind::panel => match (described.flow) {
+                std::ui::retained::flow::row => "row",
+                std::ui::retained::flow::column => if (described.look.is_empty()) { "column" } else { "panel" },
+                std::ui::retained::flow::grid => "grid",
+                std::ui::retained::flow::free => if (!described.image.is_empty()) { "image" } else if (!described.text.is_empty()) { "text" } else { "panel" },
+            },
+        };
+    }
+
+
+    private std::ui::icon icon_of(std::ui::retained::widget& described) {
+
+        if (!described.file.is_empty()) { return std::ui::icon::layers; }
+        return match (described.kind) {
+            std::ui::retained::widget_kind::button => std::ui::icon::cursor,
+            std::ui::retained::widget_kind::progress => std::ui::icon::chart,
+            std::ui::retained::widget_kind::spinner => std::ui::icon::refresh,
+            std::ui::retained::widget_kind::panel => match (described.flow) {
+                std::ui::retained::flow::row => std::ui::icon::more,
+                std::ui::retained::flow::column => if (described.look.is_empty()) { std::ui::icon::list } else { std::ui::icon::layout },
+                std::ui::retained::flow::grid => std::ui::icon::grid,
+                std::ui::retained::flow::free => if (!described.image.is_empty()) { std::ui::icon::camera } else if (!described.text.is_empty()) { std::ui::icon::menu }
+                    else { std::ui::icon::layout },
+            },
+        };
+    }
+
+
+    // Every widget of a tree, a parent before its children, in the order they are drawn
+    private std::darray<std::ui::retained::widget_id> every_widget(std::ui::retained::tree& widgets) {
+
+        mut std::darray<std::ui::retained::widget_id> all = default;
+        mut std::darray<std::ui::retained::widget_id> waiting = default;
+        std::span<std::ui::retained::widget_id> roots = widgets.roots();
+        mut usize from_last = roots.length();
+        while (from_last > 0) {
+            from_last -= 1;
+            waiting.push(roots[from_last]);
+        }
+        while (waiting.pop() is std::some(next)) {
+            all.push(next);
+            std::span<std::ui::retained::widget_id> children = widgets.children_of(next);
+            mut usize child = children.length();
+            while (child > 0) {
+                child -= 1;
+                waiting.push(children[child]);
+            }
+        }
+        return all;
+    }
+
+
+    // The widgets beside `which` under its parent (the roots for a root), `which` among them
+    private std::darray<std::ui::retained::widget_id> siblings_of(std::ui::retained::tree& widgets, std::ui::retained::widget_id which) {
+
+        std::ui::retained::widget_id parent = widgets.parent_of(which);
+        mut std::darray<std::ui::retained::widget_id> beside = default;
+        std::span<std::ui::retained::widget_id> listed = if (widgets.has(parent)) { widgets.children_of(parent) } else { widgets.roots() };
+        for (std::ui::retained::widget_id one : listed) { beside.push(one); }
+        return beside;
+    }
+
+
+    // Where `which` is among `beside` (their count when it isn't)
+    private usize place_among(std::span<std::ui::retained::widget_id> beside, std::ui::retained::widget_id which) {
+
+        for (usize listed : 0..beside.length()) {
+            if (beside[listed] == which) { return listed; }
+        }
+        return beside.length();
+    }
+
+
+    // The names of the values a tree's widgets show: `{name}` in texts, what bars fill by and widgets are shown by
+    private std::darray<std::string> value_names(std::ui::retained::tree& widgets) {
+
+        mut std::darray<std::string> names = default;
+        for (std::ui::retained::widget_id one : GLT::editor::every_widget(widgets)) {
+            std::ui::retained::widget& described = widgets.at(one);
+            if (!described.visible_when.is_empty() && !names.contains(described.visible_when)) { names.push(described.visible_when.clone()); }
+            if (!described.value.is_empty() && !names.contains(described.value)) { names.push(described.value.clone()); }
+            std::str text = described.text.as_str();
+            mut usize from = 0;
+            while (from < text.length()) {
+                usize open = match (text.slice(from, text.length()).find("{")) {
+                    std::some(found) => from + found,
+                    std::none => break,
+                };
+                if (text.slice(open, text.length()).starts_with("{{")) {
+                    from = open + 2;
+                    continue;
+                }
+                usize close = match (text.slice(open, text.length()).find("}")) {
+                    std::some(found) => open + found,
+                    std::none => break,
+                };
+                std::string name = std::string::from(text.slice(open + 1, close).trim());
+                if (!name.is_empty() && !names.contains(name)) { names.push(move name); }
+                from = close + 1;
+            }
+        }
+        return names;
+    }
+
+
+    // Makes `text` what the document holds: its widgets, the files placed in them filled, the picked widget found
+    // again by its name. False (and the problem says why) when the text doesn't read
+    private bool show_text(mut GLT::editor::state& st, mut GLT::editor::widget_document& doc, std::str text) {
+
+        std::string picked_name = if (doc.widgets.has(doc.picked)) { doc.widgets.at(doc.picked).name.clone() } else { std::string{} };
+        match (std::ui::retained::tree::parse(text)) {
+            std::ok(read) => { doc.widgets = move read; },
+            std::error(problem) => {
+                doc.problem = std::format(f"{problem}");
+                return false;
+            },
+        }
+        doc.placed_problems = GLT::ui::place_widget_files(mut doc.widgets, st.content_root);
+        doc.picked = doc.widgets.find(picked_name.as_str()).value_or(std::ui::retained::widget_id{});
+        doc.pressed_on = std::ui::retained::widget_id{};
+        doc.dragged = std::ui::retained::widget_id{};
+        doc.name_of = std::ui::retained::widget_id{};
+        return true;
+    }
+
+
+    // A change is finished: the text before it is kept to go back to
+    private void settle_now(mut GLT::editor::widget_document& doc) {
+
+        doc.touched = false;
+        std::string text = doc.widgets.write();
+        if (text == doc.settled) { return; }
+        doc.undone_from.push(std::take(mut doc.settled));
+        if (doc.undone_from.length() > GLT::editor::interface_undo_steps) { doc.undone_from.remove(0); }
+        doc.redone_from.clear();
+        doc.settled = move text;
+    }
+
+
+    // settle_now once nothing is held or typed any more: a drag or a typed word is one change
+    private void settle(mut std::ui::immediate::scope& w, mut GLT::editor::widget_document& doc) {
+
+        if (!doc.touched || w.ctx.in.mouse_down || w.ctx.typing_text()) { return; }
+        GLT::editor::settle_now(mut doc);
+    }
+
+
+    // A copy of `source` and what is below it (not what files placed there) as the last child of `under`
+    private std::ui::retained::widget_id copy_of(mut std::ui::retained::tree& widgets, std::ui::retained::widget_id source, std::ui::retained::widget_id under) {
+
+        std::ui::retained::widget_id made = widgets.add(under, widgets.at(source).clone());
+        mut std::darray<(std::ui::retained::widget_id, std::ui::retained::widget_id)> waiting = default;
+        for (std::ui::retained::widget_id child : widgets.children_of(source)) { waiting.push((child, made)); }
+        mut usize taken = 0;
+        while (taken < waiting.length()) {
+            (std::ui::retained::widget_id from, std::ui::retained::widget_id into) = waiting[taken];
+            taken += 1;
+            if (widgets.is_placed(from)) { continue; }
+            std::ui::retained::widget_id copied = widgets.add(into, widgets.at(from).clone());
+            for (std::ui::retained::widget_id child : widgets.children_of(from)) { waiting.push((child, copied)); }
+        }
+        return made;
+    }
+
+
+    // Adds `described` to the picked widget when that holds others (a panel without text or image, no placed file),
+    // else after it under its parent; as a root with nothing picked. The new widget is picked
+    private void add_widget(mut GLT::editor::widget_document& doc, std::ui::retained::widget described) {
+
+        mut std::ui::retained::widget_id under = std::ui::retained::widget_id{};
+        mut std::option<usize> after = std::none;
+        if (doc.widgets.has(doc.picked) && !doc.widgets.is_placed(doc.picked)) {
+            std::ui::retained::widget& target = doc.widgets.at(doc.picked);
+            bool holds = target.kind == std::ui::retained::widget_kind::panel && target.text.is_empty() && target.image.is_empty() && target.file.is_empty();
+            if (holds) {
+                under = doc.picked;
+            } else {
+                under = doc.widgets.parent_of(doc.picked);
+                std::darray<std::ui::retained::widget_id> beside = GLT::editor::siblings_of(doc.widgets, doc.picked);
+                after = std::some(GLT::editor::place_among(beside.as_span(), doc.picked));
+            }
+        }
+        std::ui::retained::widget_id made = doc.widgets.add(under, move described);
+        match (after) {
+            std::some(place) => doc.widgets.place_under(made, under, place + 1),
+            std::none => {},
+        }
+        doc.picked = made;
+        doc.touched = true;
+    }
+
+
+    // An animation of the picked widget: its fields in a card. True when changed; `remove` when it is to go
+    private bool animation_card(mut std::ui::immediate::scope& w, mut std::ui::retained::animation& moving, mut bool& remove, mut bool& play) {
+
+        mut bool changed = false;
+        mut std::ui::immediate::scope card = w.card();
+        {
+            mut std::ui::immediate::scope head = card.row();
+            if (head.width(std::ui::px((head.available_width() - 84.0).max(80.0))).input_text("", mut moving.name)) { changed = true; }
+            head.tooltip("Its name: play() and stop() call it by this, and its end says it");
+            if (head.icon_button(std::ui::icon::play, "Plays it in the preview")) { play = true; }
+            if (head.icon_button(std::ui::icon::trash, "Takes this animation out")) { remove = true; }
+        }
+        if (card.choice("Moves", mut moving.what)) { changed = true; }
+        {
+            mut std::ui::immediate::scope range = card.row();
+            GLT::editor::row_label(mut range, "From, to");
+            if (range.width(std::ui::fill(1.0)).drag("", mut moving.from, 0.01)) { changed = true; }
+            if (range.width(std::ui::fill(1.0)).drag("", mut moving.to, 0.01)) { changed = true; }
+        }
+        {
+            mut std::ui::immediate::scope timing = card.row();
+            GLT::editor::row_label(mut timing, "Seconds, after");
+            if (timing.width(std::ui::fill(1.0)).drag("", mut moving.duration, 0.01)) { changed = true; }
+            if (timing.width(std::ui::fill(1.0)).drag("", mut moving.delay, 0.01)) { changed = true; }
+            moving.duration = moving.duration.max(0.01);
+            moving.delay = moving.delay.max(0.0);
+        }
+        if (card.choice("Curve", mut moving.curve)) { changed = true; }
+        if (card.choice("Again", mut moving.again)) { changed = true; }
+        if (card.checkbox("Starts when the widget is shown", mut moving.on_show)) { changed = true; }
+        return changed;
+    }
+
+
+    // The Details of the picked widget
+    private void picked_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::editor::widget_document& doc) {
+
+        u64 id = doc.names.id;
+        std::ui::retained::widget_id picked = doc.picked;
+        mut std::ui::retained::widget described = doc.widgets.at(picked).clone();
+        std::ui::palette colors = doc.design.theme.colors;
+        std::ui::retained::widget_id parent = doc.widgets.parent_of(picked);
+        bool free_parent = !doc.widgets.has(parent) || doc.widgets.at(parent).flow == std::ui::retained::flow::free;
+        mut bool changed = false;
+
+        GLT::editor::panel_heading(mut w, st, "widget", GLT::editor::kind_note(described));
+        if (doc.name_of != picked) {
+            doc.name_of = picked;
+            doc.name_draft = described.name.clone();
+        }
+        if (w.input_text("Name", mut doc.name_draft)) {
+            if (doc.widgets.rename(picked, doc.name_draft.as_str())) {
+                described.name = doc.name_draft.clone();
+                doc.touched = true;
+            }
+        }
+        w.tooltip("Unique in its file: events carry it, code finds the widget by it");
+        if (doc.name_draft != described.name) {
+            w.muted(f"That name is taken or empty: it stays '{described.name.as_str()}'");
+        }
+        if (w.choice("Kind", mut described.kind)) { changed = true; }
+        w.tooltip("A panel is any box, text or image. A button takes the pointer and the keyboard. A progress bar fills by a value. A spinner turns");
+
+        {
+            mut std::ui::immediate::scope part = w.section("In its parent", true);
+            if (part.open()) {
+                if (GLT::editor::length_field(mut part, "Width", mut described.width, std::hash_combine(id, std::hash("width")))) { changed = true; }
+                if (GLT::editor::length_field(mut part, "Height", mut described.height, std::hash_combine(id, std::hash("height")))) { changed = true; }
+                {
+                    mut std::ui::immediate::scope least = part.row();
+                    GLT::editor::row_label(mut least, "At least");
+                    if (least.width(std::ui::fill(1.0)).drag("", mut described.min_width, 0.5)) { changed = true; }
+                    if (least.width(std::ui::fill(1.0)).drag("", mut described.min_height, 0.5)) { changed = true; }
+                    least.tooltip("The least width and height (pixels)");
+                }
+                if (GLT::editor::edges_field(mut part, "Margin", mut described.margin, std::hash_combine(id, std::hash("margin")))) { changed = true; }
+                if (part.choice("Across", mut described.align_x)) { changed = true; }
+                part.tooltip("Where it sits in its slot from left to right; stretch fills the slot");
+                if (part.choice("Down", mut described.align_y)) { changed = true; }
+                part.tooltip("Where it sits in its slot from top to bottom; stretch fills the slot");
+                if (free_parent) {
+                    {
+                        mut std::ui::immediate::scope slot = part.row();
+                        GLT::editor::row_label(mut slot, "Anchor");
+                        if (slot.width(std::ui::fill(1.0)).drag("", mut described.anchor.x, 0.005)) { changed = true; }
+                        if (slot.width(std::ui::fill(1.0)).drag("", mut described.anchor.y, 0.005)) { changed = true; }
+                        if (slot.width(std::ui::fill(1.0)).drag("", mut described.anchor.width, 0.005)) { changed = true; }
+                        if (slot.width(std::ui::fill(1.0)).drag("", mut described.anchor.height, 0.005)) { changed = true; }
+                        slot.tooltip("Its slot as shares of the parent's box: left, top, width, height (0 0 1 1 is the whole parent)");
+                    }
+                }
+                {
+                    mut std::ui::immediate::scope moved = part.row();
+                    GLT::editor::row_label(mut moved, "Offset");
+                    if (moved.width(std::ui::fill(1.0)).drag("", mut described.offset.x, 0.5)) { changed = true; }
+                    if (moved.width(std::ui::fill(1.0)).drag("", mut described.offset.y, 0.5)) { changed = true; }
+                    moved.tooltip("How far it is moved after it is placed (pixels)");
+                }
+            }
+        }
+        {
+            mut std::ui::immediate::scope part = w.section("Its children", true);
+            if (part.open()) {
+                if (part.choice("Flow", mut described.flow)) { changed = true; }
+                part.tooltip("Free: each child by its anchor. Row, column, grid: one after the other");
+                if (described.flow == std::ui::retained::flow::grid) {
+                    if (part.drag("Columns", mut described.columns, 0.05)) {
+                        described.columns = described.columns.clamp(1, 64);
+                        changed = true;
+                    }
+                }
+                mut bool own_padding = described.padding.left >= 0.0;
+                if (part.checkbox("Padding of its own", mut own_padding)) {
+                    described.padding = if (own_padding) { std::ui::retained::edges::all(12.0) } else { std::ui::retained::edges::all(-1.0) };
+                    changed = true;
+                }
+                part.tooltip("Off: the look's padding");
+                if (own_padding) {
+                    if (GLT::editor::edges_field(mut part, "Padding", mut described.padding, std::hash_combine(id, std::hash("padding")))) {
+                        described.padding = std::ui::retained::edges{
+                            .left = described.padding.left.max(0.0),
+                            .top = described.padding.top.max(0.0),
+                            .right = described.padding.right.max(0.0),
+                            .bottom = described.padding.bottom.max(0.0),
+                        };
+                        changed = true;
+                    }
+                }
+                if (GLT::editor::own_number_field(mut part, "Gap of its own", mut described.gap, 8.0, 0.25, std::hash_combine(id, std::hash("gap")))) { changed = true; }
+                if (described.flow == std::ui::retained::flow::row || described.flow == std::ui::retained::flow::column) {
+                    if (part.choice("Spread", mut described.spread)) { changed = true; }
+                    part.tooltip("Where the children go when the row or column leaves room");
+                }
+                if (part.checkbox("Cuts off what reaches out", mut described.clip)) { changed = true; }
+            }
+        }
+        {
+            mut std::ui::immediate::scope part = w.section("Look", true);
+            if (part.open()) {
+                mut std::darray<std::string> looks = default;
+                for (std::ui::retained::look& one : doc.design.looks) { looks.push(one.name.clone()); }
+                if (GLT::editor::name_field(mut part, "Look", mut described.look, looks.as_span(), "None", std::hash_combine(id, std::hash("look")))) { changed = true; }
+                part.tooltip("A look of the design: its box in every state, its text and its padding. None: no box is drawn");
+                if (GLT::editor::ink_field(mut part, "Fill", mut described.fill, colors, true, std::hash_combine(id, std::hash("fill")))) { changed = true; }
+                if (GLT::editor::ink_field(mut part, "Fill, lower end", mut described.fill_end, colors, true, std::hash_combine(id, std::hash("fill end")))) { changed = true; }
+                if (GLT::editor::ink_field(mut part, "Border", mut described.border, colors, true, std::hash_combine(id, std::hash("border")))) { changed = true; }
+                if (GLT::editor::ink_field(mut part, "Glow", mut described.glow, colors, true, std::hash_combine(id, std::hash("glow")))) { changed = true; }
+                if (GLT::editor::own_number_field(mut part, "Glow size of its own", mut described.glow_size, 24.0, 0.5, std::hash_combine(id, std::hash("glow size")))) { changed = true; }
+                if (GLT::editor::own_number_field(mut part, "Corners of its own", mut described.radius, 8.0, 0.25, std::hash_combine(id, std::hash("radius")))) { changed = true; }
+                if (part.slider("Opacity", mut described.opacity, 0.0, 1.0)) { changed = true; }
+            }
+        }
+        {
+            mut std::ui::immediate::scope part = w.section("Text", !described.text.is_empty());
+            if (part.open()) {
+                if (part.input_text("Text", mut described.text)) { changed = true; }
+                part.tooltip("{name} shows the value of that name; {{ is a brace");
+                std::array<std::str, 9> role_labels = ["The look's", "Caption", "Body", "Label", "Title", "Heading", "Display", "Code", "Overline"];
+                std::array<std::ui::text_role, 8> role_values = [std::ui::text_role::caption, std::ui::text_role::body, std::ui::text_role::label,
+                    std::ui::text_role::title, std::ui::text_role::heading, std::ui::text_role::display, std::ui::text_role::code, std::ui::text_role::overline];
+                mut usize role = 0;
+                match (described.text_role) {
+                    std::some(own) => {
+                        for (usize listed : 0..role_values.length()) {
+                            if (role_values[listed] == own) { role = listed + 1; }
+                        }
+                    },
+                    std::none => {},
+                }
+                if (part.combo("Role", mut role, role_labels.as_span())) {
+                    described.text_role = if (role == 0) { std::none } else { std::some(role_values[role - 1]) };
+                    changed = true;
+                }
+                if (part.drag("Size", mut described.text_size, 0.25)) {
+                    described.text_size = described.text_size.max(0.0);
+                    changed = true;
+                }
+                part.tooltip("Pixels; 0: the role's size");
+                if (GLT::editor::ink_field(mut part, "Colour", mut described.text_color, colors, true, std::hash_combine(id, std::hash("text colour")))) { changed = true; }
+                if (part.choice("Lines sit", mut described.text_align)) { changed = true; }
+                if (part.checkbox("Breaks into lines at the box's width", mut described.wrap)) { changed = true; }
+            }
+        }
+        {
+            mut std::ui::immediate::scope part = w.section("Image", !described.image.is_empty());
+            if (part.open()) {
+                mut std::darray<std::string> images = default;
+                images.push(std::string::from(GLT::ui::logo_image));
+                for (std::string& file : doc.image_files) { images.push(file.clone()); }
+                if (GLT::editor::name_field(mut part, "Image", mut described.image, images.as_span(), "None", std::hash_combine(id, std::hash("image")))) { changed = true; }
+                part.tooltip("A PNG file of the content, or the engine's logo");
+                if (!described.image.is_empty()) {
+                    if (part.choice("Fills its box", mut described.image_fit)) { changed = true; }
+                    part.tooltip("How an image behind the text fills the widget's box: whole, covering, stretched or as large as it is");
+                    {
+                        mut std::ui::immediate::scope sized = part.row();
+                        GLT::editor::row_label(mut sized, "Size");
+                        if (sized.width(std::ui::fill(1.0)).drag("", mut described.image_size.x, 0.5)) { changed = true; }
+                        if (sized.width(std::ui::fill(1.0)).drag("", mut described.image_size.y, 0.5)) { changed = true; }
+                        sized.tooltip("Pixels, for an image beside the text; 0: as large as the image is");
+                    }
+                    if (GLT::editor::ink_field(mut part, "Tint", mut described.tint, colors, true, std::hash_combine(id, std::hash("tint")))) { changed = true; }
+                    if (part.choice("Where", mut described.image_place)) { changed = true; }
+                    part.tooltip("Before, after, above or below the text, or behind it: then it fills the widget's box");
+                }
+            }
+        }
+        {
+            mut std::ui::immediate::scope part = w.section("Behaviour", true);
+            if (part.open()) {
+                if (part.checkbox("Shown", mut described.visible)) { changed = true; }
+                if (part.input_text("Shown when", mut described.visible_when)) { changed = true; }
+                part.tooltip("The name of a value: the widget is shown while that is a number other than 0 or a text that isn't empty. Empty: always");
+                if (described.kind == std::ui::retained::widget_kind::button) {
+                    if (part.checkbox("Takes input", mut described.enabled)) { changed = true; }
+                    if (part.input_text("Action", mut described.action)) { changed = true; }
+                    part.tooltip("The word its events carry: what a click means to the game (\"start_game\")");
+                }
+                if (described.kind == std::ui::retained::widget_kind::progress) {
+                    if (part.input_text("Value", mut described.value)) { changed = true; }
+                    part.tooltip("The name of the value the bar fills by (0 to 1). Empty: the share below");
+                    if (part.slider("Share", mut described.amount, 0.0, 1.0)) { changed = true; }
+                }
+            }
+        }
+        {
+            mut std::ui::immediate::scope part = w.section("Widget file", !described.file.is_empty());
+            if (part.open()) {
+                if (GLT::editor::name_field(mut part, "Places", mut described.file, doc.widget_files.as_span(), "None", std::hash_combine(id, std::hash("file")))) { changed = true; }
+                part.tooltip("Another widget file whose widgets become this widget's children: a piece made once and used in many screens");
+            }
+        }
+        {
+            mut std::ui::immediate::scope part = w.section("Animations", !described.animations.is_empty());
+            if (part.open()) {
+                mut std::option<usize> going = std::none;
+                for (usize which : 0..described.animations.length()) {
+                    mut std::ui::immediate::scope keyed = part.id(which);
+                    mut bool remove = false;
+                    mut bool play = false;
+                    if (GLT::editor::animation_card(mut keyed, mut described.animations[which], mut remove, mut play)) { changed = true; }
+                    if (remove) { going = std::some(which); }
+                    if (play) { doc.widgets.play(picked, described.animations[which].name.as_str()); }
+                }
+                match (going) {
+                    std::some(which) => {
+                        described.animations.remove(which);
+                        changed = true;
+                    },
+                    std::none => {},
+                }
+                if (part.icon_label_button(std::ui::icon::plus, "Add an animation", std::ui::variant::secondary)) {
+                    described.animations.push(std::ui::retained::animation{ .name = std::format(f"move_{described.animations.length() + 1}") });
+                    changed = true;
+                }
+            }
+        }
+        std::ui::styled::gap(mut w, 24.0);
+        if (changed) {
+            doc.widgets.change(picked) = move described;
+            doc.touched = true;
+        }
+    }
+
+
+    // The Details with nothing picked: the design the preview wears and the values it is tried with
+    private void screen_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::editor::widget_document& doc) {
+
+        u64 id = doc.names.id;
+        GLT::editor::panel_heading(mut w, st, "preview", "");
+        w.muted(f"Pick a widget in the Hierarchy or the Preview to change it.");
+        std::ui::styled::gap(mut w, 8.0);
+        if (GLT::editor::name_field(mut w, "Design", mut doc.design_path, doc.design_files.as_span(), "The project's", std::hash_combine(id, std::hash("design")))) {
+            doc.design = GLT::editor::preview_design(st, doc.design_path.as_str());
+            doc.widgets.design_changed();
+        }
+        w.tooltip("The design this preview wears. The project's: the game settings' Design, the engine's without one");
+        std::ui::styled::gap(mut w, 12.0);
+        GLT::editor::panel_heading(mut w, st, "values", std::format(f"{doc.values.length()}").as_str());
+        if (doc.values.is_empty()) {
+            w.muted(f"No widget shows a value yet: write {{name}} in a text, or name one in Shown when.");
+        } else {
+            w.muted(f"What the game would set: try the preview with them.");
+        }
+        for (usize which : 0..doc.values.length()) {
+            mut std::ui::immediate::scope keyed = w.id(which);
+            std::string name = doc.values[which].name.clone();
+            if (keyed.input_text(name.as_str(), mut doc.values[which].text)) {}
+        }
+        if (!doc.placed_problems.is_empty()) {
+            std::ui::styled::gap(mut w, 12.0);
+            GLT::editor::panel_heading(mut w, st, "placed files", std::format(f"{doc.placed_problems.length()}").as_str());
+            for (std::string& problem : doc.placed_problems) { w.muted(f"{problem.as_str()}"); }
+        }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void open_widget(mut GLT::editor::state& st, std::str file, std::str path) {
+
+        for (mut GLT::editor::widget_document& open : st.widgets.open.as_mut_span()) {
+            if (open.file.as_str() == file) {
+                open.show_request = true;
+                return;
+            }
+        }
+        mut GLT::editor::widget_document doc = GLT::editor::widget_document{ .file = std::string::from(file), .path = std::string::from(path) };
+        match (std::filesystem::read_text(std::filesystem::path::from(file))) {
+            std::ok(text) => { if (GLT::editor::show_text(mut st, mut doc, text.as_str())) {} },
+            std::error(_) => { doc.problem = std::string::from("it can't be read"); },
+        }
+        // what it holds as read: it changed once it differs (a file that didn't read isn't written back unless edited)
+        doc.saved = doc.widgets.write();
+        doc.settled = doc.saved.clone();
+        doc.design = GLT::editor::preview_design(st, "");
+        // a piece (no root takes a share of the screen) starts at the small size, a screen at the usual one
+        mut bool fills = doc.widgets.roots().is_empty();
+        for (std::ui::retained::widget_id root : doc.widgets.roots()) {
+            std::ui::length_kind across = doc.widgets.at(root).width.kind;
+            if (across == std::ui::length_kind::fill || across == std::ui::length_kind::percent) { fills = true; }
+        }
+        if (!fills) { doc.view.size = GLT::editor::preview_sizes().length() - 1; }
+        st.widgets.open.push(move doc);
+        st.widgets.active = st.widgets.open.length() - 1;
+    }
+
+
+    bool is_widget_path(std::str path) {
+
+        return path.ends_with(std::format(f".{GLT::ui::widget_extension}").as_str());
+    }
+
+
+    bool widget_dirty(GLT::editor::widget_document& doc) {
+
+        return doc.touched || doc.settled != doc.saved;
+    }
+
+
+    bool save_widget(mut GLT::editor::state& st, usize index) {
+
+        if (index >= st.widgets.open.length()) { return false; }
+        GLT::editor::settle_now(mut st.widgets.open[index]);
+        std::string text = st.widgets.open[index].settled.clone();
+        std::string file = st.widgets.open[index].file.clone();
+        std::string path = st.widgets.open[index].path.clone();
+        match (std::filesystem::write_text(std::filesystem::path::from(file.as_str()), text.as_str())) {
+            std::ok(_) => {
+                st.widgets.open[index].saved = move text;
+                st.widgets.open[index].problem = std::string{};
+                // the windows that place this file read it again
+                for (mut GLT::editor::widget_document& other : st.widgets.open.as_mut_span()) { other.placed_stamp = 0; }
+                GLT::editor::notify(mut st, std::format(f"Saved {path.as_str()}").as_str(), false);
+                return true;
+            },
+            std::error(_) => {
+                st.widgets.open[index].problem = std::string::from("it can't be written");
+                GLT::editor::notify(mut st, std::format(f"{path.as_str()} can't be written").as_str(), true);
+                return false;
+            },
+        }
+    }
+
+
+    void update_widgets(mut GLT::editor::state& st) {
+
+        for (usize index : 0..st.widgets.open.length()) {
+            mut GLT::editor::widget_document doc = std::take(mut st.widgets.open[index]);
+
+            // what the keys asked: a change back or forth, a copy of the picked widget, the animations from their start
+            if (std::take(mut doc.undo_request)) {
+                GLT::editor::settle_now(mut doc);
+                match (doc.undone_from.pop()) {
+                    std::some(text) => {
+                        doc.redone_from.push(doc.settled.clone());
+                        if (GLT::editor::show_text(mut st, mut doc, text.as_str())) {}
+                        doc.settled = move text;
+                    },
+                    std::none => {},
+                }
+            }
+            if (std::take(mut doc.redo_request)) {
+                match (doc.redone_from.pop()) {
+                    std::some(text) => {
+                        doc.undone_from.push(doc.settled.clone());
+                        if (GLT::editor::show_text(mut st, mut doc, text.as_str())) {}
+                        doc.settled = move text;
+                    },
+                    std::none => {},
+                }
+            }
+            if (std::take(mut doc.duplicate_request) && doc.widgets.has(doc.picked) && !doc.widgets.is_placed(doc.picked)) {
+                std::ui::retained::widget_id under = doc.widgets.parent_of(doc.picked);
+                std::darray<std::ui::retained::widget_id> beside = GLT::editor::siblings_of(doc.widgets, doc.picked);
+                usize place = GLT::editor::place_among(beside.as_span(), doc.picked);
+                std::ui::retained::widget_id made = GLT::editor::copy_of(mut doc.widgets, doc.picked, under);
+                doc.widgets.place_under(made, under, place + 1);
+                doc.picked = made;
+                doc.touched = true;
+            }
+            if (std::take(mut doc.replay_request)) {
+                GLT::editor::settle_now(mut doc);
+                std::string text = doc.settled.clone();
+                if (GLT::editor::show_text(mut st, mut doc, text.as_str())) {}
+            }
+
+            // the content's files for the pickers, the design as it is now, and the placed files when one changed
+            if (st.clock - doc.files_at >= GLT::editor::interface_files_interval) {
+                doc.files_at = st.clock;
+                doc.widget_files.clear();
+                for (std::string& file : GLT::editor::content_files_of(st.content_root, GLT::ui::widget_extension)) {
+                    if (file != doc.path) { doc.widget_files.push(file.clone()); }
+                }
+                doc.design_files = GLT::editor::content_files_of(st.content_root, GLT::ui::design_extension);
+                doc.image_files = GLT::editor::content_files_of(st.content_root, "png");
+                doc.design = GLT::editor::preview_design(st, doc.design_path.as_str());
+                doc.widgets.design_changed();
+                mut i64 stamp = 1;
+                for (std::ui::retained::widget_id one : GLT::editor::every_widget(doc.widgets)) {
+                    std::str named = doc.widgets.at(one).file.as_str();
+                    if (named.is_empty()) { continue; }
+                    match (std::filesystem::info(st.content_root / named)) {
+                        std::ok(found) => { stamp = (stamp + found.modified.unix_nanoseconds() % stamp_modulus) % stamp_modulus; },
+                        std::error(_) => {},
+                    }
+                }
+                if (stamp != doc.placed_stamp) {
+                    doc.widgets.forget_placed();
+                    doc.placed_stamp = stamp;
+                }
+            }
+            if (!doc.widgets.unplaced().is_empty()) {
+                doc.placed_problems = GLT::ui::place_widget_files(mut doc.widgets, st.content_root);
+            }
+
+            // the values the preview is tried with: one per name the widgets show
+            std::darray<std::string> named = GLT::editor::value_names(doc.widgets);
+            mut std::darray<GLT::editor::preview_value> values = default;
+            for (std::string& name : named) {
+                mut std::string text = std::string{};
+                for (GLT::editor::preview_value& known : doc.values) {
+                    if (known.name == name) { text = known.text.clone(); }
+                }
+                values.push(GLT::editor::preview_value{ .name = name.clone(), .text = move text });
+            }
+            doc.values = move values;
+            for (GLT::editor::preview_value& value : doc.values) {
+                match (value.text.as_str().trim().parse<f64>()) {
+                    std::some(number) => doc.widgets.set_number(value.name.as_str(), number),
+                    std::none => doc.widgets.set_text(value.name.as_str(), value.text.as_str()),
+                }
+            }
+            st.interface_images.give(mut doc.widgets);
+            st.widgets.open[index] = move doc;
+        }
+    }
+
+
+    void widget_editor_hierarchy(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.widgets.active;
+        if (at >= st.widgets.open.length()) { return; }
+        mut GLT::editor::widget_document doc = std::take(mut st.widgets.open[at]);
+        GLT::editor::settle(mut w, mut doc);
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        bool can_change = doc.widgets.has(doc.picked) && !doc.widgets.is_placed(doc.picked);
+
+        // the picked widget: up, down, a copy, out
+        {
+            mut std::ui::immediate::scope tools = w.row();
+            bool up = tools.icon_button(std::ui::icon::chevron_up, "Moves the picked widget before the one above it");
+            bool down = tools.icon_button(std::ui::icon::chevron_down, "Moves the picked widget after the one below it");
+            if (tools.icon_button(std::ui::icon::copy, "A copy of the picked widget and what is in it (Ctrl+D)") && can_change) { doc.duplicate_request = true; }
+            bool out = tools.icon_button(std::ui::icon::trash, "Takes the picked widget and what is in it out (Delete)");
+            if (can_change && (up || down)) {
+                std::darray<std::ui::retained::widget_id> beside = GLT::editor::siblings_of(doc.widgets, doc.picked);
+                usize place = GLT::editor::place_among(beside.as_span(), doc.picked);
+                if (up && place > 0) {
+                    doc.widgets.place_under(doc.picked, doc.widgets.parent_of(doc.picked), place - 1);
+                    doc.touched = true;
+                }
+                if (down && place + 1 < beside.length()) {
+                    doc.widgets.place_under(doc.picked, doc.widgets.parent_of(doc.picked), place + 1);
+                    doc.touched = true;
+                }
+            }
+            if (can_change && out) {
+                doc.widgets.remove(doc.picked);
+                doc.picked = std::ui::retained::widget_id{};
+                doc.touched = true;
+            }
+        }
+
+        // the rows: a widget, then what is in it unless it is folded
+        mut std::darray<GLT::editor::hierarchy_row> rows = default;
+        {
+            mut std::darray<(std::ui::retained::widget_id, usize)> waiting = default;
+            std::span<std::ui::retained::widget_id> roots = doc.widgets.roots();
+            mut usize from_last = roots.length();
+            while (from_last > 0) {
+                from_last -= 1;
+                waiting.push((roots[from_last], 0));
+            }
+            while (waiting.pop() is std::some(next)) {
+                (std::ui::retained::widget_id one, usize depth) = next;
+                std::span<std::ui::retained::widget_id> children = doc.widgets.children_of(one);
+                bool open = !doc.folded.contains(doc.widgets.at(one).name);
+                rows.push(GLT::editor::hierarchy_row{ .id = one, .depth = depth, .parent = !children.is_empty(), .open = open, .placed = doc.widgets.is_placed(one) });
+                if (!open) { continue; }
+                mut usize child = children.length();
+                while (child > 0) {
+                    child -= 1;
+                    waiting.push((children[child], depth + 1));
+                }
+            }
+        }
+
+        std::ui::vec2 cursor = w.ctx.in.cursor;
+        bool pressed_now = w.ctx.in.mouse_pressed;
+        bool was_dragging = doc.widgets.has(doc.dragged);
+        mut std::option<usize> drop_row = std::none;
+        mut GLT::editor::hierarchy_drop drop_at = GLT::editor::hierarchy_drop::into;
+        mut std::ui::rect drop_box = default;
+        mut bool over_list = false;
+        {
+            mut std::ui::immediate::scope list = w.scroll(w.available_height().max(60.0));
+            if (rows.is_empty()) { list.muted(f"No widgets yet: add one from the Elements below."); }
+            f32 row_height = (26.0 * k).round();
+            for (usize index : 0..rows.length()) {
+                GLT::editor::hierarchy_row row = rows[index];
+                std::ui::retained::widget described = doc.widgets.at(row.id).clone();
+                std::ui::rect r = list.allocate(std::ui::vec2{ .x = list.available_width(), .y = row_height });
+                u64 row_id = std::hash_combine(doc.names.id, std::hash_combine(std::hash("hierarchy row"), cast<u64>(row.id.slot)));
+                f32 indent = r.x + (6.0 * k).round() + cast::round<f32>(row.depth) * (14.0 * k).round();
+                std::ui::rect arrow = std::ui::rect{ .x = indent, .y = r.y, .width = (16.0 * k).round(), .height = r.height };
+
+                // the row, then the arrow on it (the last one under the pointer takes it)
+                std::ui::immediate::response resp = GLT::editor::selectable_row(mut list, st, row_id, r, doc.picked == row.id);
+                std::ui::immediate::response arrow_resp = if (row.parent) { list.interact(std::hash_combine(row_id, 1), arrow) } else { std::ui::immediate::response{} };
+                if (resp.state.hovered || arrow_resp.state.hovered) { over_list = true; }
+                if (arrow_resp.clicked) {
+                    if (row.open) { doc.folded.push(described.name.clone()); }
+                    else {
+                        mut usize folded_at = 0;
+                        while (folded_at < doc.folded.length()) {
+                            if (doc.folded[folded_at] == described.name) { doc.folded.remove(folded_at); } else { folded_at += 1; }
+                        }
+                    }
+                }
+                if (resp.state.hovered && pressed_now && !row.placed) {
+                    doc.pressed_on = row.id;
+                    doc.pressed_at = cursor;
+                }
+                if (resp.clicked && !was_dragging) {
+                    // what a file placed is changed in that file: the widget holding it is picked instead
+                    mut std::ui::retained::widget_id holder = row.id;
+                    while (doc.widgets.is_placed(holder)) { holder = doc.widgets.parent_of(holder); }
+                    doc.picked = holder;
+                }
+                if (was_dragging && r.contains(cursor)) {
+                    f32 share = (cursor.y - r.y) / r.height;
+                    drop_row = std::some(index);
+                    drop_at = if (share < 0.28) { GLT::editor::hierarchy_drop::before } else if (share > 0.72) { GLT::editor::hierarchy_drop::after }
+                        else { GLT::editor::hierarchy_drop::into };
+                    drop_box = r;
+                }
+
+                mut std::ui::painter p = list.painter();
+                mut f32 x = indent;
+                if (row.parent) {
+                    f32 size = (10.0 * k).round();
+                    p.list.draw_icon(if (row.open) { std::ui::icon::chevron_down } else { std::ui::icon::chevron_right },
+                        std::ui::rect{ .x = x + (2.0 * k).round(), .y = r.y + ((r.height - size) * 0.5).round(), .width = size, .height = size },
+                        t.muted.mix(t.text, arrow_resp.state.hover));
+                }
+                x += (16.0 * k).round();
+                f32 icon_size = (14.0 * k).round();
+                bool faint = row.placed || !described.visible;
+                p.list.draw_icon(if (row.placed) { std::ui::icon::lock } else { GLT::editor::icon_of(described) },
+                    std::ui::rect{ .x = x, .y = r.y + ((r.height - icon_size) * 0.5).round(), .width = icon_size, .height = icon_size },
+                    if (faint) { t.faint } else if (doc.picked == row.id) { t.accent } else { t.muted });
+                x += icon_size + (7.0 * k).round();
+                std::str note = GLT::editor::kind_note(described);
+                std::ui::text_style small = GLT::editor::ui_text(11.0, t.faint);
+                f32 note_width = p.measure(note, small).x;
+                p.list.push_clip(std::ui::rect{ .x = x, .y = r.y, .width = (r.right() - note_width - (16.0 * k).round() - x).max(0.0), .height = r.height });
+                // a placed widget shows the name it has in its own file
+                std::str shown_name = if (row.placed) {
+                    match (described.name.as_str().rfind("/")) {
+                        std::some(slash) => described.name.as_str().slice(slash + 1, described.name.length()),
+                        std::none => described.name.as_str(),
+                    }
+                } else { described.name.as_str() };
+                p.text(std::ui::vec2{ .x = x, .y = r.y + ((r.height - 16.0) * 0.5).round() }, shown_name, GLT::editor::ui_text(12.5, if (faint) { t.muted } else { t.text }));
+                p.list.pop_clip();
+                p.text(std::ui::vec2{ .x = r.right() - note_width - (8.0 * k).round(), .y = r.y + ((r.height - 14.0) * 0.5).round() }, note, small);
+            }
+
+            // a row dragged: where it would go
+            match (drop_row) {
+                std::some(index) => {
+                    mut std::ui::painter p = list.painter();
+                    f32 from = drop_box.x + (6.0 * k).round() + cast::round<f32>(rows[index].depth) * (14.0 * k).round();
+                    match (drop_at) {
+                        GLT::editor::hierarchy_drop::into => p.list.stroke(drop_box.shrunk(0.5), t.accent, 4.0, 1.5),
+                        GLT::editor::hierarchy_drop::before => p.list.fill(std::ui::rect{ .x = from, .y = drop_box.y - 1.0, .width = drop_box.right() - from, .height = 2.0 }, t.accent, 1.0),
+                        GLT::editor::hierarchy_drop::after => p.list.fill(std::ui::rect{ .x = from, .y = drop_box.bottom() - 1.0, .width = drop_box.right() - from, .height = 2.0 }, t.accent, 1.0),
+                    }
+                },
+                std::none => {},
+            }
+        }
+
+        // pressing on a row and moving drags it; letting go on another row puts it there
+        if (!w.ctx.in.mouse_down && !w.ctx.in.mouse_released) {
+            doc.pressed_on = std::ui::retained::widget_id{};
+            doc.dragged = std::ui::retained::widget_id{};
+        }
+        if (doc.widgets.has(doc.pressed_on) && !was_dragging && w.ctx.in.mouse_down) {
+            f32 moved = ((cursor.x - doc.pressed_at.x) * (cursor.x - doc.pressed_at.x) + (cursor.y - doc.pressed_at.y) * (cursor.y - doc.pressed_at.y)).sqrt();
+            if (moved > drag_start) {
+                doc.dragged = doc.pressed_on;
+                doc.picked = doc.pressed_on;
+            }
+        }
+        if (was_dragging && w.ctx.in.mouse_released) {
+            match (drop_row) {
+                std::some(index) => {
+                    std::ui::retained::widget_id target = rows[index].id;
+                    bool into_file = drop_at == GLT::editor::hierarchy_drop::into && !doc.widgets.at(target).file.is_empty();
+                    if (target != doc.dragged && !rows[index].placed && !into_file) {
+                        if (drop_at == GLT::editor::hierarchy_drop::into) {
+                            doc.widgets.place_under(doc.dragged, target, doc.widgets.children_of(target).length());
+                        } else {
+                            // among the target's siblings without the dragged one: place_under counts them so
+                            mut std::darray<std::ui::retained::widget_id> beside = default;
+                            for (std::ui::retained::widget_id one : GLT::editor::siblings_of(doc.widgets, target)) {
+                                if (one != doc.dragged) { beside.push(one); }
+                            }
+                            usize place = GLT::editor::place_among(beside.as_span(), target);
+                            doc.widgets.place_under(doc.dragged, doc.widgets.parent_of(target), if (drop_at == GLT::editor::hierarchy_drop::before) { place } else { place + 1 });
+                        }
+                        doc.touched = true;
+                    }
+                },
+                std::none => {},
+            }
+            doc.dragged = std::ui::retained::widget_id{};
+            doc.pressed_on = std::ui::retained::widget_id{};
+        }
+
+        // Delete takes the picked widget out while the pointer is over the list and nothing is typed
+        if (over_list && can_change && st.input.delete_key) {
+            doc.widgets.remove(doc.picked);
+            doc.picked = std::ui::retained::widget_id{};
+            doc.touched = true;
+        }
+        st.widgets.open[at] = move doc;
+    }
+
+
+    void widget_editor_elements(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.widgets.active;
+        if (at >= st.widgets.open.length()) { return; }
+        mut GLT::editor::widget_document doc = std::take(mut st.widgets.open[at]);
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        {
+            mut std::ui::immediate::scope list = w.scroll(w.available_height().max(60.0));
+            list.muted(f"A click adds one to the picked widget.");
+            f32 row_height = (38.0 * k).round();
+            for (GLT::editor::element_entry& entry : GLT::editor::elements()) {
+                std::ui::rect r = list.allocate(std::ui::vec2{ .x = list.available_width(), .y = row_height });
+                std::ui::immediate::response resp = GLT::editor::selectable_row(mut list, st,
+                    std::hash_combine(doc.names.id, std::hash_combine(std::hash("element"), cast<u64>(cast<u8>(entry.which)))), r, false);
+                mut std::ui::painter p = list.painter();
+                f32 tile = (26.0 * k).round();
+                GLT::editor::icon_tile(mut p, t, std::ui::rect{ .x = r.x + (6.0 * k).round(), .y = r.y + ((r.height - tile) * 0.5).round(), .width = tile, .height = tile },
+                    entry.symbol, resp.state.hovered);
+                f32 x = r.x + tile + (16.0 * k).round();
+                p.list.push_clip(std::ui::rect{ .x = x, .y = r.y, .width = (r.right() - x - 4.0).max(0.0), .height = r.height });
+                p.text(std::ui::vec2{ .x = x, .y = r.y + (4.0 * k).round() }, entry.label, GLT::editor::ui_strong(12.5, t.text));
+                p.text(std::ui::vec2{ .x = x, .y = r.y + (20.0 * k).round() }, entry.note, GLT::editor::ui_text(11.0, t.muted));
+                p.list.pop_clip();
+                if (resp.clicked) { GLT::editor::add_widget(mut doc, GLT::editor::widget_of(entry.which)); }
+            }
+
+            // the project's other widget files, placed as pieces
+            std::ui::styled::gap(mut list, 8.0);
+            GLT::editor::panel_heading(mut list, st, "widget files", std::format(f"{doc.widget_files.length()}").as_str());
+            if (doc.widget_files.is_empty()) { list.muted(f"The project's other widget files show here, to place in this one."); }
+            mut std::option<usize> placing = std::none;
+            for (usize which : 0..doc.widget_files.length()) {
+                std::ui::rect r = list.allocate(std::ui::vec2{ .x = list.available_width(), .y = (28.0 * k).round() });
+                std::ui::immediate::response resp = GLT::editor::selectable_row(mut list, st,
+                    std::hash_combine(doc.names.id, std::hash_combine(std::hash("widget file"), cast<u64>(which))), r, false);
+                mut std::ui::painter p = list.painter();
+                f32 icon_size = (14.0 * k).round();
+                p.list.draw_icon(std::ui::icon::layers, std::ui::rect{ .x = r.x + (10.0 * k).round(), .y = r.y + ((r.height - icon_size) * 0.5).round(),
+                    .width = icon_size, .height = icon_size }, t.accent);
+                f32 x = r.x + icon_size + (20.0 * k).round();
+                p.list.push_clip(std::ui::rect{ .x = x, .y = r.y, .width = (r.right() - x - 4.0).max(0.0), .height = r.height });
+                p.text(std::ui::vec2{ .x = x, .y = r.y + ((r.height - 16.0) * 0.5).round() }, doc.widget_files[which].as_str(), GLT::editor::ui_text(12.5, t.text));
+                p.list.pop_clip();
+                if (resp.clicked) { placing = std::some(which); }
+            }
+            match (placing) {
+                std::some(which) => {
+                    std::string file = doc.widget_files[which].clone();
+                    std::string name = std::string::from(std::filesystem::path::from(file.as_str()).stem());
+                    GLT::editor::add_widget(mut doc, std::ui::retained::widget{ .name = move name, .file = move file });
+                },
+                std::none => {},
+            }
+        }
+        st.widgets.open[at] = move doc;
+    }
+
+
+    void widget_editor_preview(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.widgets.active;
+        if (at >= st.widgets.open.length()) { return; }
+        mut GLT::editor::widget_document doc = std::take(mut st.widgets.open[at]);
+        GLT::editor::settle(mut w, mut doc);
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        {
+            std::string title = GLT::editor::interface_title(doc.path.as_str());
+            std::string about = std::format(f"Widget   ·   {doc.path.as_str()}   ·   {doc.widgets.count()} widgets");
+            GLT::editor::header_asked asked = GLT::editor::interface_header(mut w, mut st, std::ui::icon::layout, title.as_str(), about.as_str(),
+                GLT::editor::widget_dirty(doc), doc.names.id);
+            if (asked.save) { doc.save_request = true; }
+            if (asked.undo) { doc.undo_request = true; }
+            if (asked.redo) { doc.redo_request = true; }
+        }
+        if (!doc.problem.is_empty()) {
+            std::ui::rect line = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = (22.0 * k).round() });
+            mut std::ui::painter p = w.painter();
+            p.text(std::ui::vec2{ .x = line.x, .y = line.y + 2.0 }, std::format(f"The file: {doc.problem.as_str()}").as_str(), GLT::editor::ui_text(12.5, t.danger));
+        }
+        {
+            mut std::ui::immediate::scope tools = w.row();
+            if (GLT::editor::view_settings(mut tools, mut st, mut doc.view, true, std::hash_combine(doc.names.id, std::hash("widget view")))) {}
+            if (GLT::editor::button(mut tools, t, std::ui::icon::refresh, "Replay", false, std::hash_combine(doc.names.id, std::hash("widget replay")))) {
+                doc.replay_request = true;
+            }
+            tools.tooltip("Shows the widgets anew: the animations that start when a widget is shown play again");
+        }
+        std::ui::styled::gap(mut w, 4.0);
+
+        GLT::editor::canvas_result canvas = GLT::editor::interface_canvas(mut w, mut st, mut doc.widgets, doc.design, mut doc.view,
+            std::hash_combine(doc.names.id, std::hash("widget canvas")));
+        std::darray<std::ui::retained::event> happened = doc.widgets.take_events();
+        if (doc.view.interact) {
+            // what the widgets said, the newest last
+            for (std::ui::retained::event& one : happened) {
+                if (one.kind == std::ui::retained::event_kind::shown || one.kind == std::ui::retained::event_kind::hidden) { continue; }
+                doc.said.push(if (one.action.is_empty()) { std::format(f"{std::meta::name_of(one.kind)}   {one.name.as_str()}   {one.detail.as_str()}") }
+                    else { std::format(f"{std::meta::name_of(one.kind)}   {one.name.as_str()}   [{one.action.as_str()}]") });
+            }
+            while (doc.said.length() > said_kept) { doc.said.remove(0); }
+            mut std::ui::painter p = w.painter();
+            p.list.push_clip(canvas.canvas);
+            for (usize line : 0..doc.said.length()) {
+                f32 y = canvas.canvas.bottom() - (18.0 * k).round() * cast::round<f32>(doc.said.length() - line) - 6.0;
+                f32 fade = 0.45 + 0.55 * (cast::round<f32>(line + 1) / cast::round<f32>(doc.said.length()));
+                p.text(std::ui::vec2{ .x = canvas.canvas.x + 10.0, .y = y }, doc.said[line].as_str(), GLT::editor::ui_mono(11.5, t.text.with_alpha(fade)));
+            }
+            p.list.pop_clip();
+        } else {
+            doc.said.clear();
+            mut std::ui::painter p = w.painter();
+            // what is under the pointer, and what is picked
+            std::ui::retained::widget_id under = if (canvas.hovered) { doc.widgets.widget_at(canvas.point) } else { std::ui::retained::widget_id{} };
+            mut std::ui::retained::widget_id holder = under;
+            while (doc.widgets.is_placed(holder)) { holder = doc.widgets.parent_of(holder); }
+            if (doc.widgets.has(holder) && holder != doc.picked) {
+                GLT::editor::mark_box(mut p, canvas, doc.widgets.box_of(holder), t.text.with_alpha(0.55), 1.0, "");
+            }
+            if (canvas.clicked) { doc.picked = holder; }
+            if (doc.widgets.has(doc.picked)) {
+                GLT::editor::mark_box(mut p, canvas, doc.widgets.box_of(doc.picked), t.accent, 2.0, doc.widgets.at(doc.picked).name.as_str());
+            }
+            bool can_change = doc.widgets.has(doc.picked) && !doc.widgets.is_placed(doc.picked);
+            if (canvas.hovered && can_change && st.input.delete_key) {
+                doc.widgets.remove(doc.picked);
+                doc.picked = std::ui::retained::widget_id{};
+                doc.touched = true;
+            }
+        }
+        st.widgets.open[at] = move doc;
+    }
+
+
+    void widget_editor_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.widgets.active;
+        if (at >= st.widgets.open.length()) { return; }
+        mut GLT::editor::widget_document doc = std::take(mut st.widgets.open[at]);
+        GLT::editor::settle(mut w, mut doc);
+        {
+            mut std::ui::immediate::scope body = w.scroll(w.available_height());
+            if (!doc.widgets.has(doc.picked)) {
+                GLT::editor::screen_details(mut body, mut st, mut doc);
+            } else if (doc.widgets.is_placed(doc.picked)) {
+                body.muted(f"This widget comes from a placed file: it is changed there.");
+            } else {
+                GLT::editor::picked_details(mut body, mut st, mut doc);
+            }
+        }
+        st.widgets.open[at] = move doc;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+}

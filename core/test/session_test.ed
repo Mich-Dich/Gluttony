@@ -9,6 +9,7 @@ import platform::window_types;
 import platform::window_system;
 import game::spectator;
 import render::scene;
+import wind::wind;
 
 
 
@@ -132,6 +133,9 @@ i32 main() {
         mut std::timing::lane_timer timing = std::timing::lane_timer::make("Main");
         GLT::game::session_id game = sessions.create("Pass", GLT::game::session_role::standalone, std::none);
         sessions.find_mut(game).expect("made").started = true;
+        // (a wind on its world: the passes make it and move its gusts on with the session's clock)
+        GLT::wind::settings breeze = GLT::wind::settings{ .speed = 8.0, .seed = 3 };
+        std::ecs::entity windy = sessions.find_mut(game).expect("made").world.spawn(breeze);
         for (u32 pass : 0..3) {
             sessions.begin_pass(0.5, mut windows, GLT::platform::window_handle{}, mut services);
             sessions.update(mut services, pool, 0.5, mut timing);
@@ -140,6 +144,12 @@ i32 main() {
         run_time check (sessions.find(game).expect("made").passes == 3) else "a started session counts its passes";
         run_time check (sessions.find(game).expect("made").world.resource<GLT::game::session_clock>().elapsed == 1.5)
             else "its clock runs with the passes";
+        run_time check (sessions.find(game).expect("made").world.has<GLT::wind::settings>(windy)
+            && sessions.find(game).expect("made").world.has_resource<GLT::wind::state>()) else "a session's passes make its world's wind";
+        f64 gusts_at = sessions.find(game).expect("made").world.resource<GLT::wind::state>().strength[0].turns;
+        f64 gusts_due = GLT::wind::state_of(breeze, 1.5).strength[0].turns;
+        run_time check (std::math::abs(gusts_at - gusts_due) < 1.0e-9) else f"and its gusts move on with its clock ({gusts_at} against {gusts_due})";
+        run_time check (!sessions.find(preview).expect("made").world.has_resource<GLT::wind::state>()) else "a world without wind settings has no wind";
         run_time check (sessions.find(preview).expect("made").passes == 0) else "a session that isn't started has no pass";
         run_time check (sessions.find(preview).expect("made").world.resource<GLT::game::session_clock>().elapsed == 0.0)
             else "and its clock stands still";

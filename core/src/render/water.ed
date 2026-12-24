@@ -16,7 +16,8 @@ namespace GLT::render {
 
 
     // Four waves as lanes, ready for water_at: wave vectors (rad/m), heights (0 for a wave without one, and past the end
-    // of the list), phases, and the sideways move per unit of sin(theta) along x and z
+    // of the list), phases, and the sideways move per unit of sin(theta) along x and z. And the same waves as a wall
+    // throws them back (`back_...`: they only lift the surface, a height of 0 where no wall is)
     private struct wave_lanes {
 
         f64x4                                       kx = default;
@@ -25,31 +26,62 @@ namespace GLT::render {
         f64x4                                       phase = default;
         f64x4                                       push_x = default;
         f64x4                                       push_z = default;
+        f64x4                                       back_kx = default;
+        f64x4                                       back_kz = default;
+        f64x4                                       back_height = default;
+        f64x4                                       back_phase = default;
     }
 
 
-    // The waves of `v` as lanes, four by four
-    private std::darray<GLT::render::wave_lanes> lanes_of(GLT::render::water_volume& v) {
+    // One of `cells`' numbers over a point between four cells' middles: `corner` is the first of the four (the others
+    // one cell and one row of `side` cells further), each cell has `each` bytes of which `which` is taken
+    private f64 between(std::darray<u8>& cells, usize corner, usize side, usize each, usize which, f64 share_x, f64 share_z) {
+
+        f64 near = std::math::lerp(cast::round<f64>(cells[corner * each + which]), cast::round<f64>(cells[(corner + 1) * each + which]), share_x);
+        f64 far = std::math::lerp(cast::round<f64>(cells[(corner + side) * each + which]), cast::round<f64>(cells[(corner + side + 1) * each + which]),
+            share_x);
+        return std::math::lerp(near, far, share_z);
+    }
+
+
+    // The waves of `v` as lanes, four by four, each as `land` has it: its share of its height (the waves before
+    // `second_from` are the first ones), turned and behind as the land turns it, and what a wall throws back of it
+    private std::darray<GLT::render::wave_lanes> lanes_of(GLT::render::water_volume& v, GLT::render::water_land& land, u32 second_from) {
 
         f64 unit = std::math::tau_f64 / GLT::render::world_tile;
+        f64 to_wall = std::math::sqrt(cast<f64>(land.wall.x) * cast<f64>(land.wall.x) + cast<f64>(land.wall.y) * cast<f64>(land.wall.y));
         mut std::darray<GLT::render::wave_lanes> out = std::darray<GLT::render::wave_lanes>::with_capacity((v.waves.length() + 3) / 4);
         mut usize first = 0;
         while (first < v.waves.length()) {
             mut GLT::render::wave_lanes l = GLT::render::wave_lanes{};
             for (usize at : 0..(v.waves.length() - first).min(4)) {
                 std::math::vec4 w = v.waves[first + at];
-                f64 kx = cast<f64>(w.x) * unit;
-                f64 kz = cast<f64>(w.y) * unit;
-                f64 k = std::math::sqrt(kx * kx + kz * kz);
-                f64 a = if (w.z > 0.0) { cast<f64>(w.z) } else { 0.0 };
-                l.kx = l.kx.with(at, kx);
-                l.kz = l.kz.with(at, kz);
+                bool of_first = first + at < cast<usize>(second_from);
+                std::math::vec3<f64> turned = GLT::render::wave_over(land, of_first, cast<f64>(w.x) * unit, cast<f64>(w.y) * unit);
+                f64 k = std::math::sqrt(turned.x * turned.x + turned.y * turned.y);
+                f64 share = cast<f64>(if (of_first) { land.shares.x } else { land.shares.y });
+                f64 a = if (w.z > 0.0) { cast<f64>(w.z) * share } else { 0.0 };
+                l.kx = l.kx.with(at, turned.x);
+                l.kz = l.kz.with(at, turned.y);
                 l.height = l.height.with(at, a);
-                l.phase = l.phase.with(at, cast<f64>(w.w));
+                l.phase = l.phase.with(at, cast<f64>(w.w) - turned.z);
                 if (k > 0.0 && a > 0.0) {
                     f64 q = cast<f64>(v.chop) * a;
-                    l.push_x = l.push_x.with(at, kx / k * q);
-                    l.push_z = l.push_z.with(at, kz / k * q);
+                    l.push_x = l.push_x.with(at, turned.x / k * q);
+                    l.push_z = l.push_z.with(at, turned.y / k * q);
+                    if (land.thrown > 0.0 && to_wall > 0.0) {
+                        // the wave as the wall's mirror has it: its vector turned over along the way to the wall, its
+                        // phase the one it has at the wall
+                        f64 wall_x = cast<f64>(land.wall.x) / to_wall;
+                        f64 wall_z = cast<f64>(land.wall.y) / to_wall;
+                        f64 towards_wall = turned.x * wall_x + turned.y * wall_z;
+                        f64 long_enough = GLT::render::ease(GLT::render::thrown_shortest, GLT::render::thrown_shortest * 2.0, std::math::tau_f64 / k);
+                        l.back_kx = l.back_kx.with(at, turned.x - 2.0 * towards_wall * wall_x);
+                        l.back_kz = l.back_kz.with(at, turned.y - 2.0 * towards_wall * wall_z);
+                        l.back_height = l.back_height.with(at, a * cast<f64>(land.thrown * (1.0 - land.ashore)) * long_enough);
+                        l.back_phase = l.back_phase.with(at, cast<f64>(w.w) - turned.z
+                            - 2.0 * towards_wall * (to_wall + wall_x * land.at.x + wall_z * land.at.y));
+                    }
                 }
             }
             out.push(l);
@@ -60,18 +92,20 @@ namespace GLT::render {
 
 
     // The waves' sideways move at (x, z), from where they started
-    private std::math::vec2<f64> water_sideways(GLT::render::water_volume& v, std::span<GLT::render::wave_lanes> lanes, f64 x, f64 z) {
+    private std::math::vec2<f64> water_sideways(GLT::render::water_volume& v, std::span<GLT::render::wave_lanes> lanes, f64 x, f64 z,
+        GLT::render::water_land& land, u32 second_from) {
 
         mut std::math::vec2<f64> moved = default;
         f64 unit = std::math::tau_f64 / GLT::render::world_tile;
         for (GLT::render::water_breaker& b : v.breakers) {
             if (cast<usize>(b.wave) >= v.waves.length()) { continue; }
             std::math::vec4 carrier = v.waves[cast<usize>(b.wave)];
-            f64 n = std::math::sqrt(cast<f64>(carrier.x) * cast<f64>(carrier.x) + cast<f64>(carrier.y) * cast<f64>(carrier.y));
-            if (n <= 0.0) { continue; }
-            f64 lean = GLT::render::breaker_lean(b, carrier, x, z);
-            moved.x += cast<f64>(carrier.x) / n * lean;
-            moved.y += cast<f64>(carrier.y) / n * lean;
+            std::math::vec3<f64> turned = GLT::render::wave_over(land, b.wave < second_from, cast<f64>(carrier.x) * unit, cast<f64>(carrier.y) * unit);
+            f64 k = std::math::sqrt(turned.x * turned.x + turned.y * turned.y);
+            if (k <= 0.0) { continue; }
+            f64 lean = GLT::render::breaker_lean(b, carrier, x, z, land, b.wave < second_from);
+            moved.x += turned.x / k * lean;
+            moved.y += turned.y / k * lean;
         }
         // four waves at a time
         f64x4 px = f64x4::splat(x);
@@ -92,18 +126,26 @@ namespace GLT::render {
     @std::simd::multiversion{ .levels = [std::build::cpu::x86_64, std::build::cpu::x86_64_v3] }
     private GLT::render::water_point surface_of(GLT::render::water_volume& v, f64 x, f64 z) {
 
-        std::darray<GLT::render::wave_lanes> waves = GLT::render::lanes_of(v);
+        // (what the land does to the waves here: looked up once, over the point asked for)
+        mut GLT::render::water_land land = GLT::render::water_land{ .at = std::math::vec2<f64>::make(x, z) };
+        mut u32 second_from = 0;
+        if (v.calm is std::some(calm)) {
+            land = GLT::render::water_over(*calm, x, z);
+            second_from = (*calm).second_from;
+        }
+        std::darray<GLT::render::wave_lanes> waves = GLT::render::lanes_of(v, land, second_from);
         mut f64 x0 = x;
         mut f64 z0 = z;
         // (a breaking crest leans so far that plain steps would jump back and forth over it: smaller steps, more of them)
         u32 steps = if (v.breakers.is_empty()) { 5 } else { 10 };
         f64 step = if (v.breakers.is_empty()) { 1.0 } else { 0.6 };
         for (u32 i : 0..steps) {
-            std::math::vec2<f64> moved = GLT::render::water_sideways(v, waves.as_span(), x0, z0);
+            std::math::vec2<f64> moved = GLT::render::water_sideways(v, waves.as_span(), x0, z0, land, second_from);
             x0 += (x - moved.x - x0) * step;
             z0 += (z - moved.y - z0) * step;
         }
-        // the height, and its slope along x and z where the surface started (the crests' lean left out of the slope)
+        // the height, and its slope along x and z where the surface started (the crests' lean left out of the slope);
+        // what a wall throws back with it
         f64x4 px = f64x4::splat(x0);
         f64x4 pz = f64x4::splat(z0);
         mut f64x4 height = default;
@@ -115,6 +157,13 @@ namespace GLT::render {
             f64x4 s = w.height * theta.sin();
             slope_x = slope_x - w.kx * s;
             slope_z = slope_z - w.kz * s;
+            if (land.thrown > 0.0) {
+                f64x4 back = w.back_kx * px + w.back_kz * pz - w.back_phase;
+                height = height + w.back_height * back.cos();
+                f64x4 back_s = w.back_height * back.sin();
+                slope_x = slope_x - w.back_kx * back_s;
+                slope_z = slope_z - w.back_kz * back_s;
+            }
         }
         return GLT::render::water_point{
             .height = height.reduce_add(),
@@ -140,11 +189,19 @@ namespace GLT::render {
     }
 
 
-    GLT::render::breaker_state breaker_at(GLT::render::water_breaker& b, std::math::vec4 carrier, f64 x, f64 z) {
+    GLT::render::breaker_state breaker_at(GLT::render::water_breaker& b, std::math::vec4 carrier, f64 x, f64 z, GLT::render::water_land& land,
+        bool first) {
 
         f64 tile = GLT::render::world_tile;
+        // (how far behind the open sea's the train runs at this point: the lag over the land's point and its slope)
+        std::math::vec2 turn = if (first) { land.first_turn } else { land.second_turn };
+        f64 lag = cast<f64>(if (first) { land.lag.x } else { land.lag.y }) + cast<f64>(turn.x) * (x - land.at.x) + cast<f64>(turn.y) * (z - land.at.y);
+        // the groups are what the train's wave and its side waves add up to, and those lag by their lengths: the
+        // groups by half the difference of the side waves' wave numbers
+        f64 more = std::math::sqrt(cast<f64>((carrier.x + b.group.x) * (carrier.x + b.group.x) + (carrier.y + b.group.y) * (carrier.y + b.group.y)));
+        f64 less = std::math::sqrt(cast<f64>((carrier.x - b.group.x) * (carrier.x - b.group.x) + (carrier.y - b.group.y) * (carrier.y - b.group.y)));
         // where the point is among the groups and the lobes, in turns (0 at a group's top, at a lobe's middle)
-        f64 q = (cast<f64>(b.group.x) * x + cast<f64>(b.group.y) * z) / tile
+        f64 q = (cast<f64>(b.group.x) * x + cast<f64>(b.group.y) * z + (more - less) * 0.5 * lag) / tile
             - (cast<f64>(b.group_turns) + cast<f64>(b.group_phase) / std::math::tau_f64);
         f64 r = (cast<f64>(b.across.x) * x + cast<f64>(b.across.y) * z) / tile
             - (cast<f64>(b.across_turns) + cast<f64>(b.across_phase) / std::math::tau_f64);
@@ -152,38 +209,48 @@ namespace GLT::render {
         f64 peeled = q + 0.03 * std::math::sin(std::math::rad_f64(std::math::tau_f64 * r));
         f64 group = std::math::floor(peeled + 0.5);
         f64 lobe = std::math::floor(r + 0.5);
-        f64 u = peeled - group;
         f64 across = GLT::render::ease(-0.2, 0.6, std::math::cos(std::math::rad_f64(std::math::tau_f64 * (r - lobe))));
         i32 gi = cast::truncate<i32>(group);
         i32 li = cast::truncate<i32>(lobe);
         f32 pick = GLT::render::breaker_pick(gi, li, b.seed);
         f32 size = 0.7 + 0.3 * GLT::render::breaker_pick(li, gi, b.seed +% 77);
-        f64 strength = if (pick < b.share) { cast<f64>(size) * across } else { 0.0 };
+        f64 height = cast<f64>(carrier.z) * (1.0 + cast<f64>(b.gain) * std::math::cos(std::math::rad_f64(std::math::tau_f64 * q)));
+        // in deep water the lobes that were picked break at their group's top. Where the water gets too shallow for
+        // the train the ground takes over: every crest breaks, along all of it (its lobes only make it uneven), and
+        // where in its life it is says how deep the water is there for the height it has left
+        f64 stands = (height * cast<f64>(if (first) { land.shares.x } else { land.shares.y }) * GLT::render::breaker_stands).max(0.05);
+        f64 deepness = cast<f64>(land.depth) / stands;
+        f64 ashore = 1.0 - GLT::render::ease(GLT::render::breaker_ashore, GLT::render::breaker_open, deepness);
+        f64 life_ashore = if (deepness > 1.0) { -0.2 * (deepness - 1.0) } else { 0.31 * (1.0 - deepness) };
+        // (nothing breaks on land: what runs on over it is the sea at the waterline, not a train of crests)
+        f64 strength = std::math::lerp(if (pick < b.share) { cast<f64>(size) * across } else { 0.0 }, 0.65 + 0.35 * across, ashore)
+            * cast<f64>(1.0 - land.ashore);
+        f64 u = std::math::lerp(peeled - group, life_ashore, ashore);
         return GLT::render::breaker_state{
             .strength = cast::round<f32>(strength),
             .steep = cast::round<f32>(GLT::render::ease(-0.24, -0.05, u) * (1.0 - GLT::render::ease(0.03, 0.22, u))),
             .curl = cast::round<f32>(GLT::render::ease(-0.075, -0.005, u)),
             .crash = cast::round<f32>(GLT::render::ease(0.0, 0.05, u)),
             .life = cast::round<f32>(u),
-            .height = cast::round<f32>(cast<f64>(carrier.z) * (1.0 + cast<f64>(b.gain) * std::math::cos(std::math::rad_f64(std::math::tau_f64 * q)))),
+            .height = cast::round<f32>(height),
         };
     }
 
 
-    f64 breaker_lean(GLT::render::water_breaker& b, std::math::vec4 carrier, f64 x, f64 z) {
+    f64 breaker_lean(GLT::render::water_breaker& b, std::math::vec4 carrier, f64 x, f64 z, GLT::render::water_land& land, bool first) {
 
         f64 unit = std::math::tau_f64 / GLT::render::world_tile;
-        f64 kx = cast<f64>(carrier.x) * unit;
-        f64 kz = cast<f64>(carrier.y) * unit;
-        f64 k = std::math::sqrt(kx * kx + kz * kz);
-        if (k <= 0.0 || carrier.z <= 0.0) { return 0.0; }
-        GLT::render::breaker_state at = GLT::render::breaker_at(b, carrier, x, z);
+        std::math::vec3<f64> turned = GLT::render::wave_over(land, first, cast<f64>(carrier.x) * unit, cast<f64>(carrier.y) * unit);
+        f64 k = std::math::sqrt(turned.x * turned.x + turned.y * turned.y);
+        f64 share = cast<f64>(if (first) { land.shares.x } else { land.shares.y });
+        if (k <= 0.0 || carrier.z <= 0.0 || share <= 0.0) { return 0.0; }
+        GLT::render::breaker_state at = GLT::render::breaker_at(b, carrier, x, z, land, first);
         f64 on = cast<f64>(at.strength) * cast<f64>(at.steep);
         if (on <= 0.0) { return 0.0; }
-        std::math::radians_f64 phi = std::math::rad_f64(kx * x + kz * z - cast<f64>(carrier.w));
+        std::math::radians_f64 phi = std::math::rad_f64(turned.x * x + turned.y * z + turned.z - cast<f64>(carrier.w));
         f64 crest = 0.5 + 0.5 * std::math::cos(phi);
-        return -(GLT::render::breaker_sharpness * on / k) * std::math::sin(phi)
-            + GLT::render::breaker_shear * cast<f64>(at.height) * on * crest * crest;
+        return share * (-(GLT::render::breaker_sharpness * on / k) * std::math::sin(phi)
+            + GLT::render::breaker_shear * cast<f64>(at.height) * on * crest * crest);
     }
 
 
@@ -191,6 +258,101 @@ namespace GLT::render {
 
 
     GLT::render::water_point water_at(GLT::render::water_volume& v, f64 x, f64 z) { return GLT::render::surface_of(v, x, z); }
+
+
+    std::math::vec2 water_shares(GLT::render::water_calm& calm, f64 x, f64 z) {
+
+        usize side = cast<usize>(calm.side);
+        if (side < 2 || calm.half_size <= 0.0 || calm.first.length() < side * side || calm.second.length() < side * side)
+            return std::math::vec2::make(1.0, 1.0);
+        f64 cell = cast<f64>(calm.half_size) * 2.0 / cast::round<f64>(side);
+        f64 along_x = (x - calm.center.x + cast<f64>(calm.half_size)) / cell - 0.5;
+        f64 along_z = (z - calm.center.y + cast<f64>(calm.half_size)) / cell - 0.5;
+        if (along_x < -0.5 || along_z < -0.5 || along_x > cast::round<f64>(side) - 0.5 || along_z > cast::round<f64>(side) - 0.5)
+            return std::math::vec2::make(1.0, 1.0);
+        usize column = cast::truncate<usize>(along_x.clamp(0.0, cast::round<f64>(side - 2)));
+        usize row = cast::truncate<usize>(along_z.clamp(0.0, cast::round<f64>(side - 2)));
+        f32 share_x = cast::round<f32>((along_x - cast::round<f64>(column)).clamp(0.0, 1.0));
+        f32 share_z = cast::round<f32>((along_z - cast::round<f64>(row)).clamp(0.0, 1.0));
+        usize corner = row * side + column;
+        f32 first = std::math::lerp(std::math::lerp(cast::round<f32>(calm.first[corner]), cast::round<f32>(calm.first[corner + 1]), share_x),
+            std::math::lerp(cast::round<f32>(calm.first[corner + side]), cast::round<f32>(calm.first[corner + side + 1]), share_x), share_z);
+        f32 second = std::math::lerp(std::math::lerp(cast::round<f32>(calm.second[corner]), cast::round<f32>(calm.second[corner + 1]), share_x),
+            std::math::lerp(cast::round<f32>(calm.second[corner + side]), cast::round<f32>(calm.second[corner + side + 1]), share_x), share_z);
+        return std::math::vec2::make(first / 255.0, second / 255.0);
+    }
+
+
+    GLT::render::water_land water_over(GLT::render::water_calm& calm, f64 x, f64 z) {
+
+        mut GLT::render::water_land land = GLT::render::water_land{ .at = std::math::vec2<f64>::make(x, z) };
+        usize side = cast<usize>(calm.side);
+        if (side < 2 || calm.half_size <= 0.0)
+            return land;
+        f64 across = cast<f64>(calm.half_size) * 2.0;
+        f64 along_x = (x - calm.center.x + cast<f64>(calm.half_size)) / across;
+        f64 along_z = (z - calm.center.y + cast<f64>(calm.half_size)) / across;
+        if (along_x < 0.0 || along_z < 0.0 || along_x > 1.0 || along_z > 1.0)
+            return land;
+        land.shares = GLT::render::water_shares(calm, x, z);
+        // (between the middles of the four cells around the point, as a texture is read)
+        f64 cell_x = (along_x * cast::round<f64>(side) - 0.5).clamp(0.0, cast::round<f64>(side - 1));
+        f64 cell_z = (along_z * cast::round<f64>(side) - 0.5).clamp(0.0, cast::round<f64>(side - 1));
+        usize column = cast::truncate<usize>(cell_x).min(side - 2);
+        usize row = cast::truncate<usize>(cell_z).min(side - 2);
+        f64 share_x = cell_x - cast::round<f64>(column);
+        f64 share_z = cell_z - cast::round<f64>(row);
+        usize corner = row * side + column;
+        if (calm.depth.length() >= side * side) {
+            f64 root = GLT::render::between(calm.depth, corner, side, 1, 0, share_x, share_z) / 255.0;
+            land.depth = cast::round<f32>(root * root * cast<f64>(calm.deep));
+        }
+        if (calm.ashore.length() >= side * side)
+            land.ashore = cast::round<f32>(GLT::render::between(calm.ashore, corner, side, 1, 0, share_x, share_z) / 255.0);
+        if (calm.wall.length() >= side * side * 4) {
+            f64 reach = cast<f64>(calm.wall_reach) / 127.0;
+            land.wall = std::math::vec2::make(cast::round<f32>((GLT::render::between(calm.wall, corner, side, 4, 0, share_x, share_z) - 128.0) * reach),
+                cast::round<f32>((GLT::render::between(calm.wall, corner, side, 4, 1, share_x, share_z) - 128.0) * reach));
+            land.thrown = cast::round<f32>(GLT::render::between(calm.wall, corner, side, 4, 2, share_x, share_z) / 255.0);
+        }
+        usize lag_side = cast<usize>(calm.lag_side);
+        if (lag_side >= 2 && calm.lag.length() >= lag_side * lag_side * 4 && calm.turn.length() >= lag_side * lag_side * 4) {
+            f64 lag_x = (along_x * cast::round<f64>(lag_side) - 0.5).clamp(0.0, cast::round<f64>(lag_side - 1));
+            f64 lag_z = (along_z * cast::round<f64>(lag_side) - 0.5).clamp(0.0, cast::round<f64>(lag_side - 1));
+            usize lag_column = cast::truncate<usize>(lag_x).min(lag_side - 2);
+            usize lag_row = cast::truncate<usize>(lag_z).min(lag_side - 2);
+            f64 lag_share_x = lag_x - cast::round<f64>(lag_column);
+            f64 lag_share_z = lag_z - cast::round<f64>(lag_row);
+            usize lag_corner = lag_row * lag_side + lag_column;
+            // (a lag is two bytes: the high one times 256 and the low one, each read between the cells)
+            land.lag = std::math::vec2::make(
+                cast::round<f32>((GLT::render::between(calm.lag, lag_corner, lag_side, 4, 0, lag_share_x, lag_share_z) * 256.0
+                    + GLT::render::between(calm.lag, lag_corner, lag_side, 4, 1, lag_share_x, lag_share_z)) / GLT::render::lag_steps),
+                cast::round<f32>((GLT::render::between(calm.lag, lag_corner, lag_side, 4, 2, lag_share_x, lag_share_z) * 256.0
+                    + GLT::render::between(calm.lag, lag_corner, lag_side, 4, 3, lag_share_x, lag_share_z)) / GLT::render::lag_steps));
+            f64 per_step = GLT::render::most_turn / 127.0;
+            land.first_turn = std::math::vec2::make(
+                cast::round<f32>((GLT::render::between(calm.turn, lag_corner, lag_side, 4, 0, lag_share_x, lag_share_z) - 128.0) * per_step),
+                cast::round<f32>((GLT::render::between(calm.turn, lag_corner, lag_side, 4, 1, lag_share_x, lag_share_z) - 128.0) * per_step));
+            land.second_turn = std::math::vec2::make(
+                cast::round<f32>((GLT::render::between(calm.turn, lag_corner, lag_side, 4, 2, lag_share_x, lag_share_z) - 128.0) * per_step),
+                cast::round<f32>((GLT::render::between(calm.turn, lag_corner, lag_side, 4, 3, lag_share_x, lag_share_z) - 128.0) * per_step));
+        }
+        return land;
+    }
+
+
+    std::math::vec3<f64> wave_over(GLT::render::water_land& land, bool first, f64 kx, f64 kz) {
+
+        f64 k = std::math::sqrt(kx * kx + kz * kz);
+        std::math::vec2 turn = if (first) { land.first_turn } else { land.second_turn };
+        f64 lag = cast<f64>(if (first) { land.lag.x } else { land.lag.y });
+        // (on land the wave is the one at the waterline before it: the water there rises and falls with the sea, it
+        // does not travel on over the land as waves of its own)
+        f64 at_waterline = cast<f64>(land.ashore) * (kx * cast<f64>(land.wall.x) + kz * cast<f64>(land.wall.y));
+        return std::math::vec3<f64>::make(kx + k * cast<f64>(turn.x), kz + k * cast<f64>(turn.y),
+            k * (lag - cast<f64>(turn.x) * land.at.x - cast<f64>(turn.y) * land.at.y) + at_waterline);
+    }
 
 
     bool over_water(GLT::render::water_volume& v, f64 x, f64 z) {

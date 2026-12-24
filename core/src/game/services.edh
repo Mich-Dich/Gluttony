@@ -3,6 +3,7 @@ import std;
 import render::material;
 import render::mesh;
 import render::mesh_processing;
+import render::feature;
 import inspect::registry;
 import input::runtime;
 import asset::templates;
@@ -10,6 +11,7 @@ import asset::packs;
 import script::script;
 import procmesh::recipe;
 import procmesh::component;
+import ui::layer;
 
 
 
@@ -40,6 +42,8 @@ namespace GLT::game {
         GLT::procmesh::variant_cache                mesh_variants = default;    // the meshes recipes made for entities, shared by the sessions
         // statistics and optimization of meshes, while a plugin provides them (mesh_optimizer: none without it)
         std::option<GLT::render::shared_processor> mesh_processing = std::none;
+        GLT::render::feature_registry               features = default;         // what plugins add to the picture (render features)
+        GLT::ui::layer_registry                     layers = default;           // what plugins draw over the picture (a game's interface)
         // where each thread's (lane's) newest pass went, for the tools to show (std::timing)
         std::shared_ptr<std::timing::board>         timings = std::timing::board::make();
 

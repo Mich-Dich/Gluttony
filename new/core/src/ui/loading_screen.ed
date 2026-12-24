@@ -1,0 +1,199 @@
+
+import std;
+import loading::report;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::ui {
+
+    // CONSTANTS =======================================================================================================
+
+    // The engine's loading screen and its logo, kept in the program
+    private compile_time std::static_str                engine_screen = std::embed_text("../../asset/ui/loading.widget");
+
+    // The size the engine's logo is uploaded at (pixels): twice what the engine's screen shows it at
+    private compile_time u32                            logo_width = 376;
+    private compile_time u32                            logo_height = 366;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The project's widget file `named` (relative to `content`) as a tree; none (and why, logged) when it can't be
+    // used
+    private std::option<std::ui::retained::tree> project_screen(std::str named, std::filesystem::path& content) {
+
+        std::filesystem::path file = content / named;
+        std::string text = match (std::filesystem::read_text(file)) {
+            std::ok(read) => move read,
+            std::error(why) => {
+                std::log::warn(f"the project's loading screen [{file.as_str()}] can't be read ({why}): the engine's is shown");
+                return std::none;
+            },
+        };
+        match (std::ui::retained::tree::parse(text.as_str())) {
+            std::ok(read) => return std::some(move read),
+            std::error(problem) => {
+                std::log::warn(f"the project's loading screen [{file.as_str()}] can't be used ({problem}): the engine's is shown");
+                return std::none;
+            },
+        }
+    }
+
+
+    // The project's design file `named` (relative to `content`); none (and why, logged) when it can't be used
+    private std::option<std::ui::retained::design> project_design(std::str named, std::filesystem::path& content) {
+
+        std::filesystem::path file = content / named;
+        std::string text = match (std::filesystem::read_text(file)) {
+            std::ok(read) => move read,
+            std::error(why) => {
+                std::log::warn(f"the project's design [{file.as_str()}] can't be read ({why}): the engine's is used");
+                return std::none;
+            },
+        };
+        match (std::ui::retained::design::parse(text.as_str())) {
+            std::ok(read) => return std::some(move read),
+            std::error(problem) => {
+                std::log::warn(f"the project's design [{file.as_str()}] can't be used ({problem}): the engine's is used");
+                return std::none;
+            },
+        }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class loading_screen {
+
+    // CLASS PUBLIC ====================================================================================================
+
+
+        static GLT::ui::loading_screen make(std::str described, std::filesystem::path& content) {
+
+            std::string screen_named = std::config::value_in(described, "loading_screen").value_or(std::string{});
+            std::string design_named = std::config::value_in(described, "design").value_or(std::string{});
+            mut std::option<std::ui::retained::tree> widgets = std::none;
+            if (!screen_named.is_empty()) { widgets = GLT::ui::project_screen(screen_named.as_str(), content); }
+            mut std::option<std::ui::retained::design> look = std::none;
+            if (!design_named.is_empty()) { look = GLT::ui::project_design(design_named.as_str(), content); }
+            return GLT::ui::loading_screen{
+                .widgets = match (std::take(mut widgets)) {
+                    std::some(own) => move own,
+                    std::none => std::ui::retained::tree::parse(engine_screen).expect("the engine's loading screen reads"),
+                },
+                .look = match (std::take(mut look)) {
+                    std::some(own) => move own,
+                    std::none => std::ui::retained::design::standard(std::ui::theme::dark()),
+                },
+                .content = content.clone(),
+            };
+        }
+
+
+        std::darray<GLT::ui::wanted_image> take_wanted_images() mut {
+
+            mut std::darray<GLT::ui::wanted_image> wanted = default;
+            for (std::string& name : widgets.images_wanted()) {
+                if (asked.contains(name)) { continue; }
+                asked.push(name.clone());
+                if (name.as_str() == "logo") {
+                    std::image::rgba8 logo = std::image::decode_png(std::embed("../../../launcher/asset/logo.png")).expect("the engine's logo");
+                    wanted.push(GLT::ui::wanted_image{ .name = name.clone(), .pixels = logo.resized(logo_width, logo_height) });
+                    continue;
+                }
+                std::filesystem::path file = content / name.as_str();
+                match (std::filesystem::read_bytes(file)) {
+                    std::ok(bytes) => match (std::image::decode_png(bytes.as_span())) {
+                        std::ok(pixels) => wanted.push(GLT::ui::wanted_image{ .name = name.clone(), .pixels = move pixels }),
+                        std::error(why) => std::log::warn(f"the loading screen's image [{file.as_str()}] isn't a PNG the engine reads ({why})"),
+                    },
+                    std::error(why) => std::log::warn(f"the loading screen's image [{file.as_str()}] can't be read ({why})"),
+                }
+            }
+            return wanted;
+        }
+
+
+        void set_image(std::str name, std::ui::texture picture) mut { widgets.set_image(name, picture); }
+
+
+        void update(GLT::loading::report& told, std::ui::rect area, f32 seconds, f32 opacity, mut std::ui::fonts& faces) mut {
+
+            if (told.version != shown_version) {
+                shown_version = told.version;
+                widgets.set_text("loading.title", told.title.as_str());
+                widgets.set_text("engine.name", "Gluttony");
+
+                // the current step, and what it counts after what it says
+                mut std::string step = std::string{};
+                mut std::string detail = std::string{};
+                if (!told.steps.is_empty() && told.active) {
+                    GLT::loading::step_state& current = told.steps[told.steps.length() - 1];
+                    step = current.name.clone();
+                    detail = current.detail.clone();
+                    if (current.total > 0 && !detail.as_str().contains(" of ")) {
+                        if (!detail.is_empty()) { detail.push_str("  ·  "); }
+                        detail.push_str(std::format(f"{current.done} of {current.total}").as_str());
+                    }
+                }
+                widgets.set_text("loading.step", step.as_str());
+                widgets.set_text("loading.detail", detail.as_str());
+
+                // the steps that are done, the newest last
+                mut std::string done = std::string{};
+                mut usize finished = 0;
+                for (GLT::loading::step_state& one : told.steps) {
+                    if (one.finished) { finished += 1; }
+                }
+                mut usize passed = 0;
+                for (GLT::loading::step_state& one : told.steps) {
+                    if (!one.finished) { continue; }
+                    passed += 1;
+                    if (passed + done_steps_listed <= finished) { continue; }
+                    if (!done.is_empty()) { done.push('\n'); }
+                    done.push_str(one.name.as_str());
+                    if (!one.detail.is_empty()) { done.push_str(std::format(f"  ·  {one.detail.as_str()}").as_str()); }
+                    done.push_str(std::format(f"  ·  {one.seconds:.2} s").as_str());
+                }
+                widgets.set_text("loading.done", done.as_str());
+            }
+            widgets.set_number("loading.share", cast<f64>(told.share));
+            widgets.set_text("loading.percent", if (told.share < 0.0) { std::string{} } else { std::format(f"{(told.share * 100.0).round():.0}") }.as_str());
+            widgets.set_text("loading.seconds", std::format(f"{told.seconds:.1}").as_str());
+
+            if (opacity != shown_opacity) {
+                shown_opacity = opacity;
+                mut std::darray<std::ui::retained::widget_id> roots = default;
+                for (std::ui::retained::widget_id root : widgets.roots()) { roots.push(root); }
+                for (std::ui::retained::widget_id root : roots) { widgets.change(root).opacity = opacity; }
+            }
+            std::ui::input still = std::ui::input{ .cursor = std::ui::vec2{ .x = -1.0e6, .y = -1.0e6 }, .dt = seconds.max(0.0001) };
+            widgets.update(still, area, mut faces, look);
+            widgets.take_events();
+        }
+
+
+        void draw(mut std::ui::draw_list& list, mut std::ui::fonts& faces) { widgets.draw(mut list, mut faces, look); }
+
+
+        std::ui::color background() { return look.theme.colors.background; }
+
+    // CLASS PRIVATE ===================================================================================================
+
+
+        std::ui::retained::tree                     widgets;
+        std::ui::retained::design                   look;
+        std::filesystem::path                       content = default;          // where the project's images are
+        std::darray<std::string>                    asked = default;            // the images already handed out
+        u64                                         shown_version = 0;          // of the report the texts were made from
+        f32                                         shown_opacity = 1.0;
+    }
+}

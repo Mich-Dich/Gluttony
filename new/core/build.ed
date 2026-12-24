@@ -1,0 +1,209 @@
+
+import std;
+
+
+
+namespace build {
+
+    compile_time void build(mut std::build::graph& graph) {
+
+        graph.output_dir("../build/{name}/{mode}");
+        // the engine: one program (its modules: src/core.ed). Its plugins link it, so they call its code and share its
+        // state, the one copy in the program that loads them
+        std::build::target engine = graph.add_plugin_host(std::build::edax_target{
+            .name = "engine",
+            .root = "src/entry_point.ed",
+            .modules = "src"
+        });
+        graph.export_modules(engine, "engine", "src");      // what other projects import as `engine::...`; plugins link `engine`
+
+        // what C and C++ scripts of a game plugin link: include/gluttony/script.h and script.hpp, and the list their
+        // classes register in as the library is loaded (the game's code/build.ed links it)
+        std::build::target script_runtime = graph.add_c_library(std::build::c_target{ .name = "script_runtime",
+            .language = std::build::language::c, .standard = std::build::cpp_standard::c17 });
+        graph.add_sources(script_runtime, "c/script_runtime.c");
+        graph.add_include_dir(script_runtime, "include", std::build::visibility::shared);
+
+        // Add all plugins in the plugins dir
+        std::trace::build_options tracing = std::trace::read_options(mut graph);
+        tracing.apply(mut graph, engine);
+        std::filesystem::relative_path plugins = std::filesystem::path::relative("../plugin");
+        for (std::filesystem::walk_entry<std::filesystem::relative_path> entry : std::filesystem::walk(plugins,
+            std::filesystem::walk_options{ .max_depth = 0 }).expect("no plugins folder")) {
+
+            if (!entry.is_directory() || !std::filesystem::exists(entry.path / "build.ed")) { continue; }
+            std::build::project project = graph.dependency(std::build::local{ .path = entry.path.as_str() });
+            std::build::target  plugin = graph.target_of(project, entry.name());
+            graph.output_dir(plugin, "../build/engine/{mode}/plugin");
+            graph.depends_on(engine, plugin);
+            tracing.apply(mut graph, plugin);
+        }
+
+        // the material system without a GPU
+        graph.add_test(std::build::edax_target{
+            .name = "materials_test",
+            .root = "test/materials_test.ed",
+            .modules = "src"
+        });
+           
+        // asset packs and background materials without a GPU
+        graph.add_test(std::build::edax_target{
+            .name = "packs_test",
+            .root = "test/packs_test.ed",
+            .modules = "src"
+        });
+
+        // mesh assets (parts, slots, bounds, version 1 files) without a window
+        graph.add_test(std::build::edax_target{
+            .name = "meshes_test",
+            .root = "test/meshes_test.ed",
+            .modules = "src"
+        });
+            
+        // sessions and input without a window
+        graph.add_test(std::build::edax_target{
+            .name = "procmesh_test",
+            .root = "test/procmesh_test.ed",
+            .modules = "src"
+        });
+
+        // builds a procedural graph without a window and prints where the time went (tool/graph_time.ed)
+        graph.add_executable(std::build::edax_target{
+            .name = "graph_time",
+            .root = "tool/graph_time.ed",
+            .modules = "src"
+        });
+        // what a pass costs when nothing happens: every step a session runs each pass, timed on a world that stands still
+        // (tool/pass_bench.ed)
+        graph.add_executable(std::build::edax_target{
+            .name = "pass_bench",
+            .root = "tool/pass_bench.ed",
+            .modules = "src"
+        });
+
+        // children following their parents, and passes without changes that place nothing, without a window
+        graph.add_test(std::build::edax_target{
+            .name = "hierarchy_test",
+            .root = "test/hierarchy_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "procmesh_graph_test",
+            .root = "test/procmesh_graph_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "procmesh_convert_test",
+            .root = "test/procmesh_convert_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "script_graph_test",
+            .root = "test/script_graph_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "procmesh_library_test",
+            .root = "test/procmesh_library_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "input_test",
+            .root = "test/input_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "script_input_test",
+            .root = "test/script_input_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "script_compile_test",
+            .root = "test/script_compile_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "procmesh_types_test",
+            .root = "test/procmesh_types_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "procmesh_solid_test",
+            .root = "test/procmesh_solid_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "chase_test",
+            .root = "test/chase_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "session_test",
+            .root = "test/session_test.ed",
+            .modules = "src"
+        });
+
+        // scripting: classes by reflection, instances, hooks, messages, calls, a hot reload
+        graph.add_test(std::build::edax_target{
+            .name = "script_test",
+            .root = "test/script_test.ed",
+            .modules = "src"
+        });
+
+        // sound assets (storage, conversion, loops, saving, streaming) without a sound card
+        graph.add_test(std::build::edax_target{
+            .name = "sounds_test",
+            .root = "test/sounds_test.ed",
+            .modules = "src"
+        });
+
+        // choosing a project's plugins (targets, automatic picks, dependencies) without plugin files
+        graph.add_test(std::build::edax_target{
+            .name = "catalog_test",
+            .root = "test/catalog_test.ed",
+            .modules = "src"
+        });
+
+        // render features on a software device without a window: the sources, a feature's textures and passes, what it
+        // publishes
+        graph.add_test(std::build::edax_target{
+            .name = "feature_test",
+            .root = "test/feature_test.ed",
+            .modules = "src"
+        });
+
+        // the engine's wind (its profile over the ground, its gusts, a world's wind from its settings) without a window
+        graph.add_test(std::build::edax_target{
+            .name = "wind_test",
+            .root = "test/wind_test.ed",
+            .modules = "src"
+        });
+
+        // the wind's push on bodies (what a collider shows the wind, the drag, the points a long body is pushed at, the
+        // rest rule) on a stand-in simulation
+        graph.add_test(std::build::edax_target{
+            .name = "wind_force_test",
+            .root = "test/wind_force_test.ed",
+            .modules = "src"
+        });
+
+        // what the engine says it is setting up (steps, how far, what they took the last time) and the loading screen
+        // that shows it (the engine's, a project's own widget file), without a window
+        graph.add_test(std::build::edax_target{
+            .name = "loading_test",
+            .root = "test/loading_test.ed",
+            .modules = "src"
+        });
+    }
+}

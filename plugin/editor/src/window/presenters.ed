@@ -78,8 +78,7 @@ namespace GLT::editor {
     }
 
 
-    // `picture` as a texture of whichever presenter draws
-    private std::ui::texture upload(mut GLT::editor::gpu_parts& g, std::image::rgba8& picture) {
+    std::ui::texture upload(mut GLT::editor::gpu_parts& g, std::image::rgba8& picture) {
 
         match (mut g.vk) {
             std::some(p) => {
@@ -160,11 +159,16 @@ namespace GLT::editor {
         GLT::platform::window_handle window,
         std::str graphics, bool capture, std::ui::styled::settings& look,
         GLT::editor::icon_images& pictures,
+        std::option<std::ui::vulkan::presenter<GLT::platform::vulkan>> given,
         std::option<std::graphics::vulkan::device<GLT::platform::vulkan>> shared) {
 
         mut GLT::editor::gpu_parts g = GLT::editor::gpu_parts{ .ui = std::ui::immediate::context::create(look.theme()) };
+        mut std::option<std::ui::vulkan::presenter<GLT::platform::vulkan>> engines = move given;
         if (graphics == "VULKAN") {
-            g.vk = std::some(GLT::editor::vulkan_presenter(windows, window, capture, move shared)?);
+            g.vk = match (std::take(mut engines)) {
+                std::some(taken) => std::some(move taken),
+                std::none => std::some(GLT::editor::vulkan_presenter(windows, window, capture, move shared)?),
+            };
         } else {
             g.gl = std::some(GLT::editor::opengl_presenter(mut windows, window)?);
         }

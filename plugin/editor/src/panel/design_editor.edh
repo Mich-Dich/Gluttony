@@ -1,0 +1,63 @@
+
+import std;
+import app::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The window of a design file (.gdesign), docked like the graph and proc-mesh editors: each file a window of its own
+// with two panels.
+//
+// Left: the design. Its palette (dark or light, every colour of it, or all of them made from one accent), its numbers
+// (density, corners, text scale) and its looks: the list, a copy of the picked look under a new name, and the picked
+// look itself: its text, padding and sizes, and its box in each state (normal, hovered, pressed, focused, disabled):
+// fill, border, corners, shadow, glow, text colour, opacity, scale and offset.
+//
+// Right: the preview, which wears the design as it is edited. What it shows is chosen above it: buttons in every state
+// side by side (held there) and to try, panels, rows, columns and grids, the text roles, bars and spinners, images in
+// every fit and tint, a small menu with all the standard looks, or any widget file of the project. The look the
+// sample's parts wear (the picked one by default), their text, how many there are and the image are chosen there too,
+// as are the screen size and what is behind it.
+//
+// Save (Ctrl+S, or closing the window) writes the file; Ctrl+Z and Ctrl+Y take changes back and forth.
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Opens the design file at `file` (absolute; `path` content-relative) in its window (shows it when it is open
+    // already)
+    void open_design(mut GLT::editor::state& st, std::str file, std::str path);
+
+    // Whether `path` is a design file (what open_design opens)
+    bool is_design_path(std::str path);
+
+    // Whether the open design differs from what its file holds
+    bool design_dirty(GLT::editor::design_document& doc);
+
+    // Writes the open design `index`; false when it can't be written (its problem says why)
+    bool save_design(mut GLT::editor::state& st, usize index);
+
+    // What the open designs do once a frame whether their panels show or not: changes asked for by keys (undo, redo),
+    // their preview's sample built again when what it shows changed, its images, the content's files for the pickers
+    void update_designs(mut GLT::editor::state& st);
+
+    // The panels of the design file `st.designs.active`
+    void design_editor_main(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+    void design_editor_preview(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

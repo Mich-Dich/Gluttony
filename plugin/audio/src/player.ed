@@ -33,7 +33,7 @@ namespace audio_plugin {
 
         static audio_plugin::player make(std::audio::mixer mixer) {
 
-            return audio_plugin::player{ .output = move mixer, .sounds = default, .voices = default };
+            return audio_plugin::player{ .output = move mixer, .sounds = default, .voices = default, .howl = std::none };
         }
 
 
@@ -91,8 +91,10 @@ namespace audio_plugin {
 
             f32 fade = request.seconds.max(0.0);
             if (request.sound.is_empty()) {
+                // (the wind is no sound of the game's: the next pass brings it back)
                 this.output.stop_all(fade);
                 this.voices.clear();
+                this.howl = std::none;
                 return;
             }
             mut usize i = 0;
@@ -104,6 +106,36 @@ namespace audio_plugin {
                     i += 1;
                 }
             }
+        }
+
+
+        void hear_wind(f32 speed, f32 volume) mut {
+
+            f32 loud = volume.clamp(0.0, 1.0);
+            if (loud <= 0.0 || speed <= audio_plugin::faintest_wind) {
+                match (this.howl) {
+                    std::some(voice) => { this.output.stop(voice, 1.0); },
+                    std::none => {},
+                }
+                this.howl = std::none;
+                return;
+            }
+            f32 strength = (speed / audio_plugin::loudest_wind).clamp(0.0, 1.0);
+            std::audio::voice voice = match (this.howl) {
+                std::some(known) => known,
+                std::none => {
+                    // (the gusts are the world's: the synth's own only flutter)
+                    mut std::audio::wind made = std::audio::wind::make(0.0, 1);
+                    made.gustiness = std::audio::parameter::of(0.2);
+                    made.volume = std::audio::parameter::of(loud);
+                    std::audio::voice started = this.output.play_generator(std::unique_ptr<std::audio::wind>::make(move made),
+                        std::audio::voice_options{});
+                    this.howl = std::some(started);
+                    started
+                },
+            };
+            this.output.set_generator(voice, std::audio::control_index<std::audio::wind>("strength"), strength, 0.25);
+            this.output.set_generator(voice, std::audio::control_index<std::audio::wind>("volume"), loud, 0.25);
         }
 
 
@@ -158,6 +190,7 @@ namespace audio_plugin {
         std::audio::mixer                           output;
         std::darray<audio_plugin::known_sound>      sounds;
         std::darray<audio_plugin::started_voice>    voices;
+        std::option<std::audio::voice>              howl;                   // the wind, while it is heard
 
         // The index of the known sound `path`, loading it the first time
         std::option<usize> find(mut std::asset::registry& assets, std::str path) mut {

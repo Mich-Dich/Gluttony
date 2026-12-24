@@ -142,6 +142,10 @@ namespace GLT::input {
         u8                                          consumed_buttons = 0;
         bool                                        consumed_mouse = false;
         bool                                        consumed_wheel = false;
+        // while `limited`: only the actions in `allowed` are worked out, every other stands as if nothing was pressed
+        // (a menu has the keys: GLT::input::players::limit_to)
+        bool                                        limited = false;
+        std::darray<std::string>                    allowed = default;
     }
 
 
@@ -226,6 +230,15 @@ namespace GLT::input {
         bool triggered(u32 index, std::str path);
 
         bool happened(u32 index, std::str path, GLT::input::action_event e);
+
+        // From the next pass on player `index` has only the actions `allowed` (by their paths; none: no action at all):
+        // every other action ends as if its keys were let go. For what takes the keys from the game (a menu) while one
+        // of the game's actions must still work (the one that closes it). unlimit gives all of them back
+        void limit_to(u32 index, std::span<std::string> allowed) mut;
+
+        void unlimit(u32 index) mut;
+
+        bool is_limited(u32 index);
 
         // Forgets every player's input of this pass: the session's last step of a pass
         void clear_input() mut;

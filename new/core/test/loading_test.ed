@@ -1,0 +1,133 @@
+
+import std;
+import loading::report;
+import ui::loading_screen;
+
+
+
+// What the engine says it is setting up, and the screen that shows it, without a window: steps end when the next one
+// begins, reports outside a load are dropped, a load says how far it is by what its steps took the last time, the
+// times are kept in a file, the engine's loading screen shows the report as a draw list, and a project's own widget
+// file takes its place (a broken one doesn't). `edaxc test` in core runs it
+
+// How many vertices the screen draws for `told` in a 1280 x 720 window
+usize drawn(mut GLT::ui::loading_screen& screen, GLT::loading::report& told, mut std::ui::fonts& faces) {
+
+    mut std::ui::draw_list list = default;
+    list.begin(std::ui::vec2{ .x = 1280.0, .y = 720.0 });
+    screen.update(told, std::ui::rect{ .width = 1280.0, .height = 720.0 }, 0.016, 1.0, mut faces);
+    screen.draw(mut list, mut faces);
+    return list.vertices.length();
+}
+
+
+void a_load_is_told_step_by_step() {
+
+    // nothing is kept of a report outside a load
+    GLT::loading::step("Too early", "nobody listens");
+    run_time check (!GLT::loading::is_active()) else "a report outside a load starts none";
+    run_time check (GLT::loading::read().steps.is_empty()) else "and leaves no step";
+
+    GLT::loading::begin("Storm Keeper");
+    GLT::loading::step("Plugins", "14 found");
+    GLT::loading::step("Renderer", "Forward+");
+    GLT::loading::progress(41, 96, "compiling shader variants");
+    GLT::loading::report told = GLT::loading::read();
+    run_time check (told.active) else "a load that began is active";
+    run_time check (told.title.as_str() == "Storm Keeper") else "with its title";
+    run_time check (told.steps.length() == 2) else "two steps were told";
+    run_time check (told.steps[0].finished && !told.steps[1].finished) else "the first ended when the second began";
+    run_time check (told.steps[1].detail.as_str() == "compiling shader variants") else "progress says what the step is doing";
+    // without times of a load before, the share is what the current step counts
+    run_time check (std::math::abs(told.share - 41.0 / 96.0) < 0.001) else "without times of a load before, the share is what the current step counts";
+
+    GLT::loading::detail("linking");
+    run_time check (GLT::loading::read().steps[1].detail.as_str() == "linking") else "detail replaces what the step is doing";
+    run_time check (GLT::loading::read().version > told.version) else "and every report changes the version";
+
+    GLT::loading::end();
+    GLT::loading::report over = GLT::loading::read();
+    run_time check (!over.active && over.share == 1.0) else "a load that ended isn't active and is done";
+    run_time check (over.steps[1].finished) else "its last step is finished";
+    GLT::loading::step("Too late", "the load is over");
+    run_time check (GLT::loading::read().steps.length() == 2) else "a report after the load is dropped";
+}
+
+
+void a_load_says_how_far_it_is_by_the_last_one() {
+
+    // the last load: 1 s of plugins, 3 s of renderer
+    std::array<GLT::loading::step_time, 2> last = [
+        GLT::loading::step_time{ .name = std::string::from("Plugins"), .seconds = 1.0 },
+        GLT::loading::step_time{ .name = std::string::from("Renderer"), .seconds = 3.0 },
+    ];
+    GLT::loading::begin("Storm Keeper");
+    GLT::loading::expect(last.as_span());
+    GLT::loading::step("Plugins", "");
+    f32 at_start = GLT::loading::read().share;
+    run_time check (at_start >= 0.0 && at_start < 0.1) else "a load that just began is near 0";
+    std::thread::sleep(std::time::duration::milliseconds(60));
+    GLT::loading::step("Renderer", "");
+    // the plugins took 60 ms of the 4 s the load is expected to take
+    f32 after_plugins = GLT::loading::read().share;
+    run_time check (after_plugins > 0.01 && after_plugins < 0.1) else "60 ms of an expected 4 s are a small share";
+    // a step the last load didn't have makes the load longer, never the share more than 1
+    GLT::loading::step("World", "new this time");
+    run_time check (GLT::loading::read().share < 1.0) else "a step the last load didn't have never makes the share 1";
+    GLT::loading::end();
+
+    // what the steps took, kept in a file and read again
+    std::darray<GLT::loading::step_time> taken = GLT::loading::times();
+    run_time check (taken.length() == 3 && taken[0].name.as_str() == "Plugins" && taken[0].seconds >= 0.05) else "the times of the three steps, the first at least as long as it slept";
+    std::filesystem::path file = std::filesystem::temp_dir() / "glt_loading_test" / "times.cfg";
+    run_time check (GLT::loading::write_times(file, taken.as_span())) else "the times are written";
+    std::darray<GLT::loading::step_time> kept = GLT::loading::read_times(file);
+    run_time check (kept.length() == 3 && kept[2].name.as_str() == "World") else "and read again, in order";
+    run_time check (std::math::abs(kept[0].seconds - taken[0].seconds) < 0.001) else "with the seconds they had";
+}
+
+
+void the_loading_screen_shows_the_report() {
+
+    mut std::ui::fonts faces = std::ui::fonts::make();
+    std::filesystem::path content = std::filesystem::temp_dir() / "glt_loading_test" / "content";
+    _ = std::filesystem::create_directories(content / "ui");
+
+    // the engine's screen: its logo is asked for once, and a load in progress draws more than an empty one
+    mut GLT::ui::loading_screen engine = GLT::ui::loading_screen::make("name = test\n", content);
+    std::darray<GLT::ui::wanted_image> wanted = engine.take_wanted_images();
+    run_time check (wanted.length() == 1 && wanted[0].name.as_str() == "logo") else "the engine's screen asks for its logo once";
+    run_time check (wanted[0].pixels.width == 376) else "at the size it is uploaded at";
+    run_time check (engine.take_wanted_images().is_empty()) else "and not a second time";
+    GLT::loading::begin("Storm Keeper");
+    usize empty = drawn(mut engine, GLT::loading::read(), mut faces);
+    GLT::loading::step("Plugins", "14 found");
+    GLT::loading::step("Renderer", "Forward+ compiles its pipelines");
+    usize telling = drawn(mut engine, GLT::loading::read(), mut faces);
+    run_time check (empty > 0 && telling > empty) else "a load in progress draws more than one that just began";
+    GLT::loading::end();
+
+    // a project's own screen and design take the engine's place
+    _ = std::filesystem::write_text(content / "ui" / "own.widget",
+        "widget all {\n    width = fill;\n    height = fill;\n    fill = primary;\n    text = \"{loading.title}: {loading.step}\";\n}\n");
+    _ = std::filesystem::write_text(content / "ui" / "own.design", "palette {\n    background = #102030;\n}\n");
+    mut GLT::ui::loading_screen own = GLT::ui::loading_screen::make("loading_screen = ui/own.widget\ndesign = ui/own.design\n", content);
+    run_time check (own.take_wanted_images().is_empty()) else "a project's own screen has no logo to ask for";
+    run_time check (own.background().to_text().as_str() == "#102030FF") else "its design's background counts";
+    run_time check (drawn(mut own, GLT::loading::read(), mut faces) > 0) else "and it draws";
+
+    // a file that isn't a widget file leaves the engine's screen
+    _ = std::filesystem::write_text(content / "ui" / "broken.widget", "widget all { width = very; }\n");
+    mut GLT::ui::loading_screen fallen_back = GLT::ui::loading_screen::make("loading_screen = ui/broken.widget\n", content);
+    run_time check (fallen_back.take_wanted_images().length() == 1) else "a broken widget file leaves the engine's screen";
+}
+
+
+i32 main() {
+
+    a_load_is_told_step_by_step();
+    a_load_says_how_far_it_is_by_the_last_one();
+    the_loading_screen_shows_the_report();
+    std::println("loading: all checks passed");
+    return 0;
+}

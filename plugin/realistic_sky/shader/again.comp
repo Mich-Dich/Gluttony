@@ -1,0 +1,51 @@
+// The light that is scattered more than once (Hillaire 2020, section 5.5): how much a point gets of it, from all around, for
+// a light of 1 that climbs by x (-1 to 1) at height y. Drawn again when the haze changes
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    vec2 place = vec2(at) / vec2(imageSize(target) - 1);
+    float light_up = place.x * 2.0 - 1.0;
+    vec3 to_light = vec3(sqrt(max(1.0 - light_up * light_up, 0.0)), light_up, 0.0);
+    float r = GROUND_RADIUS + 0.01 + place.y * (TOP_RADIUS - GROUND_RADIUS - 0.02);
+    haze_now haze = haze_now(params.haze.x, params.haze.y);
+    vec3 second = vec3(0.0);
+    vec3 passed_on = vec3(0.0);
+    const int SIDE = 8;
+    const int STEPS = 20;
+    for (int n = 0; n < SIDE * SIDE; n++) {
+        // evenly over the sphere
+        float up = 1.0 - 2.0 * (float(n / SIDE) + 0.5) / float(SIDE);
+        float around = 2.0 * PI * (float(n % SIDE) + 0.5) / float(SIDE);
+        float level = sqrt(max(1.0 - up * up, 0.0));
+        vec3 d = vec3(level * cos(around), up, level * sin(around));
+        float ground = way_to_ground(r, up);
+        float way = ground >= 0.0 ? ground : way_out(r, up, TOP_RADIUS);
+        vec3 kept = vec3(1.0);
+        float dt = way / float(STEPS);
+        for (int i = 0; i < STEPS; i++) {
+            vec3 p = vec3(0.0, r, 0.0) + d * (float(i) + 0.5) * dt;
+            float here = length(p);
+            vec3 by_air;
+            float by_haze;
+            vec3 lost;
+            air_at(haze, max(here - GROUND_RADIUS, 0.0), by_air, by_haze, lost);
+            vec3 scatters = by_air + vec3(by_haze);
+            vec3 left = exp(-lost * dt);
+            vec3 share = kept * (1.0 - left) / max(lost, vec3(1e-7));
+            second += share * scatters * light_to(through, here, dot(p, to_light) / here) / (4.0 * PI);
+            passed_on += share * scatters;
+            kept *= left;
+        }
+        if (ground >= 0.0) {
+            vec3 n_ground = normalize(vec3(0.0, r, 0.0) + d * ground);
+            float facing = dot(n_ground, to_light);
+            second += kept * light_to(through, GROUND_RADIUS + 0.001, facing) * max(facing, 0.0) * GROUND_ALBEDO / PI;
+        }
+    }
+    float count = float(SIDE * SIDE);
+    second /= count;
+    passed_on /= count;
+    imageStore(target, at, vec4(second / max(1.0 - passed_on, vec3(0.05)), 1.0));
+}

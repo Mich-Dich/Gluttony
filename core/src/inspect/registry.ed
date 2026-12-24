@@ -167,10 +167,10 @@ namespace GLT::inspect {
                 if compile_time (f.has<std::graph::parameter_values>()) {
                     // (the Inspector shows each parameter as its type wants, after the fields)
                 } else if compile_time (f.has<GLT::inspect::asset>()) {
-                    std::str label = if compile_time (f.has<std::ui::label>()) { f.annotation<std::ui::label>().expect("has").text }
+                    std::string label = if compile_time (f.has<std::ui::label>()) { std::string::from(f.annotation<std::ui::label>().expect("has").text) }
                         else { std::ui::label_of(f.name) };
                     mut std::string& text = f.get(mut value);
-                    std::ui::edit one = GLT::inspect::asset_field(mut s, mut w, label, mut text, f.annotation<GLT::inspect::asset>().expect("has").extensions);
+                    std::ui::edit one = GLT::inspect::asset_field(mut s, mut w, label.as_str(), mut text, f.annotation<GLT::inspect::asset>().expect("has").extensions);
                     if (one.changed) { done = move one; }
                 } else {
                     std::ui::edit one = s.field(mut value, f.name);

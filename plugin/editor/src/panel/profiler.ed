@@ -2,6 +2,7 @@
 import std;
 import app::keymap;
 import app::state;
+import app::spikes;
 import ui::skin;
 import ui::widgets;
 
@@ -15,6 +16,9 @@ namespace GLT::editor {
 
     // The statistics take this share of the panel's height below the timeline
     private compile_time f32 statistics_share = 0.38;
+
+    // How long the Export button says "Exported" (seconds)
+    private compile_time f64 exported_for = 3.0;
 
     // MACROS ==========================================================================================================
 
@@ -34,18 +38,202 @@ namespace GLT::editor {
     private mut std::trace::capture& capture_of(mut GLT::editor::state& st) { return st.trace; }
 
 
-    // "20261203-094512": a file name part from the wall clock (UTC)
-    private std::string stamp_now() {
+    // Carries an asked for export out once a frame has shown that it was asked for
+    private void run_export(mut GLT::editor::state& st) {
 
-        std::time::civil_time c = std::time::wall_time::now().utc();
-        std::array<u32, 5> parts = [cast<u32>(c.month), cast<u32>(c.day), cast<u32>(c.hour), cast<u32>(c.minute), cast<u32>(c.second)];
-        mut std::string out = std::format(f"{c.year}");
-        for (usize i : 0..5) {
-            if (i == 2) { out.push('-'); }
-            if (parts[i] < 10) { out.push('0'); }
-            out.push_str(std::format(f"{parts[i]}").as_str());
+        if (st.exported.step != GLT::editor::export_step::asked) { return; }
+        st.exported.drawn += 1;
+        if (st.exported.drawn < 3) { return; }
+        match (GLT::editor::export_trace(mut st)) {
+            std::ok(path) => {
+                std::filesystem::path file = std::filesystem::path::from(path.as_str());
+                u64 bytes = match (std::filesystem::info(file)) {
+                    std::ok(known) => known.size,
+                    std::error(_) => 0,
+                };
+                st.exported = GLT::editor::trace_export{ .step = GLT::editor::export_step::written, .file = move file, .bytes = bytes, .at = st.clock };
+                GLT::editor::notify(mut st, std::format(f"trace written: {path}").as_str(), false);
+            },
+            std::error(why) => {
+                GLT::editor::notify(mut st, why.as_str(), true);
+                st.exported = GLT::editor::trace_export{ .step = GLT::editor::export_step::failed, .why = move why, .at = st.clock };
+            },
         }
-        return out;
+    }
+
+
+    // Forgets what was recorded and caught
+    private void clear_recorded(mut GLT::editor::state& st) {
+
+        capture_of(mut st).clear();
+        st.trace_view = std::ui::profiler::view_state{};
+        st.exported = GLT::editor::trace_export{};
+        st.spikes_cleared = if (st.spikes.is_some()) { st.spike_status.spikes.length() } else { 0 };
+        if (st.spikes.is_none()) { st.spike_status = GLT::editor::spike_status{}; }
+    }
+
+
+    // `said` in a row, in the middle of its height
+    private void row_text(mut std::ui::immediate::scope& row, std::str said, std::ui::color tone) {
+
+        std::ui::text_style style = GLT::editor::ui_text(12.5, tone);
+        f32 width = {
+            mut std::ui::painter p = row.painter();
+            p.measure(said, style).x + 8.0
+        };
+        std::ui::rect at = row.allocate(std::ui::vec2{ .x = width, .y = 30.0 });
+        mut std::ui::painter p = row.painter();
+        p.text(std::ui::vec2{ .x = at.x, .y = at.y + 7.0 }, said, style);
+    }
+
+
+    // Which frames are caught as spikes; a change counts at once, also while they are being caught
+    private void spike_rules_row(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::styled::gap(mut w, 6.0);
+        mut std::ui::immediate::scope row = w.row();
+        mut GLT::editor::spike_rules rules = st.spike_rules;
+        mut bool changed = false;
+        row_text(mut row, "A spike is a frame over", t.muted);
+        {
+            mut std::ui::immediate::scope field = row.id(cast<usize>(1));
+            mut f32 v = rules.longest;
+            if (field.width(std::ui::px(78.0)).drag("", mut v, 0.5)) {
+                rules.longest = v.max(1.0).min(10000.0);
+                changed = true;
+            }
+        }
+        row_text(mut row, "ms.  Kept with it:", t.muted);
+        {
+            mut std::ui::immediate::scope field = row.id(cast<usize>(2));
+            mut i32 v = cast::saturate<i32>(rules.before);
+            if (field.width(std::ui::px(52.0)).drag("", mut v, 0.1)) {
+                rules.before = cast::saturate<u32>(v.clamp(0, 60));
+                changed = true;
+            }
+        }
+        row_text(mut row, "frames before,", t.muted);
+        {
+            mut std::ui::immediate::scope field = row.id(cast<usize>(3));
+            mut i32 v = cast::saturate<i32>(rules.after);
+            if (field.width(std::ui::px(52.0)).drag("", mut v, 0.1)) {
+                rules.after = cast::saturate<u32>(v.clamp(0, 60));
+                changed = true;
+            }
+        }
+        row_text(mut row, "after", t.muted);
+        if (!changed) { return; }
+        st.spike_rules = rules;
+        st.settings_changed = true;
+        match (mut st.spikes) {
+            std::some(watch) => watch.set_rules(rules),
+            std::none => {},
+        }
+    }
+
+
+    // What was caught: the file it is in already, and a button per spike that shows it in the timeline (the newest first)
+    private void caught_row(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        std::ui::styled::tokens t = st.tokens;
+        usize count = st.spike_status.spikes.length();
+        bool watching = st.spikes.is_some();
+        if (!watching && count == 0) { return; }
+        std::ui::styled::gap(mut w, 4.0);
+        {
+            mut std::ui::immediate::scope row = w.row();
+            std::string size = std::format(f"{cast::round<f64>(st.spike_status.bytes) / 1048576.0:.1} MB");
+            std::string said = if (!st.spike_status.problem.is_empty()) { std::format(f"Not written: {st.spike_status.problem.as_str()}") }
+                else if (count == 0) { std::string::from("Watching: no frame took too long yet") }
+                else if (st.spike_status.full) { std::format(f"{count} caught  ·  log/traces/{st.spike_status.file.file_name()} is full ({size.as_str()}): nothing more is caught") }
+                else { std::format(f"{count} caught  ·  {if (watching) { "written as they come:" } else { "in" }} log/traces/{st.spike_status.file.file_name()}  ·  {size.as_str()}") };
+            row_text(mut row, said.as_str(), if (!st.spike_status.problem.is_empty()) { t.danger } else { t.text });
+            if (count > 0 && GLT::editor::button(mut row, t, std::ui::icon::folder, "Open folder", false, std::hash("profiler spikes folder"))) { open_traces(mut st); }
+        }
+        if (count <= st.spikes_cleared) { return; }
+        std::ui::styled::gap(mut w, 4.0);
+        f32 room = w.available_width();
+        mut std::ui::immediate::scope row = w.row();
+        mut f32 used = 0.0;
+        for (usize back : 0..count - st.spikes_cleared) {
+            GLT::editor::caught_spike spike = st.spike_status.spikes[count - 1 - back].clone();
+            std::string label = if (spike.stop == 0) { std::format(f"{spike.number}  ·  still running") } else { std::format(f"{spike.number}  ·  {spike.milliseconds():.0} ms  ·  {spike.at.as_str()}") };
+            f32 width = {
+                mut std::ui::painter p = row.painter();
+                p.measure(label.as_str(), GLT::editor::ui_text(12.0, t.text)).x + 24.0
+            };
+            if (used + width + 6.0 > room) { break; }
+            used += width + 6.0;
+            std::ui::rect at = row.allocate(std::ui::vec2{ .x = width, .y = 28.0 });
+            row.allocate(std::ui::vec2{ .x = 6.0, .y = 28.0 });
+            f64 middle = cast::round<f64>(spike.start) + cast::round<f64>(spike.stop.max(spike.start) - spike.start) * 0.5;
+            bool seen = !st.trace_view.follow && middle > st.trace_view.start && middle < st.trace_view.start + st.trace_view.span;
+            if (GLT::editor::chip(mut row, t, std::ui::rect{ .x = at.x, .y = at.y + 1.0, .width = at.width, .height = 26.0 }, label.as_str(), seen,
+                std::hash_combine(std::hash("profiler spike"), cast<u64>(spike.number)))) {
+                // (the spike in the middle, with about its own length on both sides)
+                f64 length = cast::round<f64>(spike.stop.max(spike.start) - spike.start).max(1.0e6);
+                st.trace_view.follow = false;
+                st.trace_view.fitted = true;
+                st.trace_view.span = length * 1.6;
+                st.trace_view.start = middle - length * 0.8;
+            }
+        }
+    }
+
+
+    private void open_traces(mut GLT::editor::state& st) {
+
+        std::filesystem::path folder = st.project_root / "log" / "traces";
+        match (std::process::command::make("xdg-open").arg(folder.as_str()).spawn()) {
+            std::ok(_) => {},
+            std::error(_) => GLT::editor::notify(mut st, std::format(f"can't open {folder.as_str()}").as_str(), true),
+        }
+    }
+
+
+    // The row that says what became of the last export: the file, its size and a button to its folder, or why there is none.
+    // It stays until it is closed or something else is recorded or exported
+    private void export_row(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        GLT::editor::export_step step = st.exported.step;
+        if (step == GLT::editor::export_step::none) { return; }
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::styled::gap(mut w, 6.0);
+        mut std::ui::immediate::scope row = w.row();
+        bool failed = step == GLT::editor::export_step::failed;
+        std::ui::color tone = if (failed) { t.danger } else { t.accent };
+        std::string said = match (step) {
+            GLT::editor::export_step::asked => std::string::from("Exporting the trace…"),
+            GLT::editor::export_step::failed => std::format(f"Not exported: {st.exported.why.as_str()}"),
+            _ => std::format(f"Exported  log/traces/{st.exported.file.file_name()}  ·  {cast::round<f64>(st.exported.bytes) / 1048576.0:.1} MB  ·  open it in ui.perfetto.dev"),
+        };
+        f32 width = {
+            mut std::ui::painter p = row.painter();
+            p.measure(said.as_str(), GLT::editor::ui_text(12.5, t.text)).x + 48.0
+        };
+        std::ui::rect at = row.allocate(std::ui::vec2{ .x = width, .y = 32.0 });
+        {
+            // (lit up when it comes, then quiet)
+            f32 fresh = cast::round<f32>((1.0 - (st.clock - st.exported.at) / GLT::editor::exported_for).clamp(0.0, 1.0));
+            f32 lit = if (step == GLT::editor::export_step::asked) { 1.0 } else { fresh };
+            mut std::ui::painter p = row.painter();
+            std::ui::styled::box(mut p, at, tone.with_alpha(0.10 + 0.16 * lit), 6.0);
+            std::ui::styled::outline(mut p, at, tone.with_alpha(0.35 + 0.5 * lit), 6.0, 1.0);
+            std::ui::icon symbol = if (failed) { std::ui::icon::error } else if (step == GLT::editor::export_step::written) { std::ui::icon::checkmark }
+                else { std::ui::icon::save };
+            p.list.draw_icon(symbol, std::ui::rect{ .x = at.x + 12.0, .y = at.y + 9.0, .width = 14.0, .height = 14.0 }, tone);
+            p.text(std::ui::vec2{ .x = at.x + 34.0, .y = at.y + 8.0 }, said.as_str(), GLT::editor::ui_text(12.5, t.text));
+        }
+        if (step == GLT::editor::export_step::asked) { return; }
+        row.allocate(std::ui::vec2{ .x = 6.0, .y = 32.0 });
+        if (step == GLT::editor::export_step::written
+            && GLT::editor::button(mut row, t, std::ui::icon::folder, "Open folder", false, std::hash("profiler export folder"))) {
+            open_traces(mut st);
+        }
+        if (GLT::editor::button(mut row, t, std::ui::icon::close, "", false, std::hash("profiler export close"))) {
+            st.exported = GLT::editor::trace_export{};
+        }
     }
 
     // TEMPLATE IMPLEMENTATION =========================================================================================
@@ -54,6 +242,10 @@ namespace GLT::editor {
 
     void toggle_recording(mut GLT::editor::state& st) {
 
+        if (st.spikes.is_some()) {
+            GLT::editor::toggle_spikes(mut st);
+            return;
+        }
         if (std::trace::enabled()) {
             std::trace::disable();
             st.trace_tail = true;
@@ -64,15 +256,52 @@ namespace GLT::editor {
             GLT::editor::notify(mut st, "tracing is compiled out of this build (-Dtracing=off or a release build)", true);
             return;
         }
-        capture_of(mut st).clear();
-        st.trace_view = std::ui::profiler::view_state{};
+        clear_recorded(mut st);
         std::trace::enable();
         GLT::editor::notify(mut st, "recording", false);
     }
 
 
+    void toggle_spikes(mut GLT::editor::state& st) {
+
+        match (std::take(mut st.spikes)) {
+            std::some(running) => {
+                mut GLT::editor::spike_watch watch = move running;
+                watch.stop();
+                watch.take(mut capture_of(mut st));
+                st.spike_status = watch.status();
+                GLT::editor::notify(mut st, std::format(f"{st.spike_status.spikes.length()} spikes caught").as_str(), false);
+                return;
+            },
+            std::none => {},
+        }
+        if (!st.trace_compiled) {
+            GLT::editor::notify(mut st, "tracing is compiled out of this build (-Dtracing=off or a release build)", true);
+            return;
+        }
+        if (std::trace::enabled() || st.trace_tail) {
+            // (what an ordinary recording has left in the buffers is no spike of ours; its names stay known)
+            std::trace::disable();
+            capture_of(mut st).collect();
+            st.trace_tail = false;
+        }
+        clear_recorded(mut st);
+        st.spikes = std::some(GLT::editor::spike_watch::start(st.spike_rules, st.project_root / "log" / "traces", capture_of(mut st)));
+        GLT::editor::notify(mut st, std::format(f"catching frames over {st.spike_rules.longest} ms").as_str(), false);
+    }
+
+
     void collect_trace(mut GLT::editor::state& st) {
 
+        run_export(mut st);
+        match (mut st.spikes) {
+            std::some(watch) => {
+                watch.take(mut st.trace);
+                st.spike_status = watch.status();
+                return;
+            },
+            std::none => {},
+        }
         if (!std::trace::enabled() && !st.trace_tail) { return; }
         capture_of(mut st).collect();
         if (!std::trace::enabled()) { st.trace_tail = false; }
@@ -89,7 +318,7 @@ namespace GLT::editor {
             std::ok(_) => {},
             std::error(e) => { return std::error(std::format(f"can't make {folder.as_str()}: {e}")); },
         }
-        std::filesystem::path file = folder / std::format(f"trace-{stamp_now()}.json").as_str();
+        std::filesystem::path file = folder / std::format(f"trace-{GLT::editor::stamp_now()}.json").as_str();
         std::string json = capture_of(mut st).to_chrome_json();
         return match (std::filesystem::write_text(file, json.as_str())) {
             std::ok(_) => std::ok(std::string::from(file.as_str())),
@@ -105,9 +334,15 @@ namespace GLT::editor {
         {
             mut std::ui::immediate::scope bar = w.row();
             std::ui::icon record_icon = if (recording) { std::ui::icon::stop } else { std::ui::icon::play };
-            std::str record_label = if (recording) { "Stop" } else { "Record" };
+            std::str record_label = if (st.spikes.is_some()) { "Stop catching" } else if (recording) { "Stop" } else { "Record" };
             if (GLT::editor::button(mut bar, t, record_icon, record_label, !recording, std::hash("profiler record"))) {
                 GLT::editor::request(mut st, GLT::editor::action::toggle_recording);
+            }
+            if (!recording) {
+                bar.allocate(std::ui::vec2{ .x = 6.0, .y = 30.0 });
+                if (GLT::editor::button(mut bar, t, std::ui::icon::bolt, "Catch spikes", false, std::hash("profiler catch spikes"))) {
+                    GLT::editor::request(mut st, GLT::editor::action::catch_spikes);
+                }
             }
             bar.allocate(std::ui::vec2{ .x = 6.0, .y = 30.0 });
             std::ui::rect chip_at = bar.allocate(std::ui::vec2{ .x = 74.0, .y = 30.0 });
@@ -117,16 +352,14 @@ namespace GLT::editor {
                 st.trace_view.follow = !st.trace_view.follow;
             }
             bar.allocate(std::ui::vec2{ .x = 6.0, .y = 30.0 });
-            if (GLT::editor::button(mut bar, t, std::ui::icon::trash, "Clear", false, std::hash("profiler clear"))) {
-                capture_of(mut st).clear();
-                st.trace_view = std::ui::profiler::view_state{};
-            }
-            if (GLT::editor::button(mut bar, t, std::ui::icon::save, "Export", false, std::hash("profiler export"))) {
-                match (GLT::editor::export_trace(mut st)) {
-                    std::ok(path) => GLT::editor::notify(mut st,
-                        std::format(f"trace written: {path} (open it in ui.perfetto.dev)").as_str(), false),
-                    std::error(why) => GLT::editor::notify(mut st, why.as_str(), true),
-                }
+            if (GLT::editor::button(mut bar, t, std::ui::icon::trash, "Clear", false, std::hash("profiler clear"))) { clear_recorded(mut st); }
+            // (the button itself says for a moment how it went; the row below stays)
+            bool asked = st.exported.step == GLT::editor::export_step::asked;
+            bool just_written = st.exported.step == GLT::editor::export_step::written && st.clock - st.exported.at < GLT::editor::exported_for;
+            std::ui::icon export_icon = if (just_written) { std::ui::icon::checkmark } else { std::ui::icon::save };
+            std::str export_label = if (asked) { "Exporting…" } else if (just_written) { "Exported" } else { "Export" };
+            if (GLT::editor::button(mut bar, t, export_icon, export_label, asked || just_written, std::hash("profiler export")) && !asked) {
+                st.exported = GLT::editor::trace_export{ .step = GLT::editor::export_step::asked };
             }
             bar.spacer();
             mut std::trace::capture& c = capture_of(mut st);
@@ -150,6 +383,9 @@ namespace GLT::editor {
             }
             p.text(std::ui::vec2{ .x = at.x, .y = at.y + 8.0 }, summary.as_str(), GLT::editor::ui_text(12.0, t.muted));
         }
+        spike_rules_row(mut w, mut st);
+        caught_row(mut w, mut st);
+        export_row(mut w, mut st);
         std::ui::styled::gap(mut w, 6.0);
         f32 room = w.available_height().max(260.0);
         f32 lower = (room * GLT::editor::statistics_share).max(120.0);

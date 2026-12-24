@@ -1,0 +1,351 @@
+
+import std;
+import forward_plus::plugin;
+import path_tracer::tracer;
+import engine::plugin_system::i_renderer;
+import engine::platform::window_types;
+import engine::render::scene;
+import engine::render::material;
+import engine::render::shapes;
+import engine::render::feature;
+import engine::game::services;
+import engine::wind::wind;
+import almanac;
+import weather;
+import sky;
+import fall;
+import feature;
+
+
+
+// The realistic sky as pictures, offscreen on a real device without a window (lavapipe in CI): one world with a sky
+// through Forward+ and through the path tracer, at noon, in the evening, at night and in the rain. Both have to agree on the sky's
+// colours at the zenith and at the horizon and on the light on a grey ball; noon has to be blue, sunset red towards the sun, the night
+// dark. Built where both renderers are beside the plugin. Without ray tracing it compares nothing and checks Forward+
+// alone. GLT_SKY_PNG=<prefix> saves the images, GLT_SKY_PNG_SIZE=<width> their width, GLT_SKY_PNG_ONLY=<name>
+// draws one view of the day alone
+
+namespace vk = std::graphics::vulkan;
+
+// A transform at `eye` looking at `at` (-z towards it, y up)
+GLT::render::transform looking(std::math::vec3 eye, std::math::vec3 at) {
+
+    std::math::vec3 z = std::math::normalize(eye - at);
+    std::math::vec3 x = std::math::normalize(std::math::cross(std::math::vec3::make(0.0, 1.0, 0.0), z));
+    std::math::vec3 y = std::math::cross(z, x);
+    return GLT::render::transform{ .world = std::math::mat4x3::from_columns(x, y, z, eye) };
+}
+
+
+// The offscreen target's newest image read back as RGBA8
+std::image::rgba8 read_back(vk::device<GLT::platform::vulkan>& gpu, GLT::api::offscreen_image shown) {
+
+    vk::buffer<GLT::platform::vulkan> readback = vk::buffer<GLT::platform::vulkan>::make(gpu, vk::buffer_desc{
+        .size = cast<u64>(shown.width) * cast<u64>(shown.height) * 4,
+        .usage = vk::VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .memory = vk::memory_usage::readback,
+        .name = "test read back"
+    }).expect("read back buffer");
+    mut vk::frames<GLT::platform::vulkan> frames = vk::frames<GLT::platform::vulkan>::make(gpu, 1).expect("frames");
+    vk::frame f = frames.begin();
+    vk::VkImageSubresourceRange all = vk::VkImageSubresourceRange{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1 };
+    vk::image_barrier(gpu.vk(), f.commands, shown.image, all, vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, vk::VK_ACCESS_2_MEMORY_WRITE_BIT, vk::VK_PIPELINE_STAGE_2_COPY_BIT, vk::VK_ACCESS_2_TRANSFER_READ_BIT);
+    vk::VkBufferImageCopy region = vk::VkBufferImageCopy{
+        .imageSubresource = vk::VkImageSubresourceLayers{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
+        .imageExtent = vk::VkExtent3D{ .width = shown.width, .height = shown.height, .depth = 1 },
+    };
+    unsafe { gpu.vk().vkCmdCopyImageToBuffer(f.commands, shown.image, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.handle(), 1, std::raw::address_of(region)); }
+    vk::image_barrier(gpu.vk(), f.commands, shown.image, all, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        vk::VK_PIPELINE_STAGE_2_COPY_BIT, vk::VK_ACCESS_2_TRANSFER_READ_BIT, vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, vk::VK_ACCESS_2_MEMORY_READ_BIT);
+    frames.end(f).expect("submit");
+    frames.wait_all();
+    return std::image::rgba8{
+        .width = shown.width,
+        .height = shown.height,
+        .pixels = readback.read<u8>(0, cast<usize>(shown.width) * cast<usize>(shown.height) * 4),
+    };
+}
+
+
+// The mean of the pixels from (x, y) on, `side` in each direction, as shown (0 to 255)
+std::math::vec3 patch(std::image::rgba8& image, f32 x, f32 y, u32 side) {
+
+    mut std::math::vec3 sum = std::math::vec3::zero();
+    u32 left = cast::saturate<u32>(x * cast::round<f32>(image.width));
+    u32 top = cast::saturate<u32>(y * cast::round<f32>(image.height));
+    for (u32 dy : 0..side) {
+        for (u32 dx : 0..side) {
+            u32 p = image.pixel((left + dx).min(image.width - 1), (top + dy).min(image.height - 1));
+            sum = sum + std::math::vec3::make(cast<f32>(cast::truncate<u8>(p)), cast<f32>(cast::truncate<u8>(p >> 8)), cast<f32>(cast::truncate<u8>(p >> 16)));
+        }
+    }
+    return sum / cast::round<f32>(side * side);
+}
+
+
+// `count` frames of `world` through `renderer`, the last image read back (and saved as <prefix>.<name>.png). Without a name the
+// world's changes stay new for the renderer after it
+template<type R>
+std::image::rgba8 frames_of(vk::device<GLT::platform::vulkan>& gpu, mut R& renderer, mut std::ecs::world& world,
+    mut GLT::game::services& services, std::shared_ptr<GLT::api::offscreen_target>& target, std::windowing::size size, mut u64& frame, u32 count,
+    std::str name) {
+
+    for (u32 i : 0..count) {
+        mut GLT::api::extract_context ectx = GLT::api::extract_context{
+            .world = world,
+            .services = services,
+            .frame = frame,
+            .delta_time = 1.0 / 60.0,
+            .framebuffer = size,
+            .first = frame == 0,
+        };
+        renderer.extract(mut ectx);
+        mut GLT::api::render_context rctx = GLT::api::render_context{ .frame = frame };
+        renderer.render(mut rctx);
+        if (name != "") { world.update(); }
+        frame += 1;
+    }
+    gpu.wait_idle();
+    std::image::rgba8 seen = read_back(gpu, (*target).latest().expect("an image"));
+    match (std::env::variable("GLT_SKY_PNG")) {
+        std::some(prefix) => {
+            if (name != "") {
+                _ = std::filesystem::write_bytes(std::filesystem::path::from(std::format(f"{prefix.as_str()}.{name}.png").as_str()),
+                    std::image::encode_png(seen).as_span());
+            }
+        },
+        std::none => {},
+    }
+    return seen;
+}
+
+
+// Green where the rain gets to, red where something is over it
+compile_time std::str reached_head =
+    "material {\n    shading = unlit;\n}\n\nparameters {\n    texture state = \"sky:state\" { usage = linear; wrap = clamp; filter = nearest; }\n"
+    "    texture cover = \"sky:cover\" { usage = linear; wrap = clamp; filter = nearest; }\n    texture cover_far = \"sky:cover_far\" { usage = linear; wrap = clamp; filter = nearest; }\n}\n\n";
+compile_time std::str reached_code =
+    "\nvoid surface(surface_input i, inout surface_output o) {\n    o.base_color = rain_reach(i.world_position, 0.1) > 0.5 ? vec3(0.0, 0.5, 0.0) : vec3(0.5, 0.0, 0.0);\n}\n";
+
+
+// What is looked at: a name, the hour, the weather, where the camera looks, its exposure
+struct view_of_day {
+
+    std::static_str                                 name = "";
+    f32                                             time = 12.0;
+    sky::weather_preset                             weather = sky::weather_preset::clear;
+    std::math::vec3                                 towards = default;
+    f32                                             exposure = 0.0;
+    bool                                            compared = false;       // also when no images are saved
+    u32                                             date = 80;
+    bool                                            strange = false;        // another planet and star
+}
+
+
+GLT::render::material gray(f32 value) {
+
+    return GLT::render::material{ .overrides = std::darray<GLT::render::parameter_override>::from([
+        GLT::render::parameter_override{ .name = std::string::from("base_color"), .value = GLT::render::parameter_value::vector(std::math::vec4::make(value, value, value, 1.0)) },
+        GLT::render::parameter_override{ .name = std::string::from("roughness"), .value = GLT::render::parameter_value::number(1.0) }]) };
+}
+
+
+bool near_size(f32 a, f32 b) { return (a - b).abs() < 0.05; }
+
+
+std::exit_code main() {
+
+    vk::device<GLT::platform::vulkan> gpu = vk::device<GLT::platform::vulkan>::make(vk::device_options{
+        .application = "sky picture test",
+        .validation = true,
+        .prefer = vk::gpu_preference::software
+    }).expect("a Vulkan device");
+    u32 width = match (std::env::variable("GLT_SKY_PNG_SIZE")) {
+        std::some(v) => v.as_str().parse<u32>().value_or(160),
+        std::none => 160,
+    };
+    std::windowing::size size = std::windowing::size{ .width = width, .height = width * 9 / 16 };
+
+    std::filesystem::path content = std::filesystem::path::from("/tmp/sky_picture_test_content");
+    _ = std::filesystem::create_directories(content);
+    mut GLT::game::services services = GLT::game::services::make(move content);
+    std::settings::add<forward_plus::render_settings>(mut services.settings);
+    std::settings::add<path_tracer::trace_settings>(mut services.settings);
+    services.features.add(sky::sky_source(std::none));
+    sky::add_materials(mut services.materials).expect("the materials");
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::render::register_components(mut world);
+    GLT::wind::register_wind(mut world);
+    sky::register_sky(mut world);
+    // a plain, a ball and a row of blocks up to eight kilometers away, a camera at a man's height
+    std::math::vec3 eye_at = std::math::vec3::make(0.0, 2.0, 0.0);
+    std::ecs::entity eye = world.spawn(GLT::render::camera{ .far = 20000.0 }, GLT::render::transform{},
+        GLT::render::post_process{ .exposure = GLT::render::exposure_mode::manual, .manual_ev = 0.0, .vignette = 0.0,
+            .bloom = 0.0, .ambient_occlusion = 0.0, .tonemapper = GLT::render::tonemapper::neutral });
+    std::ecs::entity root = world.spawn(GLT::render::environment{ .sun_size = 0.53 }, sky::day{ .latitude = 45.0, .date = 80, .moon_age = 1.0 }, sky::weather{});
+    world.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional }, GLT::render::transform{});
+    world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(15000.0, 0.5, 15000.0)) }, gray(0.25),
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, -0.5, 0.0)) });
+    std::ecs::entity ball = world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::sphere(1.0, 48, 24) }, gray(0.5), GLT::render::transform{});
+    std::array<f32, 4> ways = [250.0, 1000.0, 3000.0, 8000.0];
+    for (u32 side : 0..4) {
+        std::math::radians around = std::math::deg(90.0 * cast::round<f32>(side) + 14.0);
+        for (usize i : 0..4) {
+            f32 away = ways[i];
+            std::math::radians turned = around + std::math::deg(8.0 * cast::round<f32>(cast::truncate<u32>(i)));
+            world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(away * 0.03, away * 0.1, away * 0.03)) }, gray(0.4),
+                GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(std::math::cos(turned) * away, away * 0.1, std::math::sin(turned) * away)) });
+        }
+    }
+
+    std::shared_ptr<GLT::api::offscreen_target> raster_target = GLT::api::offscreen_target::make(gpu.clone(), size);
+    std::shared_ptr<GLT::api::offscreen_target> traced_target = GLT::api::offscreen_target::make(gpu.clone(), size);
+    mut forward_plus::scene_renderer raster = forward_plus::scene_renderer{};
+    raster.attach(GLT::api::attach_context{ .window = std::windowing::native_handle{}, .framebuffer = size, .offscreen = std::some(raster_target.clone()) }).expect("forward+");
+    bool traces = gpu.info().ray_tracing;
+    mut path_tracer::tracer traced = path_tracer::tracer::make();
+    if (traces) {
+        traced.attach(GLT::api::attach_context{ .window = std::windowing::native_handle{}, .framebuffer = size, .offscreen = std::some(traced_target.clone()) }).expect("the path tracer");
+    }
+    mut u64 raster_frame = 0;
+    mut u64 traced_frame = 0;
+
+    std::math::vec3 west = std::math::vec3::make(-1.0, 0.12, 0.0);
+    std::math::vec3 east = std::math::vec3::make(1.0, 0.12, 0.0);
+    std::math::vec3 south = std::math::vec3::make(0.0, 0.12, 1.0);
+    std::array<view_of_day, 13> views = [
+        view_of_day{ .name = "noon", .time = 12.0, .towards = east, .compared = true },
+        view_of_day{ .name = "noon_up", .time = 12.0, .towards = std::math::vec3::make(0.3, 1.0, -0.2) },
+        view_of_day{ .name = "afternoon_sun", .time = 16.0, .towards = std::math::vec3::make(-1.0, 0.3, 0.35) },
+        view_of_day{ .name = "sunset", .time = 17.85, .towards = west, .exposure = 1.5, .compared = true },
+        view_of_day{ .name = "sunset_east", .time = 17.85, .towards = east, .exposure = 1.5 },
+        view_of_day{ .name = "dusk", .time = 18.4, .towards = west, .exposure = 5.0 },
+        view_of_day{ .name = "night", .time = 23.0, .towards = south, .exposure = 7.0 },
+        view_of_day{ .name = "rain", .time = 12.0, .weather = sky::weather_preset::rain, .towards = east, .exposure = 1.0, .compared = true },
+        view_of_day{ .name = "storm", .time = 12.0, .weather = sky::weather_preset::storm, .towards = east, .exposure = 2.0 },
+        view_of_day{ .name = "fog", .time = 12.0, .weather = sky::weather_preset::fog, .towards = east, .exposure = 0.0 },
+        // a planet on a long ellipse around a large orange star: half a year lies between its near and its far end
+        view_of_day{ .name = "near_star", .time = 16.0, .towards = std::math::vec3::make(-1.0, 0.45, 0.35), .exposure = -2.0, .compared = true, .date = 80, .strange = true },
+        view_of_day{ .name = "far_star", .time = 16.0, .towards = std::math::vec3::make(-1.0, 0.45, 0.35), .exposure = 1.0, .date = 262, .strange = true },
+        view_of_day{ .name = "large_moon", .time = 23.0, .towards = std::math::vec3::make(0.0, 0.8, 1.0), .exposure = 7.0, .strange = true },
+    ];
+    bool saves = std::env::variable("GLT_SKY_PNG").is_some();
+    for (view_of_day& v : views) {
+        if (!v.compared && !saves) { continue; }
+        if (std::env::variable("GLT_SKY_PNG_ONLY") is std::some(only)) { if (v.name != only.as_str()) { continue; } }
+        world.get_mut<sky::day>(root).time = v.time;
+        // (the spring full moon is up at 23: the year began a day after a new moon)
+        world.get_mut<sky::day>(root).moon_age = if (v.name == "night") { 24.5 } else { 1.0 };
+        {
+            mut sky::day& d = world.get_mut<sky::day>(root);
+            sky::day earth = sky::day{};
+            d.date = v.date;
+            d.nearest = if (v.strange) { 60.0 } else { earth.nearest };
+            d.farthest = if (v.strange) { 200.0 } else { earth.farthest };
+            d.nearest_day = if (v.strange) { 80 } else { earth.nearest_day };
+            d.star_size = if (v.strange) { 4.0 } else { 1.0 };
+            d.star_color = if (v.strange) { std::math::vec3::make(1.0, 0.55, 0.25) } else { earth.star_color };
+            d.moon_size = if (v.strange) { 9.0 } else { earth.moon_size };
+            if (v.name == "large_moon") { d.moon_age = 21.0; }
+        }
+        world.get_mut<sky::weather>(root) = sky::with_preset(sky::weather{ .blend = 0.0 }, v.weather);
+        sky::update(mut world, 1.0, false, false);
+        sky::update(mut world, 1.0, false, false);
+        std::math::vec3 ahead = std::math::normalize(v.towards);
+        std::math::vec3 beside = std::math::normalize(std::math::cross(ahead, std::math::vec3::unit_y()));
+        world.get_mut<GLT::render::transform>(eye) = looking(eye_at, eye_at + ahead);
+        world.get_mut<GLT::render::transform>(ball).world = std::math::mat4x3::translation(eye_at + ahead * 6.0 + beside * 2.6 - std::math::vec3::make(0.0, 0.9, 0.0));
+        world.get_mut<GLT::render::post_process>(eye).manual_ev = v.exposure;
+        if (traces) { frames_of(gpu, mut traced, mut world, mut services, traced_target, size, mut traced_frame, 1, ""); }
+        std::image::rgba8 first = frames_of(gpu, mut raster, mut world, mut services, raster_target, size, mut raster_frame, 3, std::format(f"{v.name}.forward").as_str());
+        std::math::vec3 high = patch(first, 0.4, 0.05, 6);
+        std::math::vec3 low = patch(first, 0.4, 0.55, 4);
+        std::println(f"{v.name}: high {high.x:.0} {high.y:.0} {high.z:.0}, low {low.x:.0} {low.y:.0} {low.z:.0}");
+        if (v.name == "noon") { run_time check (high.z > high.x * 1.8 && low.x > high.x) else "a blue noon, paler at the horizon"; }
+        if (v.name == "sunset") { run_time check (low.x > low.z * 1.3 && low.x > high.x * 2.0) else "a sunset is red towards the sun"; }
+        if (v.name == "near_star") {
+            run_time check (low.x > low.z * 1.5) else "an orange star's sky has little blue";
+            run_time check (near_size(world.resource<sky::now>().heavens.sun_size, 5.32)) else "ten times as wide as our sun";
+        }
+        if (v.name == "rain") { run_time check ((high.x - high.z).abs() < 12.0) else "rain is gray"; }
+        if (!traces) { continue; }
+        traced.restart_history();   // (another moment: nothing of the last one's image stays)
+        std::image::rgba8 second = frames_of(gpu, mut traced, mut world, mut services, traced_target, size, mut traced_frame, 24, std::format(f"{v.name}.traced").as_str());
+        std::math::vec3 high_traced = patch(second, 0.4, 0.05, 6);
+        std::math::vec3 low_traced = patch(second, 0.4, 0.55, 4);
+        std::println(f"{v.name}, traced: high {high_traced.x:.0} {high_traced.y:.0} {high_traced.z:.0}, low {low_traced.x:.0} {low_traced.y:.0} {low_traced.z:.0}");
+        if (v.compared) {
+            run_time check (std::math::length(high - high_traced) < 12.0) else f"{v.name}: both renderers have the same sky up high";
+            run_time check (std::math::length(low - low_traced) < 45.0) else f"{v.name}: and near the horizon";
+            // the ball in the sky's light: its middle (the path tracer's has noise)
+            std::math::vec3 ball_raster = patch(first, 0.7, 0.6, width / 20);
+            std::math::vec3 ball_traced = patch(second, 0.7, 0.6, width / 20);
+            std::println(f"{v.name}: the ball {ball_raster.x:.0} {ball_raster.y:.0} {ball_raster.z:.0}, traced {ball_traced.x:.0} {ball_traced.y:.0} {ball_traced.z:.0}");
+            run_time check (std::math::length(ball_raster - ball_traced) < 40.0) else f"{v.name}: and as much light on the ball";
+        }
+    }
+    // a slab on the ground's cover: a floor that is green where the rain gets to and red where it doesn't (cover.glsl's rain_reach), seen
+    // from above, under a slab four meters up, in upright rain and in a wind that blows it sideways
+    services.materials.add_material("test:reached", GLT::render::parse_material(std::format(f"{reached_head}{std::embed_text("../shader/state.glsl")}{std::embed_text("../shader/cover.glsl")}{reached_code}").as_str()).expect("the test's material"));
+    std::math::vec3 place = std::math::vec3::make(40.0, 0.0, 0.0);
+    world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(10.0, 0.05, 10.0)) }, GLT::render::material{ .asset = std::string::from("test:reached") },
+        GLT::render::transform{ .world = std::math::mat4x3::translation(place) });
+    std::ecs::entity slab = world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(2.0, 0.1, 2.0)) }, gray(0.5),
+        GLT::render::transform{ .world = std::math::mat4x3::translation(place + std::math::vec3::make(0.0, 4.0, 0.0)) });
+    world.get_mut<sky::day>(root) = sky::day{ .time = 12.0, .date = 80, .moon_age = 1.0 };
+    world.get_mut<GLT::render::post_process>(eye).manual_ev = 1.0;
+    // from the side, under the slab: it doesn't hide the floor
+    std::math::vec3 looks_from = place + std::math::vec3::make(0.0, 3.4, 9.0);
+    world.get_mut<GLT::render::transform>(eye) = looking(looks_from, place);
+    std::array<bool, 2> winds = [false, true];
+    std::array<f32, 6> spots = [-4.0, -0.8, 0.0, 0.8, 4.0, 7.2];
+    for (bool windy : winds) {
+        mut sky::weather w = sky::with_preset(sky::weather{ .blend = 0.0 }, sky::weather_preset::rain);
+        w.wind_direction = 0.0;                                     // towards +x
+        w.wind = if (windy) { 9.0 } else { 0.0 };
+        w.preset = sky::weather_preset::custom;
+        world.get_mut<sky::weather>(root) = w;
+        for (u32 i : 0..3) {
+            sky::update(mut world, 1.0, false, false);
+            GLT::wind::update(mut world, 1.0);
+        }
+        sky::now& n = world.resource<sky::now>();
+        // what covers a point of the floor is `lean` meters to the side
+        f32 lean = 4.0 * n.fall.direction.x / -n.fall.direction.y;
+        run_time check (if (windy) { lean > 2.5 } else { lean.abs() < 0.01 }) else f"the rain leans with the wind ({lean} m over four)";
+        if (traces) { frames_of(gpu, mut traced, mut world, mut services, traced_target, size, mut traced_frame, 1, ""); }
+        for (u32 renderer : 0..2) {
+            if (renderer == 1 && !traces) { continue; }
+            std::image::rgba8 seen = if (renderer == 0) {
+                frames_of(gpu, mut raster, mut world, mut services, raster_target, size, mut raster_frame, 3, if (windy) { "shelter_wind.forward" } else { "shelter.forward" })
+            } else {
+                traced.restart_history();
+                frames_of(gpu, mut traced, mut world, mut services, traced_target, size, mut traced_frame, 12, if (windy) { "shelter_wind.traced" } else { "shelter.traced" })
+            };
+            for (f32 x : spots) {
+                // (not at the dry place's edge: the traced image is coarse)
+                if (((x - lean).abs() - 2.0).abs() < 0.9) { continue; }
+                // where the floor's point at (x, 0) is in the image
+                std::math::vec3 from = place + std::math::vec3::make(x, 0.05, 0.0) - looks_from;
+                std::math::mat4x3 placed = world.get<GLT::render::transform>(eye).world;
+                f32 deep = -std::math::dot(from, placed.c2);
+                f32 tall = std::math::tan(world.get<GLT::render::camera>(eye).vertical_fov * 0.5);
+                f32 across = std::math::dot(from, placed.c0) / (deep * tall * 16.0 / 9.0) * 0.5 + 0.5;
+                f32 down = 0.5 - std::math::dot(from, placed.c1) / (deep * tall) * 0.5;
+                std::math::vec3 there = patch(seen, across, down, 2);
+                bool dry = (x - lean).abs() < 2.0;
+                run_time check (if (dry) { there.x > there.y * 1.5 } else { there.y > there.x * 1.5 })
+                    else f"renderer {renderer}, wind {windy}: the floor at {x} is dry: {dry}, seen {there.x:.0} {there.y:.0} {there.z:.0}";
+            }
+        }
+    }
+    world.destroy(slab);
+    run_time check (services.materials.problems("test:reached").is_empty() && services.materials.problems(sky::falling_name).is_empty()
+        && services.materials.problems(sky::splash_name).is_empty()) else "the materials of what falls compile";
+    for (GLT::render::source_problem& p : services.materials.problems(sky::material_name)) { std::println(f"{p.message.as_str()}"); }
+    run_time check (services.materials.problems(sky::material_name).is_empty()) else "the sky's material compiles";
+    run_time check (gpu.validation_messages() == 0) else f"{gpu.validation_messages()} messages of the validation layer";
+    std::println("sky pictures: ok");
+    return std::exit_code::success;
+}

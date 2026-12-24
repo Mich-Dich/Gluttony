@@ -25,7 +25,8 @@ ctx.world.spawn(GLT::render::transform{ .world = std::math::mat4x3::translation(
   restitution, a layer (below 16; all layers collide) and `sensor` for trigger volumes.
 - **Big shapes off the session's thread:** a `mesh` or `convex_hull` collider of 2048 points or more gets its shape
   on the plugin's shape thread (Jolt takes about 80 ms for a terrain tile of 130 000 triangles); its body comes a pass
-  or more later, and a body whose geometry changed keeps its old shape until the new one is there. The broad phase is
+  or more later, and a body whose geometry changed keeps its old shape until the new one is there. So do smaller ones
+  once a pass has made shapes of 512 points itself: a region with many boulders is no long pass. The broad phase is
   optimized only after many bodies came at once (a world loading), not for each body streamed in.
 - **Rigid bodies:** `dynamic` (moved by the simulation; its transform is written each step, in its region's frame),
   `kinematic` (follows its transform and pushes what is in the way) or `still`. Mass (0: from the volume),
@@ -57,6 +58,13 @@ ctx.world.spawn(GLT::render::transform{ .world = std::math::mat4x3::translation(
   Rays and sphere overlaps, the body's state now (`state_of`: place, center of mass, velocities, mass) and the velocity
   of one of its points (`velocity_at`), impulses, forces and torques (at the center of mass or at a world point),
   waking, and the shapes as debug lines.
+- **Many small things at once** (`cast_points`): where each of a list of points on its way (`moving_point`: from, and
+  how far it goes this pass) first meets a collider, with the surface's normal and how fast the body moves there.
+  Sensors don't stop a point. One that starts inside a solid shape (a box, a ball, a hull: the body moved over it)
+  meets it at once and is told where it gets out by the shortest way and how far that is; a triangle mesh or a height
+  field has no inside and stops a point only from its front. Core's particles use it
+  (`GLT::render::particle_emitter.collide`): 0.1 millionth of a second for a point that meets nothing, 0.5 for one
+  that hits, 1 for one that starts inside (the cloud's core).
 - **Step hooks:** forces that depend on where a body is (buoyancy, thrusters, springs) go into a
   `GLT::physics::step_hook`, which runs before every fixed step with the bodies where they are then:
 

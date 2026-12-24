@@ -1,5 +1,7 @@
 
 import std;
+import loading::report;
+import plugin_system::catalog;
 import plugin_system::i_plugin;
 import plugin_system::i_renderer;
 import plugin_system::plugin_manager;
@@ -203,6 +205,39 @@ namespace GLT {
             std::windowing::size framebuffer,
             std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut {
 
+            if (this.attach_one(name, mut ctx, window, framebuffer, offscreen.clone()))
+                return true;
+            // The renderer asked for can't draw here (a path tracer on a GPU without ray tracing: a project may come
+            // from another machine). Rather than no picture: the engine's other renderers (its plugin folder), the one
+            // with the highest priority first; one the project didn't choose is made known for it
+            if (!name.is_empty()) {
+                mut std::darray<GLT::catalog::plugin_entry> others = default;
+                for (GLT::catalog::plugin_entry& entry : GLT::catalog::scan(std::filesystem::executable_dir() / "plugin")) {
+                    if (entry.renderer && entry.name.as_str() != name)
+                        others.push(entry.clone());
+                }
+                others.sort_by([](GLT::catalog::plugin_entry& a, GLT::catalog::plugin_entry& b) { return a.renderer_priority > b.renderer_priority; });
+                for (GLT::catalog::plugin_entry& other : others) {
+                    bool known = GLT::plugin_manager::plugins().any([&other](GLT::plugin_manager::known_plugin& plugin) { return plugin.name == other.name; });
+                    if (!known && !GLT::plugin_manager::add_plugin(other, mut ctx))
+                        continue;
+                    if (this.attach_one(other.name.as_str(), mut ctx, window, framebuffer, offscreen.clone())) {
+                        std::log::warn(f"the renderer [{name}] can't draw on this machine: [{other.name.as_str()}] draws instead");
+                        return true;
+                    }
+                }
+            }
+            GLT::close_target(offscreen);
+            return false;
+        }
+
+
+        // Makes the renderer plugin `name` the active one and attaches it, as `use` says; false when it can't be
+        // loaded or attached (then none is active, and `offscreen` is still open for another one)
+        bool attach_one(std::str name, mut GLT::api::lifecycle_context& ctx, std::windowing::native_handle window,
+            std::windowing::size framebuffer,
+            std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut {
+
             // already the one
             if (current.is_some() && current_name.as_str() == name && offscreen.is_none() && target.is_none()) {
                 return true;
@@ -212,15 +247,13 @@ namespace GLT {
 
             // a plugin like any other, active while it draws; what draws is an object it makes
             if (!GLT::plugin_manager::acquire(name, mut ctx)) {
-                GLT::close_target(offscreen);
                 return false;
             }
             mut std::unique_ptr<GLT::api::renderer> made = match (GLT::make_renderer(name)) {
                 std::some(created) => move created,
                 std::none => {
                     GLT::plugin_manager::release(name, mut ctx);
-                    GLT::close_target(offscreen);
-                    return false;
+                        return false;
                 },
             };
             std::windowing::size size = match (offscreen) {
@@ -241,7 +274,6 @@ namespace GLT {
                 std::log::error(f"the renderer [{name}] can't attach to the window [{problem.as_str()}]");
                 { std::unique_ptr<GLT::api::renderer> gone = move made; }      // its code goes with the plugin
                 GLT::plugin_manager::release(name, mut ctx);
-                GLT::close_target(offscreen);
                 return false;
             }
             std::log::info(f"renderer [{name}] attached{if (offscreen.is_some()) { " offscreen" } else { "" }}");
@@ -294,6 +326,10 @@ namespace GLT {
                         };
                         std::trace::zone traced = std::trace::begin("extract");
                         timing.enter("extract for the renderer");
+                        if (first) {
+                            GLT::loading::step("Renderer", std::format(f"{current_name.as_str()}  ·  the world's first frame").as_str());
+                            GLT::loading::pending("the GPU's copies of the world");
+                        }
                         renderer->extract(mut ctx);
                         timing.leave();
                         first = false;

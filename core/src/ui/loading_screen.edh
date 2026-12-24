@@ -1,0 +1,86 @@
+
+import std;
+import loading::report;
+import ui::assets;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The engine's side of std::ui::retained: screens made of widget files. Here: the screen that shows what the engine is
+// setting up (GLT::loading). A project has one of its own by naming it in its project.edp:
+//
+//     loading_screen = ui/loading.gwidget         a widget file in the content folder ("": the engine's)
+//     design = ui/game.gdesign                    the design its screens wear ("": the engine's)
+//
+// What a loading screen's widgets can show (std::ui::retained values):
+//
+//     {loading.title}       what is loaded: the project's name, a level
+//     {loading.step}        what is being set up now ("Renderer")
+//     {loading.detail}      what that is doing ("Forward+ · compiling pipelines · 41 of 96")
+//     loading.share         how far the load is, 0 to 1 (below 0: not known; a progress bar then runs)
+//     {loading.percent}     the same as a whole number ("" while not known)
+//     {loading.done}        the steps that are done, one a line, the newest last
+//     {loading.seconds}     how long the load runs
+//     {engine.name}         "Gluttony"
+//
+// Its images: "logo" is the engine's logo (white where a tint colours it: `tint = primary;`), any other name a PNG file
+// of the content folder.
+//
+// Nothing here owns a window: whoever draws the main window (the compositor, an editor) gives the images their
+// textures, updates the screen and draws its list. Roadmap: docs/roadmap/ui.md
+namespace GLT::ui {
+
+    // CONSTANTS =======================================================================================================
+
+    // How many finished steps {loading.done} lists (the newest)
+    compile_time usize                              done_steps_listed = 7;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // An image a screen's widgets show and whoever draws the screen makes a texture of
+    struct wanted_image {
+
+        std::string                                 name = default;
+        std::image::rgba8                           pixels = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    class loading_screen {
+
+
+        // The loading screen of the project whose project.edp says `described` and whose content is in `content`: the
+        // widget file and the design it names, else the engine's. The engine's design is made in `engine_look`
+        // (GLT::ui::engine_theme(); a tool gives the look it is drawn in). A file that can't be used is logged and
+        // the engine's taken in its place
+        static GLT::ui::loading_screen make(std::str described, std::filesystem::path& content, std::ui::theme engine_look);
+
+        // The images the widgets name that have no texture yet, each once. Whoever draws the screen uploads them and
+        // names their textures with set_image(); an image without one isn't drawn
+        std::darray<GLT::ui::wanted_image> take_wanted_images() mut;
+
+        void set_image(std::str name, std::ui::texture picture) mut;
+
+        // The design it wears: the project's (project.edp `design`), else the engine's. What a game's other screens
+        // wear when they name none
+        std::ui::retained::design& design();
+
+        // Shows what `told` says in `area` (the whole window, or a view in a tool), `seconds` after the last call.
+        // `opacity` is how opaque the whole screen is (whoever draws it fades it out once a load is over)
+        void update(GLT::loading::report& told, std::ui::rect area, f32 seconds, f32 opacity, mut std::ui::fonts& faces) mut;
+
+        void draw(mut std::ui::draw_list& list, mut std::ui::fonts& faces);
+
+        // The colour behind the screen: the design's background
+        std::ui::color background();
+    }
+}

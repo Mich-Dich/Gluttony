@@ -1,0 +1,161 @@
+
+import std;
+import asset::templates;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::ui {
+
+    // CONSTANTS =======================================================================================================
+
+    // What the templates write: the engine's loading screen, a small screen and a design to start from
+    private compile_time std::static_str                loading_screen_text = std::embed_text("../../asset/ui/loading.gwidget");
+    private compile_time std::static_str                new_screen_text = std::embed_text("../../asset/ui/new_screen.gwidget");
+    private compile_time std::static_str                new_design_text = std::embed_text("../../asset/ui/new_design.gdesign");
+
+    // The bar of the interface's templates in the Content browser's menu (0xRRGGBB)
+    private compile_time u32                            interface_color = 0x5BA8F5;
+
+    // The size the engine's logo is given to screens in (pixels): twice what the engine's loading screen shows it at
+    private compile_time u32                            logo_width = 376;
+    private compile_time u32                            logo_height = 366;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // place_widget_files for a tree that is itself placed `depth` files deep
+    private void place_files_at(mut std::ui::retained::tree& screen, std::filesystem::path& content, usize depth, mut std::darray<std::string>& problems) {
+
+        for (std::ui::retained::widget_id holder : screen.unplaced()) {
+            std::string named = screen.at(holder).file.clone();
+            mut std::ui::retained::tree part = std::ui::retained::tree::make();
+            if (named.is_empty()) {
+                // its file was taken away: what it held goes
+            } else if (depth >= GLT::ui::max_placed_depth) {
+                problems.push(std::format(f"{named.as_str()}: placed more than {GLT::ui::max_placed_depth} files deep (a file that places itself)"));
+            } else {
+                match (std::filesystem::read_text(content / named.as_str())) {
+                    std::ok(text) => match (std::ui::retained::tree::parse(text.as_str())) {
+                        std::ok(read) => {
+                            part = move read;
+                            GLT::ui::place_files_at(mut part, content, depth + 1, mut problems);
+                        },
+                        std::error(problem) => problems.push(std::format(f"{named.as_str()}: {problem}")),
+                    },
+                    std::error(why) => problems.push(std::format(f"{named.as_str()}: it can't be read ({why})")),
+                }
+            }
+            // an empty part too: the widget counts as filled, so it isn't read again every time
+            screen.place(holder, part);
+        }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::result<std::ui::retained::tree, std::string> read_widget_file(std::str named, std::filesystem::path& content) {
+
+        std::string text = match (std::filesystem::read_text(content / named)) {
+            std::ok(read) => move read,
+            std::error(why) => return std::error(std::format(f"it can't be read ({why})")),
+        };
+        mut std::ui::retained::tree screen = match (std::ui::retained::tree::parse(text.as_str())) {
+            std::ok(read) => move read,
+            std::error(problem) => return std::error(std::format(f"{problem}")),
+        };
+        for (std::string& problem : GLT::ui::place_widget_files(mut screen, content)) {
+            std::log::warn(f"the widget file [{named}] places a file that can't be used: {problem.as_str()}");
+        }
+        return std::ok(move screen);
+    }
+
+
+    std::darray<std::string> place_widget_files(mut std::ui::retained::tree& screen, std::filesystem::path& content) {
+
+        mut std::darray<std::string> problems = default;
+        GLT::ui::place_files_at(mut screen, content, 1, mut problems);
+        return problems;
+    }
+
+
+    std::result<std::image::rgba8, std::string> read_image(std::str name, std::filesystem::path& content) {
+
+        if (name == GLT::ui::logo_image) {
+            std::image::rgba8 logo = std::image::decode_png(std::embed("../../../launcher/asset/logo.png")).expect("the engine's logo");
+            return std::ok(logo.resized(logo_width, logo_height));
+        }
+        std::filesystem::path file = content / name;
+        return match (std::filesystem::read_bytes(file)) {
+            std::ok(bytes) => match (std::image::decode_png(bytes.as_span())) {
+                std::ok(pixels) => std::ok(move pixels),
+                std::error(why) => std::error(std::format(f"[{file.as_str()}] isn't a PNG the engine reads ({why})")),
+            },
+            std::error(why) => std::error(std::format(f"[{file.as_str()}] can't be read ({why})")),
+        };
+    }
+
+
+    std::ui::theme engine_theme() {
+
+        return match (std::filesystem::read_text(std::filesystem::user_config_dir("gluttony") / "style.cfg")) {
+            std::ok(text) => std::ui::styled::settings::parse(text.as_str()).theme(),
+            std::error(_) => std::ui::styled::settings{}.theme(),
+        };
+    }
+
+
+    std::static_str engine_loading_screen() { return loading_screen_text; }
+
+
+    void register_interface_templates(mut GLT::asset::template_registry& templates) {
+
+        templates.add(GLT::asset::asset_template{
+            .label = std::string::from("Widget"),
+            .extension = std::string::from(GLT::ui::widget_extension),
+            .note = std::string::from("A screen of the game's interface, or a piece of one: widgets in a text file, a small screen to start from"),
+            .category = std::string::from("Interface"),
+            .color = interface_color,
+            .create = [](std::str file) -> std::result<void, std::string> {
+                if (std::filesystem::write_text(std::filesystem::path::from(file), new_screen_text).is_error()) {
+                    return std::error(std::format(f"{file} can't be written"));
+                }
+                return std::ok();
+            },
+        });
+        templates.add(GLT::asset::asset_template{
+            .label = std::string::from("Loading screen"),
+            .extension = std::string::from(GLT::ui::widget_extension),
+            .note = std::string::from("The engine's loading screen as a widget file, to change: name it in the game settings (Loading screen)"),
+            .category = std::string::from("Interface"),
+            .color = interface_color,
+            .create = [](std::str file) -> std::result<void, std::string> {
+                if (std::filesystem::write_text(std::filesystem::path::from(file), loading_screen_text).is_error()) {
+                    return std::error(std::format(f"{file} can't be written"));
+                }
+                return std::ok();
+            },
+        });
+        templates.add(GLT::asset::asset_template{
+            .label = std::string::from("Design"),
+            .extension = std::string::from(GLT::ui::design_extension),
+            .note = std::string::from("The palette and the looks the game's screens wear: name it in the game settings (Loading screen)"),
+            .category = std::string::from("Interface"),
+            .color = interface_color,
+            .create = [](std::str file) -> std::result<void, std::string> {
+                if (std::filesystem::write_text(std::filesystem::path::from(file), new_design_text).is_error()) {
+                    return std::error(std::format(f"{file} can't be written"));
+                }
+                return std::ok();
+            },
+        });
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+}

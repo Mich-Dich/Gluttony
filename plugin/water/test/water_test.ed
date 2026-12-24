@@ -6,8 +6,10 @@ import engine::render::water;
 import ocean;
 import clipmap;
 import stir;
+import shore;
 import buoyancy;
 import wake;
+import follow;
 
 
 
@@ -15,7 +17,7 @@ import wake;
 // the same seed), the depth's effect on them, the surface on the CPU (it repeats every tile, its points end up where
 // asked, it moves), the rings' cover of the square (one ring over every point, wherever the camera is) and the
 // material's values; the breakers (their trains of three waves, which groups break and where in its life a crest is,
-// the lean the CPU's surface has); a boat's wake (its trail and its wash as the material gets them); and the material's
+// the lean the CPU's surface has); a sea that follows the world's wind without a jump; a boat's wake (its trail and its wash as the material gets them); and the material's
 // code compiles. `edaxc test` in plugin/water runs it
 
 // The significant wave height of `s`: four times the deviation of the surface
@@ -189,9 +191,9 @@ void walls_in_the_water() {
     run_time check (!water::stir::center_on(mut grid, std::math::vec2<f64>::make(0.3, -0.4), 0.0)) else "less than a step further it stays, and keeps its walls";
     mut std::darray<water::stir::solid> quay = default;
     quay.push(water::stir::solid{ .center = std::math::vec3<f64>::make(0.0, 0.0, 5.0), .half = std::math::vec3::make(20.0, 1.0, 0.5) });
-    water::stir::clear_standing(mut grid);
-    water::stir::stand_solids(mut grid, quay.as_span(), no_faces.as_span());
-    water::stir::wall_up(mut grid);
+    mut water::stir::raster grid_stands = water::stir::make_raster(grid.corner, grid.cell, water::stir::side, grid.level);
+    water::stir::stand_solids(mut grid_stands, quay.as_span(), no_faces.as_span());
+    water::stir::wall_up(mut grid, grid_stands);
     usize cells = cast<usize>(water::stir::side);
     usize in_quay = (128 + 20) * cells + 128;
     usize before_quay = (128 + 17) * cells + 128;
@@ -236,10 +238,10 @@ void walls_in_the_water() {
         for (u32 sample_x : 0..4)
             ground.push(-2.0 + 4.0 * cast::round<f32>(sample_x) / 3.0);
     }
-    water::stir::clear_standing(mut bay);
-    water::stir::stand_ground(mut bay, std::math::vec3<f64>::make(-15.0, 0.0, -15.0), std::math::vec2::make(10.0, 0.0), std::math::vec2::make(0.0, 10.0),
+    mut water::stir::raster bay_stands = water::stir::make_raster(bay.corner, bay.cell, water::stir::side, bay.level);
+    water::stir::stand_ground(mut bay_stands, std::math::vec3<f64>::make(-15.0, 0.0, -15.0), std::math::vec2::make(10.0, 0.0), std::math::vec2::make(0.0, 10.0),
         1.0, 4, ground.as_span());
-    water::stir::wall_up(mut bay);
+    water::stir::wall_up(mut bay, bay_stands);
     run_time check (bay.wall[128 * cells + 128 + 8] == 1 && bay.wall[128 * cells + 128 - 8] == 0) else "the beach over the water is land, under it water";
     mut f32 up_the_beach = 0.0;
     for (usize number : 0..bay.shore.length()) {
@@ -261,10 +263,10 @@ void walls_in_the_water() {
     std::darray<u32> faces_of_box = std::darray<u32>::from([0u32, 1, 3, 0, 3, 2, 4, 7, 5, 4, 6, 7, 0, 5, 1, 0, 4, 5, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3]);
     mut water::stir::layer harbour = water::stir::make(0.25);
     water::stir::center_on(mut harbour, std::math::vec2<f64>::make(0.0, 0.0), 0.0);
-    water::stir::clear_standing(mut harbour);
-    water::stir::stand_triangles(mut harbour, std::math::vec3<f64>::make(3.0, 0.0, -2.0), std::math::vec3::make(1.0, 0.0, 0.0),
+    mut water::stir::raster harbour_stands = water::stir::make_raster(harbour.corner, harbour.cell, water::stir::side, harbour.level);
+    water::stir::stand_triangles(mut harbour_stands, std::math::vec3<f64>::make(3.0, 0.0, -2.0), std::math::vec3::make(1.0, 0.0, 0.0),
         std::math::vec3::make(0.0, 1.0, 0.0), std::math::vec3::make(0.0, 0.0, 1.0), corners.as_span(), faces_of_box.as_span());
-    water::stir::wall_up(mut harbour);
+    water::stir::wall_up(mut harbour, harbour_stands);
     mut u32 walled = 0;
     for (u8 standing : harbour.wall)
         walled += cast<u32>(standing);
@@ -275,17 +277,17 @@ void walls_in_the_water() {
     std::math::vec3 unit_x = std::math::vec3::make(1.0, 0.0, 0.0);
     std::math::vec3 unit_y = std::math::vec3::make(0.0, 1.0, 0.0);
     std::math::vec3 unit_z = std::math::vec3::make(0.0, 0.0, 1.0);
-    water::stir::clear_standing(mut harbour);
-    water::stir::stand_triangles(mut harbour, std::math::vec3<f64>::make(3.0, 4.0, -2.0), unit_x, unit_y, unit_z, corners.as_span(), faces_of_box.as_span());
-    water::stir::wall_up(mut harbour);
+    harbour_stands = water::stir::make_raster(harbour.corner, harbour.cell, water::stir::side, harbour.level);
+    water::stir::stand_triangles(mut harbour_stands, std::math::vec3<f64>::make(3.0, 4.0, -2.0), unit_x, unit_y, unit_z, corners.as_span(), faces_of_box.as_span());
+    water::stir::wall_up(mut harbour, harbour_stands);
     walled = 0;
     for (u8 standing : harbour.wall)
         walled += cast<u32>(standing);
     run_time check (walled == 0 && harbour.shore.is_empty()) else f"a bridge over the water is no wall ({walled} cells)";
-    water::stir::clear_standing(mut harbour);
-    water::stir::stand_triangles(mut harbour, std::math::vec3<f64>::make(3.0, 0.5, -2.0), unit_x * 2.0, unit_z, unit_y * -1.0, corners.as_span(),
+    harbour_stands = water::stir::make_raster(harbour.corner, harbour.cell, water::stir::side, harbour.level);
+    water::stir::stand_triangles(mut harbour_stands, std::math::vec3<f64>::make(3.0, 0.5, -2.0), unit_x * 2.0, unit_z, unit_y * -1.0, corners.as_span(),
         faces_of_box.as_span());
-    water::stir::wall_up(mut harbour);
+    water::stir::wall_up(mut harbour, harbour_stands);
     walled = 0;
     for (u8 standing : harbour.wall)
         walled += cast<u32>(standing);
@@ -293,25 +295,25 @@ void walls_in_the_water() {
     std::darray<std::math::vec3> sheet = std::darray<std::math::vec3>::from([std::math::vec3::make(0.0, -1.0, 0.0), std::math::vec3::make(4.0, 1.0, 0.0),
         std::math::vec3::make(4.0, 1.0, 4.0), std::math::vec3::make(0.0, -1.0, 0.0), std::math::vec3::make(4.0, 1.0, 4.0), std::math::vec3::make(0.0, -1.0, 4.0)]);
     std::darray<u32> in_order = default;
-    water::stir::clear_standing(mut harbour);
-    water::stir::stand_triangles(mut harbour, std::math::vec3<f64>::make(-10.0, 0.0, -10.0), unit_x, unit_y, unit_z, sheet.as_span(), in_order.as_span());
-    water::stir::wall_up(mut harbour);
+    harbour_stands = water::stir::make_raster(harbour.corner, harbour.cell, water::stir::side, harbour.level);
+    water::stir::stand_triangles(mut harbour_stands, std::math::vec3<f64>::make(-10.0, 0.0, -10.0), unit_x, unit_y, unit_z, sheet.as_span(), in_order.as_span());
+    water::stir::wall_up(mut harbour, harbour_stands);
     walled = 0;
     for (u8 standing : harbour.wall)
         walled += cast<u32>(standing);
     run_time check (walled == 128) else f"a slope of four by four meters is land where it is over the water: half of it ({walled} cells)";
 
     // ground turned a quarter: its rows run along the world's z
-    water::stir::clear_standing(mut bay);
-    water::stir::stand_ground(mut bay, std::math::vec3<f64>::make(-15.0, 0.0, -15.0), std::math::vec2::make(0.0, 10.0), std::math::vec2::make(10.0, 0.0),
+    bay_stands = water::stir::make_raster(bay.corner, bay.cell, water::stir::side, bay.level);
+    water::stir::stand_ground(mut bay_stands, std::math::vec3<f64>::make(-15.0, 0.0, -15.0), std::math::vec2::make(0.0, 10.0), std::math::vec2::make(10.0, 0.0),
         1.0, 4, ground.as_span());
-    water::stir::wall_up(mut bay);
+    water::stir::wall_up(mut bay, bay_stands);
     run_time check (bay.wall[(128 + 8) * cells + 128] == 1 && bay.wall[(128 - 8) * cells + 128] == 0) else "turned ground rises along the world's z";
 
     // back to the block in the water
-    water::stir::clear_standing(mut harbour);
-    water::stir::stand_triangles(mut harbour, std::math::vec3<f64>::make(3.0, 0.0, -2.0), unit_x, unit_y, unit_z, corners.as_span(), faces_of_box.as_span());
-    water::stir::wall_up(mut harbour);
+    harbour_stands = water::stir::make_raster(harbour.corner, harbour.cell, water::stir::side, harbour.level);
+    water::stir::stand_triangles(mut harbour_stands, std::math::vec3<f64>::make(3.0, 0.0, -2.0), unit_x, unit_y, unit_z, corners.as_span(), faces_of_box.as_span());
+    water::stir::wall_up(mut harbour, harbour_stands);
 
     // the sea running against it: slowly nothing, fast white water and spray thrown back from the wall
     mut std::darray<water::stir::shore_hit> hits = default;
@@ -335,6 +337,343 @@ void walls_in_the_water() {
     run_time check (!harbour.still && harbour.foam[struck] > 0.5 && harbour.height[struck] > 0.05) else f"a wave that hits it whitens and piles up ({harbour.foam[struck]})";
     run_time check (thrown > 5 && back < 0.0) else f"and throws water up and back from the wall ({thrown} drops)";
     std::println(f"walls: behind a quay {behind_quay} m (open water {behind_nothing} m), before it {before_wall} m (open water {before_nothing} m); {grid.shore.length()} cells of shore");
+}
+
+
+// The ocean knows its shore (src/shore): the land's shelter from every way, the depth and the distance to land, the
+// shares of a sea's waves that are left, and the surface that comes of them
+void shore_map() {
+
+    std::darray<std::math::vec4> no_faces = default;
+    // 512 m of sea in cells of 2 m, an island of 40 by 40 m in the middle
+    mut water::stir::raster standing = water::stir::make_raster(std::math::vec2<f64>::make(-256.0, -256.0), 2.0, 256, 0.0);
+    mut std::darray<water::stir::solid> island = default;
+    island.push(water::stir::solid{ .center = std::math::vec3<f64>::make(0.0, 0.0, 0.0), .half = std::math::vec3::make(20.0, 5.0, 20.0) });
+    water::stir::stand_solids(mut standing, island.as_span(), no_faces.as_span());
+    water::shore::map shore = water::shore::bake(standing);
+    usize side = 256;
+    usize cells = side * side;
+    auto cell_at = [side](f64 x, f64 z) { return cast::truncate<usize>((z + 256.0) / 2.0) * side + cast::truncate<usize>((x + 256.0) / 2.0); };
+    auto open_at = [&shore, cells, side](u32 way, f64 x, f64 z) {
+        return cast::round<f32>(shore.open[cast<usize>(way) * cells + cast::truncate<usize>((z + 256.0) / 2.0) * side + cast::truncate<usize>((x + 256.0) / 2.0)]) / 255.0;
+    };
+    run_time check (shore.side == 256 && shore.half_size == 256.0 && shore.center.x == 0.0) else "the map lies over the raster's square";
+    run_time check (shore.depth[cell_at(0.0, 0.0)] == 0.0 && shore.depth[cell_at(100.0, 0.0)] == water::shore::deep) else "no water on the island, deep water where no ground is known";
+    run_time check (shore.distance[cell_at(0.0, 0.0)] == 0.0 && std::math::abs(shore.distance[cell_at(31.0, 0.0)] - 12.0) < 3.0 &&
+        shore.distance[cell_at(200.0, 200.0)] == water::shore::far) else f"how far the land is ({shore.distance[cell_at(31.0, 0.0)]} m at 12 m)";
+    // a sea that runs towards +x: open before the island and beside it, sheltered behind it, filling in further on
+    run_time check (open_at(0, -80.0, 0.0) > 0.98 && open_at(0, 0.0, 120.0) > 0.95) else "open water before and beside the island";
+    run_time check (open_at(0, 30.0, 0.0) < 0.1 && open_at(0, 60.0, 0.0) < 0.5) else f"shelter behind it ({open_at(0, 30.0, 0.0)}, {open_at(0, 60.0, 0.0)})";
+    run_time check (open_at(0, 240.0, 0.0) > open_at(0, 60.0, 0.0) + 0.3) else f"which fills in again ({open_at(0, 240.0, 0.0)} after 220 m)";
+    // the other ways: towards -x the other side is sheltered, towards +z and askew likewise
+    run_time check (open_at(4, -30.0, 0.0) < 0.1 && open_at(4, 30.0, 0.0) > 0.98) else "a sea towards -x";
+    run_time check (open_at(2, 0.0, 30.0) < 0.1 && open_at(2, 0.0, -30.0) > 0.98) else "a sea towards +z";
+    run_time check (open_at(1, 30.0, 30.0) < 0.2 && open_at(1, -40.0, -40.0) > 0.98 && open_at(5, -30.0, -30.0) < 0.2) else f"seas that run askew ({open_at(1, 30.0, 30.0)})";
+
+    // a swell towards +x and the wind's waves towards +z, a meter high together: each is missing behind the island
+    // on its own side, a little is left, and outside the square the sea is open
+    GLT::render::water_calm calm = water::shore::calm_of(shore, std::math::vec2::make(1.0, 0.0), std::math::vec2::make(0.0, 1.0), 1.0, 3, 70.0, 12.0, 1.0);
+    std::math::vec2 behind_for_swell = GLT::render::water_shares(calm, 31.0, 1.0);
+    std::math::vec2 behind_for_wind = GLT::render::water_shares(calm, 1.0, 31.0);
+    run_time check (behind_for_swell.x < 0.12 && behind_for_swell.x > 0.03 && behind_for_swell.y > 0.9) else f"behind the island for the swell ({behind_for_swell.x}, {behind_for_swell.y})";
+    run_time check (behind_for_wind.y < 0.2 && behind_for_wind.y > 0.1 && behind_for_wind.x > 0.9) else f"behind it for the wind's waves ({behind_for_wind.x}, {behind_for_wind.y})";
+    run_time check (GLT::render::water_shares(calm, -100.0, -100.0).x > 0.98 && GLT::render::water_shares(calm, 1000.0, 0.0).y == 1.0) else "the open sea, and beyond the map";
+    // a sea between two of the map's ways takes of both
+    GLT::render::water_calm between = water::shore::calm_of(shore, std::math::vec2::make(1.0, 0.4), std::math::vec2::make(0.0, 0.0), 1.0, 3, 70.0, 12.0, 1.0);
+    run_time check (GLT::render::water_shares(between, 40.0, 12.0).x < 0.3 && GLT::render::water_shares(between, 40.0, 12.0).y == 1.0) else "a sea between two ways, and no second waves at all";
+
+    // a beach: the ground rises along x from 8 m under the water to 2 m over it across 100 m. By the water's own depth
+    // (a run up of 0) the waves give way as it gets shallow (a meter of waves needs 2.6 m of water) and there are none
+    // at the waterline; what they keep where the ground rises faster than they can give way is sea_runs_up_land's
+    mut water::stir::raster sloping = water::stir::make_raster(std::math::vec2<f64>::make(-256.0, -256.0), 2.0, 256, 0.0);
+    std::darray<f32> beach = std::darray<f32>::from([-8.0f32, 2.0, -8.0, 2.0]);
+    water::stir::stand_ground(mut sloping, std::math::vec3<f64>::make(0.0, 0.0, -200.0), std::math::vec2::make(100.0, 0.0), std::math::vec2::make(0.0, 400.0),
+        1.0, 2, beach.as_span());
+    water::shore::map beach_shore = water::shore::bake(sloping);
+    run_time check (std::math::abs(beach_shore.depth[cell_at(31.0, 0.0)] - 4.9) < 0.2 && beach_shore.depth[cell_at(91.0, 0.0)] == 0.0) else f"the depth over the beach ({beach_shore.depth[cell_at(31.0, 0.0)]} m)";
+    GLT::render::water_calm at_beach = water::shore::calm_of(beach_shore, std::math::vec2::make(1.0, 0.0), std::math::vec2::make(1.0, 0.0), 1.0, 3, 70.0, 12.0, 0.0);
+    f32 deep_enough = GLT::render::water_shares(at_beach, 31.0, 0.0).y;
+    f32 shallow = GLT::render::water_shares(at_beach, 67.0, 0.0).y;
+    f32 waterline = GLT::render::water_shares(at_beach, 81.0, 0.0).y;
+    run_time check (deep_enough > 0.95 && shallow > 0.3 && shallow < 0.7 && waterline < 0.05) else f"the waves give way to the beach ({deep_enough}, {shallow}, {waterline})";
+    GLT::render::water_calm in_a_storm = water::shore::calm_of(beach_shore, std::math::vec2::make(1.0, 0.0), std::math::vec2::make(1.0, 0.0), 3.0, 3, 70.0, 12.0, 0.0);
+    run_time check (GLT::render::water_shares(in_a_storm, 31.0, 0.0).y < 0.7) else "higher waves give way further out";
+
+    // the surface: the same sea with and without the island's shelter, behind the island and in the open
+    mut water::sea open_sea = water::sea_of(water::ocean{});
+    mut water::sea sheltered = water::sea_of(water::ocean{});
+    run_time check (open_sea.swell_waves == water::swell_count) else "the swell's waves are the first";
+    std::math::vec2 swell_towards = water::towards(open_sea, 0, cast<usize>(open_sea.swell_waves));
+    std::math::vec2 wind_towards = water::towards(open_sea, cast<usize>(open_sea.swell_waves), open_sea.waves.length());
+    run_time check (std::math::abs(std::math::length(swell_towards) - 1.0) < 0.01 && std::math::abs(std::math::length(wind_towards) - 1.0) < 0.01) else "the swell and the wind's waves each run some way";
+    sheltered.calm = std::some(std::shared_ptr<GLT::render::water_calm>::make(water::shore::calm_of(shore, swell_towards, wind_towards, sheltered.usual,
+        sheltered.swell_waves, water::length_of(sheltered, 0, cast<usize>(sheltered.swell_waves)),
+        water::length_of(sheltered, cast<usize>(sheltered.swell_waves), sheltered.waves.length()), 1.0)));
+    // (behind the island for both: where its swell and its wind's waves have run past it)
+    f64 lee_x = cast<f64>((swell_towards.x + wind_towards.x) * 22.0);
+    f64 lee_z = cast<f64>((swell_towards.y + wind_towards.y) * 22.0);
+    mut f64 highest_open = 0.0;
+    mut f64 highest_sheltered = 0.0;
+    mut f64 same_in_the_open = 0.0;
+    for (u32 moment : 0..200) {
+        f64 seconds = cast::round<f64>(moment) * 0.37;
+        highest_open = highest_open.max(std::math::abs(water::sample(open_sea, lee_x, lee_z, seconds).height));
+        highest_sheltered = highest_sheltered.max(std::math::abs(water::sample(sheltered, lee_x, lee_z, seconds).height));
+        same_in_the_open = same_in_the_open.max(std::math::abs(water::sample(sheltered, -150.0, -150.0, seconds).height -
+            water::sample(open_sea, -150.0, -150.0, seconds).height));
+    }
+    run_time check (highest_sheltered < highest_open * 0.45 && same_in_the_open < 0.02) else f"lower waves behind the island ({highest_sheltered} m against {highest_open} m), the same in the open ({same_in_the_open})";
+    // core's surface (what floats lies on it) has the same shelter
+    GLT::render::water_volume volume = water::volume_of(water::ocean{}, sheltered, std::math::vec3<f64>::make(0.0, 0.0, 0.0), 12.0);
+    f64 plugins = water::sample(sheltered, lee_x, lee_z, 12.0).height;
+    f64 cores = GLT::render::water_height(volume, lee_x, lee_z);
+    run_time check (std::math::abs(plugins - cores) < 0.02) else f"core's surface and the plugin's agree behind the island ({cores} and {plugins} m)";
+
+    // the texture: the shares, the depth and the distance of a cell
+    std::image::rgba8 image = water::shore::picture(beach_shore, at_beach, std::math::vec2::make(1.0, 0.0), std::math::vec2::make(1.0, 0.0));
+    usize texel = cell_at(31.0, 0.0);
+    run_time check (image.width == 256 && image.pixels[texel * 4 + 1] == 255 && image.pixels[texel * 4 + 2] > 90 && image.pixels[texel * 4 + 2] < 110 &&
+        image.pixels[cell_at(91.0, 0.0) * 4 + 3] == 0) else f"the texture's channels ({image.pixels[texel * 4 + 2]})";
+    std::image::rgba8 island_image = water::shore::picture(shore, calm, std::math::vec2::make(1.0, 0.0), std::math::vec2::make(0.0, 1.0));
+    run_time check (island_image.pixels[cell_at(31.0, 1.0) * 4] < 16 && island_image.pixels[cell_at(31.0, 1.0) * 4 + 1] > 200) else "the shelter in the texture, each way's in its channel";
+    std::println(f"shore: behind an island of 40 m the sea towards +x has {open_at(0, 30.0, 0.0)} at 10 m, {open_at(0, 60.0, 0.0)} at 40 m, {open_at(0, 240.0, 0.0)} at 220 m; waves there {highest_sheltered} m against {highest_open} m in the open");
+}
+
+
+// The land turns the waves and throws them back (src/shore): how far behind the open sea's they run where the water
+// gets shallow and which way that turns them, the land that throws waves back and the waves that come of it, and the
+// breaker trains that break where the ground makes them
+void shore_turns_waves() {
+
+    std::darray<std::math::vec4> no_faces = default;
+    // the beach of shore_map: the ground rises along x from 8 m under the water at x = 0 to the waterline at x = 80
+    mut water::stir::raster sloping = water::stir::make_raster(std::math::vec2<f64>::make(-256.0, -256.0), 2.0, 256, 0.0);
+    std::darray<f32> beach = std::darray<f32>::from([-8.0f32, 2.0, -8.0, 2.0]);
+    water::stir::stand_ground(mut sloping, std::math::vec3<f64>::make(0.0, 0.0, -200.0), std::math::vec2::make(100.0, 0.0), std::math::vec2::make(0.0, 400.0),
+        1.0, 2, beach.as_span());
+    water::shore::map beach_shore = water::shore::bake(sloping);
+    run_time check (beach_shore.lag_side == 128 && beach_shore.lag.length() == 128 * 128 * 16 && beach_shore.wall.length() == 256 * 256 * 4)
+        else "the lag for eight ways and two lengths over every other cell, a wall for every cell";
+    // a long swell that comes in askew (towards +x and +z alike) and short waves straight at the beach
+    std::math::vec2 askew = std::math::vec2::make(0.7071, 0.7071);
+    GLT::render::water_calm calm = water::shore::calm_of(beach_shore, askew, std::math::vec2::make(1.0, 0.0), 1.0, 3, 72.0, 12.0, 0.0);
+    GLT::render::water_land open = GLT::render::water_over(calm, -150.0, -100.0);
+    run_time check (open.lag.x < 0.1 && open.lag.y < 0.1 && std::math::length(open.first_turn) < 0.04 && open.thrown == 0.0 && open.depth == water::shore::deep)
+        else f"the open sea is as it was ({open.lag.x} m behind)";
+    GLT::render::water_land shallow = GLT::render::water_over(calm, 68.0, 0.0);
+    f64 open_number = std::math::tau_f64 / 72.0;
+    std::math::vec3<f64> swell_there = GLT::render::wave_over(shallow, true, open_number * 0.7071, open_number * 0.7071);
+    // (how far it still runs along the shore for every meter towards it: 1 in the open, 0.27 at 15 degrees)
+    f64 along_shore = swell_there.y / swell_there.x;
+    f64 shorter = std::math::sqrt(swell_there.x * swell_there.x + swell_there.y * swell_there.y) / open_number;
+    run_time check (std::math::abs(shallow.depth - 1.2) < 0.4 && shallow.lag.x > 15.0) else f"over the beach the swell is behind ({shallow.lag.x} m in {shallow.depth} m of water)";
+    run_time check (along_shore > 0.08 && along_shore < 0.55 && shorter > 1.7 && shorter < 2.7) else f"and has turned towards the shore ({along_shore} along it per meter towards it, 1 in the open; its waves {shorter} times as close)";
+    // the short waves feel the ground later: at 4 m of water the swell is slowed, they are hardly
+    GLT::render::water_land halfway = GLT::render::water_over(calm, 40.0, 0.0);
+    run_time check (halfway.lag.x > 3.0 && halfway.lag.y < halfway.lag.x * 0.5 && halfway.first_turn.x > 0.2 && halfway.second_turn.x < halfway.first_turn.x)
+        else f"short waves feel the ground later ({halfway.lag.y} m behind where the swell is {halfway.lag.x})";
+    // a beach takes the waves, it throws none back
+    run_time check (GLT::render::water_over(calm, 76.0, 0.0).thrown < 0.02) else "a beach throws no waves back";
+
+    // an island with walls (a box of 40 by 40 m in deep water): it throws waves back, less of them further out, and
+    // the way to the wall is known; behind it the swell comes round its ends, later than in the open
+    mut water::stir::raster standing = water::stir::make_raster(std::math::vec2<f64>::make(-256.0, -256.0), 2.0, 256, 0.0);
+    mut std::darray<water::stir::solid> island = default;
+    island.push(water::stir::solid{ .center = std::math::vec3<f64>::make(0.0, 0.0, 0.0), .half = std::math::vec3::make(20.0, 5.0, 20.0) });
+    water::stir::stand_solids(mut standing, island.as_span(), no_faces.as_span());
+    water::shore::map shore = water::shore::bake(standing);
+    // (a sea that is mostly its swell, which runs straight at the island's wall: little wind, no breakers)
+    water::ocean mostly_swell = water::ocean{ .wind_speed = 2.0, .swell_direction = 0.0, .breaking = 0.0 };
+    mut water::sea sea = water::sea_of(mostly_swell);
+    mut water::sea open_sea = water::sea_of(mostly_swell);
+    std::math::vec2 swell_towards = water::towards(sea, 0, cast<usize>(sea.swell_waves));
+    std::math::vec2 wind_towards = water::towards(sea, cast<usize>(sea.swell_waves), sea.waves.length());
+    GLT::render::water_calm at_island = water::shore::calm_of(shore, swell_towards, wind_towards, sea.usual, sea.swell_waves,
+        water::length_of(sea, 0, cast<usize>(sea.swell_waves)), water::length_of(sea, cast<usize>(sea.swell_waves), sea.waves.length()), 1.0);
+    GLT::render::water_land before_wall = GLT::render::water_over(at_island, -26.0, 0.0);
+    GLT::render::water_land further_out = GLT::render::water_over(at_island, -50.0, 0.0);
+    run_time check (before_wall.thrown > 0.5 && std::math::abs(before_wall.wall.x - 6.0) < 1.5 && std::math::abs(before_wall.wall.y) < 1.0)
+        else f"a wall throws waves back ({before_wall.thrown} of them 6 m before it, the wall {before_wall.wall.x} m on)";
+    run_time check (further_out.thrown < before_wall.thrown * 0.6 && GLT::render::water_over(at_island, -100.0, 0.0).thrown == 0.0) else f"less of them further out ({further_out.thrown} at 30 m), none far away";
+    GLT::render::water_land behind = GLT::render::water_over(at_island, 30.0, 0.0);
+    run_time check (behind.lag.x > 4.0 && behind.lag.x < 25.0) else f"behind the island the swell comes round its ends ({behind.lag.x} m behind)";
+    // the surface before the wall: the sea's waves and what comes back of them, so it stands higher than in the open;
+    // core's surface (what floats lies on it) is the same one, here and over the beach
+    sea.calm = std::some(std::shared_ptr<GLT::render::water_calm>::make(move at_island));
+    mut f64 highest_open = 0.0;
+    mut f64 highest_before = 0.0;
+    mut f64 apart = 0.0;
+    for (u32 moment : 0..300) {
+        f64 seconds = cast::round<f64>(moment) * 0.37;
+        highest_open = highest_open.max(std::math::abs(water::sample(open_sea, -24.0, 0.0, seconds).height));
+        highest_before = highest_before.max(std::math::abs(water::sample(sea, -24.0, 0.0, seconds).height));
+        GLT::render::water_volume now = water::volume_of(mostly_swell, sea, std::math::vec3<f64>::make(0.0, 0.0, 0.0), seconds);
+        apart = apart.max(std::math::abs(water::sample(sea, -24.0, 3.0, seconds).height - GLT::render::water_height(now, -24.0, 3.0)));
+    }
+    run_time check (highest_before > highest_open * 1.2) else f"the water before a wall stands higher ({highest_before} m against {highest_open} m in the open)";
+    run_time check (apart < 0.02) else f"core's surface and the plugin's agree before the wall ({apart} m apart)";
+    mut water::sea at_beach = water::sea_of(water::ocean{});
+    std::math::vec2 beach_swell = water::towards(at_beach, 0, cast<usize>(at_beach.swell_waves));
+    std::math::vec2 beach_wind = water::towards(at_beach, cast<usize>(at_beach.swell_waves), at_beach.waves.length());
+    at_beach.calm = std::some(std::shared_ptr<GLT::render::water_calm>::make(water::shore::calm_of(beach_shore, beach_swell, beach_wind, at_beach.usual,
+        at_beach.swell_waves, water::length_of(at_beach, 0, cast<usize>(at_beach.swell_waves)),
+        water::length_of(at_beach, cast<usize>(at_beach.swell_waves), at_beach.waves.length()), 1.0)));
+    mut f64 beach_apart = 0.0;
+    for (u32 moment : 0..100) {
+        f64 seconds = cast::round<f64>(moment) * 0.41;
+        GLT::render::water_volume now = water::volume_of(water::ocean{}, at_beach, std::math::vec3<f64>::make(0.0, 0.0, 0.0), seconds);
+        beach_apart = beach_apart.max(std::math::abs(water::sample(at_beach, 45.0, 10.0, seconds).height - GLT::render::water_height(now, 45.0, 10.0)));
+    }
+    run_time check (beach_apart < 0.02) else f"and over the beach, where the waves have turned ({beach_apart} m apart)";
+
+    // the breaker trains: in deep water they break by their groups as before; where the water is too shallow for a
+    // train the ground breaks every crest of it, steep where it is two times too deep, crashing where it is just deep
+    // enough, and gone where the wave has given way
+    water::ocean breaking_ocean = water::ocean{ .wind_direction = 0.0, .breaking = 0.4, .breaker_height = 2.0 };
+    water::sea breaking_sea = water::sea_of(breaking_ocean);
+    GLT::render::water_volume breaking = water::volume_of(breaking_ocean, breaking_sea, std::math::vec3<f64>::zero(), 20.0);
+    usize carrier = cast<usize>(breaking.breakers[0].wave);
+    mut u32 picked_open = 0;
+    mut u32 steep_ashore = 0;
+    mut u32 crashing = 0;
+    mut u32 same_as_open = 0;
+    for (u32 i : 0..400) {
+        f64 x = cast::round<f64>(i) * 3.7;
+        f64 z = cast::round<f64>(i % 17) * 5.3;
+        GLT::render::breaker_state in_the_open = GLT::render::breaker_at(breaking.breakers[0], breaking.waves[carrier], x, z, GLT::render::water_land{}, false);
+        f32 stands = in_the_open.height * cast::round<f32>(GLT::render::breaker_stands);
+        if (in_the_open.strength > 0.0) { picked_open += 1; }
+        GLT::render::breaker_state deep = GLT::render::breaker_at(breaking.breakers[0], breaking.waves[carrier], x, z,
+            GLT::render::water_land{ .depth = stands * 6.0 }, false);
+        if (deep.strength == in_the_open.strength && deep.life == in_the_open.life) { same_as_open += 1; }
+        GLT::render::breaker_state coming_in = GLT::render::breaker_at(breaking.breakers[0], breaking.waves[carrier], x, z,
+            GLT::render::water_land{ .depth = stands * 1.6 }, false);
+        if (coming_in.strength >= 0.6 && coming_in.steep > 0.5 && coming_in.crash == 0.0) { steep_ashore += 1; }
+        GLT::render::breaker_state breaks = GLT::render::breaker_at(breaking.breakers[0], breaking.waves[carrier], x, z,
+            GLT::render::water_land{ .depth = stands * 0.9 }, false);
+        if (breaks.strength >= 0.6 && breaks.curl == 1.0 && breaks.crash > 0.5) { crashing += 1; }
+    }
+    run_time check (picked_open > 60 && picked_open < 260 && same_as_open == 400) else f"in deep water the trains break by their groups ({picked_open} of 400 points in a lobe that breaks)";
+    run_time check (steep_ashore == 400 && crashing == 400) else f"where the water gets shallow every crest breaks ({steep_ashore} steep before, {crashing} crashing at the depth)";
+    std::println(f"turned waves: over the beach the swell is {shallow.lag.x} m behind and runs {along_shore} m along the shore per meter towards it (1 in the open), its waves {shorter} times as close; before a wall {before_wall.thrown} of a wave comes back and the water stands {highest_before} m high ({highest_open} m in the open); behind the island the swell is {behind.lag.x} m late");
+}
+
+
+// The sea runs on over the land (water::shore's felt depth): before a steep shore the waves arrive nearly whole, a
+// place a little up the land is under water at times and dry at others, there is no step in the surface at the still
+// waterline, and core's surface is the plugin's; over a flat beach the waves give way with the depth; a wall higher
+// than the crests has the waves whole before it and none inside
+void sea_runs_up_land() {
+
+    std::darray<std::math::vec4> no_faces = default;
+    // a swell of 2 m straight at the land (towards +x), hardly any wind
+    water::ocean swelling = water::ocean{ .wind_speed = 2.0, .swell_height = 2.0, .swell_direction = 0.0, .breaking = 0.0 };
+    mut water::sea sea = water::sea_of(swelling);
+    std::math::vec2 swell_towards = water::towards(sea, 0, cast<usize>(sea.swell_waves));
+    std::math::vec2 wind_towards = water::towards(sea, cast<usize>(sea.swell_waves), sea.waves.length());
+    f32 swell_length = water::length_of(sea, 0, cast<usize>(sea.swell_waves));
+    f32 wind_length = water::length_of(sea, cast<usize>(sea.swell_waves), sea.waves.length());
+
+    // a steep shore: the ground rises 1 m in 4, through the still water at x = 0
+    mut water::stir::raster rising = water::stir::make_raster(std::math::vec2<f64>::make(-256.0, -256.0), 2.0, 256, 0.0);
+    std::darray<f32> steep_ground = std::darray<f32>::from([-10.0f32, 10.0, -10.0, 10.0]);
+    water::stir::stand_ground(mut rising, std::math::vec3<f64>::make(-40.0, 0.0, -200.0), std::math::vec2::make(80.0, 0.0), std::math::vec2::make(0.0, 400.0),
+        1.0, 2, steep_ground.as_span());
+    water::shore::map steep_shore = water::shore::bake(rising);
+    GLT::render::water_calm runs = water::shore::calm_of(steep_shore, swell_towards, wind_towards, sea.usual, sea.swell_waves, swell_length, wind_length, 1.0);
+    f32 at_the_waterline = GLT::render::water_over(runs, -1.0, 0.0).shares.x;
+    f32 on_the_land = GLT::render::water_over(runs, 5.0, 0.0).shares.x;
+    run_time check (at_the_waterline > 0.7) else f"before a steep shore the waves arrive nearly whole ({at_the_waterline} of them at the waterline)";
+    run_time check (on_the_land > 0.4 && on_the_land < at_the_waterline) else f"and run on over the land, less of them the further ({on_the_land} 5 m in)";
+    // (25 m in the ground stands 6 m high; the ground ends at x = 40)
+    run_time check (GLT::render::water_over(runs, 25.0, 0.0).shares.x == 0.0) else "not onto land higher than their crests";
+    sea.calm = std::some(std::shared_ptr<GLT::render::water_calm>::make(move runs));
+    mut u32 covered = 0;
+    mut u32 dry = 0;
+    mut u32 covered_higher = 0;
+    mut f64 highest_step = 0.0;
+    mut f64 apart = 0.0;
+    mut f64 highest_reach = 0.0;
+    mut f64 highest_crest = 0.0;
+    for (u32 moment : 0..400) {
+        f64 seconds = cast::round<f64>(moment) * 0.29;
+        // (2 m in the ground is 0.5 m over the still water, 6 m in 1.5 m)
+        f64 here = water::sample(sea, 2.0, 0.0, seconds).height;
+        if (here > 0.5) { covered += 1; } else { dry += 1; }
+        if (water::sample(sea, 6.0, 0.0, seconds).height > 1.5) { covered_higher += 1; }
+        highest_crest = highest_crest.max(water::sample(sea, -60.0, 0.0, seconds).height);
+        // (a quarter of a meter to each side of the still waterline: the surface has no step there, only the waves'
+        // own slope, which is steep here: the shallows slow them, so their crests are close)
+        highest_step = highest_step.max(std::math::abs(water::sample(sea, 0.25, 0.0, seconds).height - water::sample(sea, -0.25, 0.0, seconds).height));
+        GLT::render::water_volume now = water::volume_of(swelling, sea, std::math::vec3<f64>::make(0.0, 0.0, 0.0), seconds);
+        apart = apart.max(std::math::abs(here - GLT::render::water_height(now, 2.0, 0.0)));
+        // how high up the land the water is over the ground at this moment (looked at every half meter)
+        for (u32 step : 0..40) {
+            f64 x = cast::round<f64>(step) * 0.5;
+            if (water::sample(sea, x, 0.0, seconds).height > x * 0.25 + 0.02)
+                highest_reach = highest_reach.max(x * 0.25);
+        }
+    }
+    run_time check (covered > 30 && dry > 100) else f"a place 0.5 m up the land is under water at times and dry at others ({covered} and {dry} of 400 moments)";
+    run_time check (covered_higher < covered) else f"higher up less often ({covered_higher} against {covered})";
+    run_time check (highest_step < 0.25) else f"no step in the surface at the still waterline ({highest_step} m at most)";
+    run_time check (apart < 0.02) else f"core's surface and the plugin's agree on the land ({apart} m apart)";
+    run_time check (highest_reach > 0.5 * highest_crest && highest_reach < 1.2 * highest_crest)
+        else f"the water reaches about as high up the land as its crests stand ({highest_reach} m, crests of {highest_crest} m)";
+
+    // with a run up of 0 the waves give way with the water's own depth, and the waterline stays
+    mut water::sea staying = water::sea_of(swelling);
+    staying.calm = std::some(std::shared_ptr<GLT::render::water_calm>::make(water::shore::calm_of(steep_shore, swell_towards, wind_towards, staying.usual,
+        staying.swell_waves, swell_length, wind_length, 0.0)));
+    mut f64 moved_at_all = 0.0;
+    for (u32 moment : 0..60) {
+        moved_at_all = moved_at_all.max(std::math::abs(water::sample(staying, 2.0, 0.0, cast::round<f64>(moment) * 0.41).height));
+    }
+    run_time check (moved_at_all < 0.02) else f"with a run up of 0 the land stays dry ({moved_at_all} m)";
+
+    // a flat beach (3 cm a meter): far less of the swell gets to the waterline, and the short waves, which give way
+    // within a few meters, are gone when they get there
+    mut water::stir::raster flat = water::stir::make_raster(std::math::vec2<f64>::make(-256.0, -256.0), 2.0, 256, 0.0);
+    std::darray<f32> flat_ground = std::darray<f32>::from([-9.0f32, 5.4, -9.0, 5.4]);
+    water::stir::stand_ground(mut flat, std::math::vec3<f64>::make(-240.0, 0.0, -200.0), std::math::vec2::make(480.0, 0.0), std::math::vec2::make(0.0, 400.0),
+        1.0, 2, flat_ground.as_span());
+    water::shore::map flat_shore = water::shore::bake(flat);
+    GLT::render::water_calm on_the_flat = water::shore::calm_of(flat_shore, swell_towards, wind_towards, sea.usual, sea.swell_waves, swell_length, wind_length, 1.0);
+    f32 flat_waterline = GLT::render::water_over(on_the_flat, 59.0, 0.0).shares.x;
+    f32 short_waves_there = GLT::render::water_over(on_the_flat, 59.0, 0.0).shares.y;
+    run_time check (flat_waterline < 0.5 * at_the_waterline && short_waves_there < 0.05)
+        else f"over a flat beach the waves give way with the depth ({flat_waterline} of the swell and {short_waves_there} of the short waves a meter before the waterline)";
+    run_time check (GLT::render::water_over(on_the_flat, 110.0, 0.0).shares.x == 0.0) else "and none of them 50 m up it";
+
+    // ground that only just comes up to the still water is no deep water: such a beach's cells at the waterline have
+    // their ground a centimeter or two over it, too low to stand in the stirred water as a wall
+    mut u32 at_the_surface = 0;
+    mut f32 deepest_over_ground = 0.0;
+    for (usize index : 0..flat.highest.length()) {
+        if (flat.highest[index] >= 0.0 && flat.highest[index] <= 0.07) {
+            at_the_surface += 1;
+            deepest_over_ground = deepest_over_ground.max(flat_shore.depth[index]);
+        }
+    }
+    run_time check (at_the_surface > 0 && deepest_over_ground == 0.0)
+        else f"no water over ground that comes up to the surface ({at_the_surface} such cells, the deepest {deepest_over_ground} m)";
+
+    // a wall higher than the crests: the waves are whole right up to it, and nothing of them is inside or behind it;
+    // a block lower than the crests is washed over
+    mut water::stir::raster standing = water::stir::make_raster(std::math::vec2<f64>::make(-256.0, -256.0), 2.0, 256, 0.0);
+    mut std::darray<water::stir::solid> blocks = default;
+    blocks.push(water::stir::solid{ .center = std::math::vec3<f64>::make(0.0, 0.0, 0.0), .half = std::math::vec3::make(20.0, 6.0, 20.0) });
+    blocks.push(water::stir::solid{ .center = std::math::vec3<f64>::make(0.0, -2.0, 120.0), .half = std::math::vec3::make(20.0, 2.3, 20.0) });
+    water::stir::stand_solids(mut standing, blocks.as_span(), no_faces.as_span());
+    water::shore::map walled = water::shore::bake(standing);
+    GLT::render::water_calm at_wall = water::shore::calm_of(walled, swell_towards, wind_towards, sea.usual, sea.swell_waves, swell_length, wind_length, 1.0);
+    f32 before_the_wall = GLT::render::water_over(at_wall, -20.5, 0.0).shares.x;
+    f32 inside_the_wall = GLT::render::water_over(at_wall, -13.0, 0.0).shares.x;
+    f32 over_the_block = GLT::render::water_over(at_wall, -13.0, 120.0).shares.x;
+    run_time check (before_the_wall > 0.9) else f"the waves are whole right up to a wall ({before_the_wall} of them half a meter before it)";
+    run_time check (inside_the_wall == 0.0) else f"and do not go on inside one that is higher than their crests ({inside_the_wall})";
+    run_time check (over_the_block > 0.3) else f"a block 0.3 m high is washed over ({over_the_block} of the waves 7 m in)";
+    std::println(f"run up: before a shore of 1 in 4 a swell of 2 m keeps {at_the_waterline} of its height at the waterline and {on_the_land} 5 m in; 0.5 m up the land is under water in {covered} of 400 moments, 1.5 m up in {covered_higher}; the water reaches {highest_reach} m up (crests of {highest_crest} m); the surface steps {highest_step} m at most across the still waterline; over a beach of 3 in 100 {flat_waterline} of the swell and {short_waves_there} of the short waves are left a meter before the waterline; a wall has {before_the_wall} before it and {inside_the_wall} inside, a low block {over_the_block} over it");
 }
 
 
@@ -541,7 +880,7 @@ void stirred_water() {
     water::stir::center_on(mut grid, std::math::vec2<f64>::make(100.0, -40.0), 3.0);
     mut std::darray<water::stir::solid> bodies = default;
     bodies.push(water::stir::solid{ .kind = water::stir::solid_kind::box, .center = std::math::vec3<f64>::make(100.0, 5.0, -40.0),
-        .half = std::math::vec3::make(0.5, 0.5, 0.5), .owner_center = std::math::vec3<f64>::make(100.0, 5.0, -40.0),
+        .half = std::math::vec3::make(0.5, 0.5, 0.5),
         .velocity = std::math::vec3::make(0.0, -6.0, 0.0) });
     water::stir::press(mut grid, bodies.as_span(), no_faces.as_span(), 1.0 / 60.0);
     run_time check (grid.still && grid.splashes.is_empty()) else "over the water it stirs nothing";
@@ -564,6 +903,30 @@ void stirred_water() {
     run_time check (with_crate.pixels[crate_pixel * 4] == 128) else "the heap under a body is not drawn";
     run_time check (white > 0.3 && !grid.splashes.is_empty()) else "a hard hit whitens the water and throws some up";
     run_time check (grid.splashes[0].velocity.y > 1.0) else "upwards";
+    for (water::stir::splash& thrown : grid.splashes) {
+        f32 off_x = cast::round<f32>(thrown.at.x - 100.0);
+        f32 off_z = cast::round<f32>(thrown.at.z + 40.0);
+        run_time check (off_x.abs() >= 0.5 || off_z.abs() >= 0.5) else f"what is thrown up leaves at the crate's rim, not under it ({off_x}, {off_z})";
+        run_time check (off_x.abs() < 1.0 && off_z.abs() < 1.0) else f"right at its rim ({off_x}, {off_z})";
+        run_time check (thrown.velocity.x * off_x + thrown.velocity.z * off_z > 0.0) else "and flies away from it";
+    }
+    // the same hit in water whose ocean wants no splashing, and in water that takes a faster hit to throw anything up
+    // (the crate comes at 6 m/s): white water, nothing thrown
+    std::array<water::stir::amounts, 2> quiet_seas = [water::stir::amounts{ .splashing = 0.0 }, water::stir::amounts{ .splash_from = 8.0 }];
+    for (water::stir::amounts quiet : quiet_seas) {
+        mut water::stir::layer calm_grid = water::stir::make(0.25);
+        water::stir::center_on(mut calm_grid, std::math::vec2<f64>::make(100.0, -40.0), 3.0);
+        calm_grid.amounts = quiet;
+        bodies[0].center.y = 5.0;
+        water::stir::press(mut calm_grid, bodies.as_span(), no_faces.as_span(), 1.0 / 60.0);
+        bodies[0].center.y = 3.2;
+        water::stir::press(mut calm_grid, bodies.as_span(), no_faces.as_span(), 1.0 / 60.0);
+        mut f32 whitest = 0.0;
+        for (usize index : 0..calm_grid.foam.length())
+            whitest = whitest.max(calm_grid.foam[index]);
+        run_time check (!calm_grid.still && calm_grid.splashes.is_empty()) else "an ocean's settings keep a hit from throwing water up";
+        run_time check (if (quiet.splashing == 0.0) { whitest > 0.3 } else { whitest > 0.0 }) else f"the water still turns white ({whitest})";
+    }
 
     // the wave spreads: nothing four meters away at first, something after two seconds
     run_time check (water::stir::height_at(grid, std::math::vec2<f64>::make(104.0, -40.0)) == 0.0) else "not there yet";
@@ -617,7 +980,6 @@ void stirred_water() {
     mut usize thrown = 0;
     for (u32 pass : 0..150) {
         boats[0].center.z -= 8.0 / 60.0;
-        boats[0].owner_center = boats[0].center;
         water::stir::press(mut sea, boats.as_span(), no_faces.as_span(), 1.0 / 60.0);
         water::stir::advance(mut sea, 1.0 / 60.0);
         thrown += sea.splashes.length();
@@ -767,17 +1129,18 @@ void breakers() {
     mut u32 leaning_fewer = 0;
     mut u32 lips = 0;
     mut f64 farthest = 0.0;
+    GLT::render::water_land open_sea = GLT::render::water_land{};
     for (u32 i : 0..120) {
         for (u32 j : 0..120) {
             f64 x = cast::round<f64>(i) * 3.1;
             f64 z = cast::round<f64>(j) * 2.3;
-            GLT::render::breaker_state at = GLT::render::breaker_at(all.breakers[0], all.waves[3], x, z);
+            GLT::render::breaker_state at = GLT::render::breaker_at(all.breakers[0], all.waves[3], x, z, open_sea, false);
             run_time check (at.life >= -0.5 && at.life <= 0.5 && at.strength >= 0.0 && at.strength <= 1.0 && at.steep >= 0.0 && at.steep <= 1.0)
                 else "a life between a group's ends";
             if (at.strength * at.steep > 0.05) { leaning_all += 1; }
             if (at.strength * at.steep > 0.5 && at.curl > 0.5 && at.crash < 0.5) { lips += 1; }
-            farthest = farthest.max(GLT::render::breaker_lean(all.breakers[0], all.waves[3], x, z));
-            GLT::render::breaker_state less = GLT::render::breaker_at(fewer.breakers[0], fewer.waves[3], x, z);
+            farthest = farthest.max(GLT::render::breaker_lean(all.breakers[0], all.waves[3], x, z, open_sea, false));
+            GLT::render::breaker_state less = GLT::render::breaker_at(fewer.breakers[0], fewer.waves[3], x, z, open_sea, false);
             if (less.strength * less.steep > 0.05) { leaning_fewer += 1; }
         }
     }
@@ -870,9 +1233,93 @@ void code() {
 }
 
 
+// The wind the waves `first` up to the last of `s` run with, in degrees
+f32 way_of(water::sea& s, usize first) {
+
+    std::math::vec2 way = water::towards(s, first, s.waves.length());
+    return cast<f32>(std::math::atan2(way.y, way.x)) * 180.0 / std::math::pi;
+}
+
+
+// A sea in the world's wind: the ocean's own wind waits, and when the world's wind turns the waves turn one by one while
+// they are flat, so the surface never jumps
+void follows_the_wind() {
+
+    water::ocean own = water::ocean{ .wind_speed = 5.0, .wind_direction = 200.0 };
+    water::ocean blown = water::in_wind(own, std::math::vec3::make(0.0, 0.0, 12.0));
+    run_time check ((blown.wind_speed - 12.0).abs() < 1.0e-4 && (blown.wind_direction - 90.0).abs() < 1.0e-3) else
+        "the world's wind makes its waves";
+    run_time check (water::same_but_wind(own, blown) && !water::same_waves(own, blown)) else "only the wind is another";
+    mut water::ocean alone = own;
+    alone.follow_wind = false;
+    run_time check (water::in_wind(alone, std::math::vec3::make(0.0, 0.0, 12.0)) == alone) else "an ocean with its own wind keeps it";
+    water::ocean still = water::in_wind(own, std::math::vec3::zero());
+    run_time check (still.wind_speed == 0.0 && still.wind_direction == 200.0) else "no wind: no way of its own";
+    run_time check ((water::turn_between(350.0, 10.0) - 20.0).abs() < 1.0e-3 && (water::turn_between(10.0, 350.0) + 20.0).abs() < 1.0e-3) else
+        "the short way round";
+    mut water::ocean deeper = blown;
+    deeper.depth = 7.0;
+    run_time check (!water::same_but_wind(own, deeper)) else "a shallower sea is another sea";
+
+    // the wind turns by 90 degrees at once and freshens
+    mut water::sea s = water::sea_of(blown);
+    water::ocean turned = water::in_wind(own, std::math::vec3::make(-14.0, 0.0, 0.0));
+    std::time::instant before = std::time::instant::now();
+    water::sea wanted = water::sea_of(turned);
+    f64 made_in = before.elapsed().as_seconds_f64() * 1000.0;
+    usize first = cast<usize>(s.swell_waves);
+    f64 height_before = significant_height(s);
+    f32 step = 1.0 / 60.0;
+    mut water::turning t = default;
+    mut f64 biggest = 0.0;
+    mut f64 usual_step = 0.0;
+    mut f64 lowest = height_before;
+    mut f32 seconds = 0.0;
+    mut f32 done = 0.0;
+    mut std::array<f64, 5> last = default;
+    std::array<(f64, f64), 5> places = [(0.0, 0.0), (900.0, -700.0), (-1500.0, 333.0), (12.0, 1900.0), (-60.0, -2000.0)];
+    while (seconds < 90.0) {
+        // (two seconds of the sea as it is first: how much a point moves in a step anyway)
+        if (seconds >= 2.0) { water::become(mut s, wanted, mut t, turned.choppiness, step); }
+        for (usize i : 0..5) {
+            f64 height = water::sample(s, places[i].0, places[i].1, cast<f64>(seconds)).height;
+            f64 moved = (height - last[i]).abs();
+            if (seconds > 0.0) {
+                if (seconds < 2.0) { usual_step = usual_step.max(moved); } else { biggest = biggest.max(moved); }
+            }
+            last[i] = height;
+        }
+        lowest = lowest.min(significant_height(s));
+        if (done == 0.0 && std::math::abs(water::turn_between(way_of(s, first), way_of(wanted, first))) < 3.0 &&
+            std::math::abs(s.heights - wanted.heights) < 0.03 * wanted.heights) { done = seconds - 2.0; }
+        seconds += step;
+    }
+    std::println(f"the wind turns by 90 degrees: the sea has followed after {done} s; a point moves {biggest} m in a step at most ({usual_step} m before), waves never under {lowest} of {height_before} m; a sea is made in {made_in} ms");
+    run_time check (done > 5.0 && done < 60.0) else "the sea follows within a minute";
+    run_time check (biggest < usual_step * 3.0 + 0.01) else "without a jump";
+    run_time check (lowest > height_before * 0.6) else "it stays a sea meanwhile";
+    for (usize i : 0..s.waves.length()) {
+        run_time check (s.waves[i].n.x == wanted.waves[i].n.x || std::math::abs(s.waves[i].amplitude - wanted.waves[i].amplitude) < 0.02) else
+            "every wave ends as the wanted one";
+    }
+    run_time check (std::math::abs(s.chop - wanted.chop) < 0.05 * wanted.chop) else "its crests lean as those of a sea of that wind";
+    run_time check (s.breakers[0].group.x == wanted.breakers[0].group.x && s.breakers[0].group.y == wanted.breakers[0].group.y) else
+        "the breakers' groups run with their waves";
+
+    // a wind that only freshens turns nothing
+    mut water::sea fresher = water::sea_of(blown);
+    water::sea higher = water::sea_of(water::in_wind(own, std::math::vec3::make(0.0, 0.0, 18.0)));
+    mut water::turning none_turn = default;
+    for (u32 i : 0..60) { water::become(mut fresher, higher, mut none_turn, own.choppiness, step); }
+    for (f32 sinking : none_turn.waves) { run_time check (sinking == 0.0) else "a stronger wind turns no wave"; }
+    run_time check (fresher.heights > water::sea_of(blown).heights && fresher.heights < higher.heights) else "the waves grow bit by bit";
+}
+
+
 i32 main() {
 
     waves();
+    follows_the_wind();
     depth();
     surface();
     rings();
@@ -880,6 +1327,9 @@ i32 main() {
     stirred_water();
     floating_bodies();
     walls_in_the_water();
+    shore_map();
+    shore_turns_waves();
+    sea_runs_up_land();
     presets_and_look();
     volumes();
     breakers();

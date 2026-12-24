@@ -32,6 +32,17 @@ layout(push_constant, std430) uniform emission_constants {
     uint pad_1;
 } pc;
 
+// The contract's wind_at
+vec3 wind_at(vec3 world_position) {
+    return wind_over(pc.frame.wind, world_position);
+}
+
+// (the tracer's own rays bring the sky back)
+bool sky_light(vec3 direction, float roughness, out vec3 light) {
+    light = vec3(0.0);
+    return false;
+}
+
 void main() {
     uint t = gl_GlobalInvocationID.x;
     if (t >= pc.triangles) {
@@ -54,8 +65,7 @@ void main() {
     i.world_normal = dot(n, n) > 1e-12 ? normalize(n) : vec3(0.0, 1.0, 0.0);
     i.world_tangent = vec4(0.0);
     i.uv = (vec2(a.normal_u.w, a.v_color.x) + vec2(b.normal_u.w, b.v_color.x) + vec2(c.normal_u.w, c.v_color.x)) / 3.0;
-    i.color = (unpackUnorm4x8(floatBitsToUint(a.v_color.y)) + unpackUnorm4x8(floatBitsToUint(b.v_color.y))
-        + unpackUnorm4x8(floatBitsToUint(c.v_color.y))) / 3.0;
+    i.color = (vertex_color(a) + vertex_color(b) + vertex_color(c)) / 3.0;
     i.view_direction = i.world_normal;
     i.screen_uv = vec2(0.5);
     i.time = pc.frame.time;

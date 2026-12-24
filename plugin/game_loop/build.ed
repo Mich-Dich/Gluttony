@@ -15,7 +15,7 @@ namespace build {
         // the loop is entered once a pass: optimized in debug builds too, so what it measures is the steps and not itself
         graph.optimize_files(game_loop, "src/**/*.ed", std::build::optimization::speed);
         graph.import_modules(game_loop, core, "engine");
-        graph.link(game_loop, graph.target_of(core, "core"));           // its code and state: the engine's libcore.so
+        graph.link(game_loop, graph.target_of(core, "engine"));         // its code and state: in the engine, the program that loads it
         std::trace::add_options(mut graph, game_loop);          // -Dtracing=on|off, -Dtrace_allocations=on|off
 
         // built on its own: where the engine looks (core/build.ed says the same when it builds the plugins)

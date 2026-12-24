@@ -1,0 +1,23 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What keeps the rain off, on the CPU, for game code (is the fire out, does the shopkeeper stand in the dry) and for the
+// eye. In the image the render feature's cover says it (src/feature), along the same direction
+
+namespace sky {
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Whether something solid is over the world point `at` where rain comes from now: it stays dry there. By a ray through
+    // the world's colliders (what is drawn without one covers in the image only); false without the physics plugin
+    // and without a sky
+    bool covered(std::ecs::world& world, std::math::vec3<f64> at);
+
+    // The debug layer "sky cover": a line for every other meter of the ground around the camera, along the falling rain,
+    // blue where it lands and orange under what covers the ground, while the weather's `show_cover` is on
+    void draw_cover(mut std::ecs::world& world);
+
+}

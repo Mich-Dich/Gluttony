@@ -1,0 +1,1303 @@
+
+import std;
+import engine::plugin_system::i_plugin;
+import engine::plugin_system::i_renderer;
+import engine::platform::window_types;
+import app::keymap;
+import engine::game::session;
+import engine::render::mesh;
+import engine::render::mesh_processing;
+import engine::render::scene;
+import engine::prefab::prefab;
+import asset::content;
+import app::outline;
+import app::game_code;
+import ui::icons;
+import engine::script::script;
+import engine::procmesh::recipe;
+import engine::procmesh::types;
+import engine::procmesh::world;
+import engine::procmesh::graph;
+import engine::input::definition;
+import engine::loading::report;
+import engine::ui::loading_screen;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // The console keeps the newest lines only
+    compile_time usize console_capacity = 2000;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What the viewport's gizmo does with the selection (the gizmo itself comes with the scene view)
+    enum tool : u8 {
+
+        translate = 0,
+        rotate,
+        scale,
+    }
+
+
+    // Whether the gizmo moves along the world's axes or the selection's own
+    enum gizmo_space : u8 {
+
+        world = 0,
+        local,
+    }
+
+
+    // The gizmo's settings, shown on the viewport (saved in editor.cfg)
+    struct gizmo_settings {
+
+        GLT::editor::gizmo_space                    space = GLT::editor::gizmo_space::world;
+        bool                                        snap = false;
+        std::array<f32, 3>                          snap_translate = [0.5, 0.5, 0.5];    // units per axis
+        f32                                         snap_rotate = 15.0;                  // degrees
+        f32                                         snap_scale = 0.1;
+    }
+
+
+    // A part of the View's gizmo the mouse can take
+    enum gizmo_part : u8 {
+
+        none = 0,
+        axis_x,                             // moved or scaled along the axis, rotated around it
+        axis_y,
+        axis_z,
+        plane_yz,                           // moved in the plane
+        plane_xz,
+        plane_xy,
+        center,                             // moved in the view's plane, scaled evenly
+        view_ring,                          // rotated around the view's direction
+    }
+
+
+    // The box drawn around a selected entity (its geometry's bounds; a small one around an entity without geometry)
+    struct selection_box {
+
+        std::ecs::entity                            entity = std::ecs::entity::null();
+        std::math::vec3                             low = default;
+        std::math::vec3                             high = default;
+        bool                                        measured = false;       // from its geometry
+    }
+
+
+    // A click on the View's image that picks what is under it (update_pick does it next pass): where, from 0 to 1
+    // across and down the image, and whether Ctrl (toggle) or Shift (add) was held
+    struct pick_request {
+
+        std::ui::vec2                               at = default;
+        bool                                        toggle = false;
+        bool                                        add = false;
+    }
+
+
+    // The View's gizmo this pass. update_gizmo (from the world) says where the selection is as the View's camera sees
+    // it, relative to the eye (at 0), and applies the drag; the View draws the gizmo and drags it
+    struct gizmo_state {
+
+        bool                                        shown = false;          // a selection with a transform, and a camera
+        std::math::mat4                             view_projection = default;
+        std::math::mat4x3                           eye = default;          // the camera's rotation
+        f32                                         tan_half_fov = 0.577;
+        std::math::vec3                             pivot = default;        // the primary selection
+        std::array<std::math::vec3, 3>              axes = default;         // unit: the world's, or the primary's own
+        std::array<std::math::vec3, 3>              own_axes = default;     // the primary's own (scaling uses them)
+        GLT::editor::gizmo_part                     hot = GLT::editor::gizmo_part::none;   // under the mouse
+        // the drag: its part, the pivot and axes when it began and where the mouse took the part, then the change
+        // (relative to the eye) applied to the transforms the selection had when it began
+        GLT::editor::gizmo_part                     dragging = GLT::editor::gizmo_part::none;
+        bool                                        began = false;          // this pass
+        bool                                        ended = false;          // this pass: let go, or cancelled (Escape)
+        bool                                        cancelled = false;
+        std::math::vec3                             from_pivot = default;
+        std::array<std::math::vec3, 3>              from_axes = default;
+        std::math::vec3                             from_hit = default;
+        f32                                         from_param = 0.0;       // along the axis taken
+        f32                                         from_size = 1.0;        // the gizmo's length then
+        std::ui::vec2                               from_mouse = default;
+        std::math::mat4x3                           change = std::math::mat4x3::identity();
+        std::string                                 readout = default;      // what the drag does, beside the cursor
+        // what it moves: the selection when it began, their transforms and their frames relative to the eye then
+        std::darray<std::ecs::entity>               moving = default;
+        std::darray<std::math::mat4x3>              moving_from = default;
+        std::darray<std::math::mat4x3>              moving_frame = default;
+        std::darray<GLT::editor::selection_box>     boxes = default;        // the selection's outlines
+    }
+
+
+    // Which of the log's lines the console shows
+    enum log_filter : u8 {
+
+        all = 0,
+        info,                               // info and above
+        warnings,                           // warnings and above
+        errors,                             // errors and fatal ones
+    }
+
+
+    // A line of the console: one record of the engine's log
+    struct console_line {
+
+        std::log::level                             level = std::log::level::info;
+        std::string                                 message = default;
+        std::string                                 source = default;       // "file.ed:42"
+        std::string                                 time = default;         // "19:42:07"
+    }
+
+
+    // Everything the editor's panels show and change, apart from the window and its GPU objects
+    // What the Scene window shows of the renderer: the newest image as a texture of the main window's UI, its size, the
+    // views the renderer offers, and what the window asks of it
+    struct scene_view {
+
+        std::string                                 renderer = default;     // the project's renderer ("" for none)
+        std::option<GLT::api::render_statistics>    statistics = std::none; // what the renderer drew in a recent frame (draws, triangles, GPU time)
+        std::option<std::ui::texture>               texture = std::none;    // the renderer's newest image (main window)
+        u32                                         width = 0;
+        u32                                         height = 0;
+        std::darray<std::string>                    views = default;        // "Lit", "Light complexity", ...
+        usize                                       chosen = 0;
+        std::windowing::size                        wanted = default;       // the Scene's image area this frame, in pixels
+        bool                                        drawn = false;          // a panel showed the Scene's image since the renderer last asked
+        f32                                         pixel_scale = 1.0;      // framebuffer pixels per UI unit (HiDPI)
+        std::string                                 status = default;       // why there is no image
+        bool                                        detached = false;       // another plugin took the renderer: the pill asks again
+        bool                                        reconnect = false;      // the status pill was clicked
+        f32                                         note_hover = 0.0;
+        std::option<std::ui::rect>                  drop_area = std::none;  // the Scene's image in the main window: a .world dropped there opens
+        // the statistics overlay (the View's right-click menu): shown or not, the recent frames' GPU and pass times,
+        // the newest pass of every lane (thread, GPU: std::timing) and the recent passes' times of each
+        bool                                        show_stats = false;
+        bool                                        show_outlines = true;   // the selection's outlines
+        bool                                        show_icons = true;      // the icons of entities without a mesh
+        std::darray<GLT::editor::view_icon>         icons = default;        // this pass's, farthest first
+        std::darray<f32>                            gpu_history = default;
+        std::darray<f32>                            pass_history = default;
+        u64                                         stats_frame = 0;        // the renderer frame last added
+        std::darray<std::timing::lane>              lanes = default;
+        std::darray<std::timing::lane>              lanes_read = default;   // the same smoothed over the recent passes: the numbers shown (readable)
+        std::darray<GLT::editor::lane_history>      lane_history = default;
+        f64                                         right_at = -10.0;       // when the right button went down over the View
+        std::ui::vec2                               right_from = default;
+        bool                                        menu_asked = false;     // a right click (not a flight): the menu opens
+        std::ui::vec2                               menu_at = default;
+        // a left click on the image (a press let go where it began): it picks
+        std::ui::vec2                               left_from = default;
+        bool                                        left_armed = false;     // pressed on the image, not on the gizmo or an icon
+        std::option<GLT::editor::pick_request>      pick = std::none;
+    }
+
+
+    // A file the Content browser or the Material window asks to be made: a material from the standard template, or an
+    // instance of `parent`, in `folder` (relative to the project)
+    struct material_create {
+
+        bool                                        instance = false;
+        std::string                                 folder = default;
+        std::string                                 parent = default;
+    }
+
+
+    // What the Material window shows: the material or instance open, the preview the renderer draws of it, and what
+    // other panels asked of it this frame
+    struct material_view {
+
+        std::string                                 name = default;              // a library name ("" for none)
+        GLT::api::preview_shape                     shape = GLT::api::preview_shape::sphere;
+        std::option<std::ui::texture>               preview = std::none;         // the renderer's newest preview image
+        u64                                         preview_generation = 0;
+        u32                                         preview_size = 256;          // what the window shows it at, in pixels
+        bool                                        shown = false;               // drawn this frame (it wants a preview)
+        bool                                        show_code = true;
+        std::option<std::string>                    open_request = std::none;    // open this one next frame
+        std::option<GLT::editor::material_create>   create = std::none;
+        std::string                                 texture_filter = default;    // the texture picker's search
+    }
+
+
+    // A lane's (std::timing) recent passes for the statistics overlay: its work and its whole pass (ms), the last 180,
+    // and the pass of it last added
+    struct lane_history {
+
+        std::string                                 name = default;
+        std::darray<f32>                            work = default;
+        std::darray<f32>                            total = default;
+        u64                                         passes = 0;
+    }
+
+
+    // An entity without a mesh shown as an icon over the View (a light, a camera): where (0 to 1 on the image, y down),
+    // its picture and how far it is (nearer ones are drawn last)
+    struct view_icon {
+
+        std::ecs::entity                            entity = std::ecs::entity::null();
+        std::ui::vec2                               at = default;
+        GLT::editor::icon                           picture = GLT::editor::icon::empty;
+        f32                                         distance = 0.0;
+    }
+
+
+    // What a line of the Scene's world overlay shows
+    enum overlay_kind : u8 {
+
+        region_loaded = 0,
+        region_busy,                        // loading or unloading
+        region_unloaded,
+        region_selected,                    // the region of the selected entity
+        link,
+    }
+
+
+    // A line of the Scene's world overlay, in the scene image's coordinates (0 to 1, y down)
+    struct overlay_line {
+
+        std::ui::vec2                               from = default;
+        std::ui::vec2                               to = default;
+        GLT::editor::overlay_kind                   kind = GLT::editor::overlay_kind::region_loaded;
+    }
+
+
+    // A point of a script's field the View shows as a handle (@GLT::script::editable{ .handle = true }): where it is
+    // on the View (a share of it, 0 to 1), relative to the eye, and which value it is
+    struct script_handle {
+
+        std::ui::vec2                               at = default;
+        std::math::vec3                             point = default;
+        usize                                       script = 0;             // in the entity's scripts
+        std::string                                 field = default;
+        usize                                       index = 0;              // in a list (0 for a single vec3)
+    }
+
+
+    // A handle being dragged: it moves in the plane through where it was, facing the camera
+    struct handle_drag {
+
+        usize                                       script = 0;
+        std::string                                 field = default;
+        usize                                       index = 0;
+        std::math::vec3                             start = default;        // where it was, relative to the eye
+    }
+
+
+    // What the editor shows of the world plugin's regions, and the Scene's fly camera
+    struct world_view {
+
+        std::darray<GLT::editor::overlay_line>      overlay = default;         // made each pass from the camera and the regions
+        bool                                        show_bounds = true;        // the regions and links over the Scene
+        std::darray<u32>                            open_regions = default;    // the World panel lists their entities
+        std::string                                 status = default;          // "Dungeon · 4/6 regions"
+        bool                                        flying = false;            // right button held over the Scene: the camera flies
+        // the window the cursor is held in now (none: no window holds it), as route_input set it last
+        std::option<GLT::platform::window_handle>  cursor_held_in = std::none;
+        bool                                        scene_hovered = false;     // the cursor was over the Scene last frame
+        bool                                        saving = false;            // asked for, no answer yet
+        std::string                                 open_request = default;    // a .world to open (absolute; "": none)
+        u32                                         cameraless = 0;            // passes the open world has been settled without a camera
+        std::darray<GLT::editor::script_handle>     handles = default;         // the selected entity's script points, this pass
+        std::option<GLT::editor::handle_drag>       handle_drag = std::none;
+        std::ui::vec2                               handle_cursor = default;   // where the dragged one is wanted (a share of the View)
+    }
+
+
+    // The main window's mouse and keys this pass, for panels that need more than std::ui gives (right clicks,
+    // modifiers, held buttons)
+    struct editor_input {
+
+        bool                                        left_down = false;
+        bool                                        left_pressed = false;
+        bool                                        left_released = false;
+        bool                                        right_pressed = false;
+        bool                                        ctrl = false;
+        bool                                        shift = false;
+        bool                                        enter = false;
+        bool                                        escape = false;
+        bool                                        delete_key = false;
+        bool                                        f2 = false;
+        bool                                        select_all = false;     // Ctrl+A
+        bool                                        comment_key = false;    // C without Ctrl (none while typing)
+        // arrows, Backspace, Home and End (none while a text field has the keyboard)
+        bool                                        left = false;
+        bool                                        right = false;
+        bool                                        up = false;
+        bool                                        down = false;
+        bool                                        backspace = false;
+        bool                                        home = false;
+        bool                                        end = false;
+        std::ui::vec2                               cursor = default;       // in the main window
+        f32                                         seconds = 0.0;          // since the last frame
+    }
+
+
+    // A folder of the World panel, by its region and path
+    struct folder_ref {
+
+        u32                                         region = 0;             // 0: the global entities
+        std::string                                 path = default;
+    }
+
+
+    // What the World panel drags: the selected entities, or a folder
+    enum outline_drag : u8 {
+
+        none = 0,
+        armed,                                      // pressed on a row, not moved far enough yet
+        entities,
+        folder,
+    }
+
+
+    // The World panel: its model, what is open, selected, renamed and dragged
+    struct outline_view {
+
+        GLT::editor::outline_model                  model = GLT::editor::outline_model::make();
+        std::darray<std::string>                    open_folders = default;               // "<region>/<path>"
+        std::darray<u64>                            open_entities = default;              // (index << 32) | generation
+        std::darray<std::ecs::entity>               selection = default;                  // st.selected is the primary one
+        std::ecs::entity                            anchor = std::ecs::entity::null();    // where Shift ranges start
+        std::option<GLT::editor::folder_ref>        focused_folder = std::none;
+        u32                                         focused_group = 0;                    // the region new things go into
+        bool                                        group_chosen = false;                 // focused_group was clicked (it is lit)
+        std::option<GLT::editor::folder_ref>        renaming = std::none;
+        std::string                                 rename_text = default;
+        u32                                         rename_frames = 0;                    // frames the rename field has been up
+        GLT::editor::outline_drag                   drag = GLT::editor::outline_drag::none;
+        std::ui::vec2                               drag_from = default;
+        std::option<GLT::editor::folder_ref>        drag_folder = std::none;
+        std::ui::vec2                               cursor = default;                     // over the panel, last frame
+        std::ui::vec2                               pointer = default;                    // the mouse, wherever it is, while a drag runs
+        // entities dragged out of the panel and let go elsewhere (an Inspector field takes them): where and when
+        std::darray<std::ecs::entity>               dropped = default;
+        std::ui::vec2                               dropped_at = default;
+        f64                                         dropped_clock = -1.0;
+        bool                                        hovered = false;                      // the cursor was over the panel last frame
+        std::option<GLT::editor::outline_row>       context = std::none;                  // the context menu's row: entity, folder or group
+        std::ui::rect                               context_at = default;
+        bool                                        context_flip = false;
+        std::option<bool>                           paint = std::none;                    // the eye's drag: hides or shows, the row reached
+        usize                                       paint_last = 0;
+        f64                                         last_click = -1.0;                    // when a row was last clicked (st.clock)
+        bool                                        reveal = false;                       // the primary selection's row is scrolled into view
+        u64                                         last_click_row = 0;                   // and which
+    }
+
+
+    // The Inspector: which component sections start closed, and which were opened or closed by hand
+    struct inspector_view {
+
+        std::darray<std::string>                    collapsed = default;     // std::type_name of components that start closed
+        std::hash_map<std::string, bool>            chosen = default;        // opened or closed by hand this session: true open
+        bool                                        settings_open = false;
+        std::string                                 add_filter = default;    // the Add component popup's search
+    }
+
+
+    // A mesh open in the Mesh editor: its asset, what was measured of the geometry it holds now, and the values it had
+    // before its edits (undo) and after the ones undone (redo)
+    // The windows of a document (a mesh or a prefab open in an editor window of its own): the window in the main
+    // dockspace ("Mesh rock", "Prefab player"), the dockspace inside it and its panels (docked only there). Empty: the
+    // windows aren't made yet
+    struct document_names {
+
+        u64                                         id = 0;
+        std::string                                 window = default;
+        std::string                                 space = default;
+        std::darray<std::string>                    panels = default;
+    }
+
+
+    struct mesh_document {
+
+        std::string                                 path = default;         // content-relative ("mesh/rock.gmesh")
+        std::asset::ref<GLT::render::mesh_asset>    asset = default;
+        // measured again when true: opened, edited, undone or reloaded
+        bool                                        stale = true;
+        // the mesh processor's statistics (none: no processor, or not indexed triangles) and why there are none
+        std::option<GLT::render::mesh_statistics>   statistics = std::none;
+        std::string                                 statistics_note = default;
+        std::geometry::triangle_report              report = default;
+        usize                                       vertices = 0;
+        usize                                       vertex_size = 0;        // bytes of every stream of one vertex
+        // what the statistics and counts were before the last optimization (Optimize shows before and after)
+        std::option<GLT::render::mesh_statistics>   before = std::none;
+        usize                                       vertices_before = 0;
+        std::darray<GLT::render::mesh_asset>        undo = default;
+        std::darray<GLT::render::mesh_asset>        redo = default;
+        // the detail settings being edited (taken from the mesh when it is opened and after every change of it)
+        GLT::render::lod_settings                   lod = default;
+        GLT::render::cluster_settings               clustering = default;
+        std::darray<f32>                            level_sizes = default;  // the screen sizes its levels take over at
+        GLT::editor::mesh_analysis                  analysis = default;
+        // its editor window (see document_names) and the preview drawn in it (in st.mesh.preview while its panels draw)
+        GLT::editor::document_names                 names = default;
+        GLT::editor::mesh_preview                   preview = default;
+        bool                                        close_request = false;  // its Close button or its tab's ×
+        bool                                        show_request = false;   // opened again: its window comes to the front
+        bool                                        save_request = false;   // Ctrl+S while its window has the focus
+    }
+
+
+    // What a background build of the Mesh editor makes: levels of detail or clusters for a mesh, or clusters only the
+    // rendering analysis uses (an estimate for a mesh drawn with levels of detail)
+    enum mesh_job_kind : u8 {
+
+        levels,
+        clusters,
+        estimate,
+    }
+
+
+    struct mesh_job_result {
+
+        std::uuid                                   asset = default;
+        GLT::editor::mesh_job_kind                  kind = GLT::editor::mesh_job_kind::levels;
+        std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> made;
+    }
+
+
+    // A build running on a thread of its own; its result arrives through `results`
+    struct mesh_job {
+
+        std::uuid                                   asset = default;
+        GLT::editor::mesh_job_kind                  kind = GLT::editor::mesh_job_kind::levels;
+        f64                                         started = 0.0;          // st.clock when it started
+        std::option<std::channel<GLT::editor::mesh_job_result>> channel = std::none;
+        std::option<std::channel_receiver<GLT::editor::mesh_job_result>> results = std::none;
+        std::option<std::thread::handle<void>>      thread = std::none;
+    }
+
+
+    // What the rendering analysis measured in one bin: frames, their geometry's GPU time, triangles and draws
+    struct analysis_bin {
+
+        u32                                         samples = 0;
+        f64                                         gpu_ms = 0.0;
+        f64                                         triangles = 0.0;
+        f64                                         draws = 0.0;
+    }
+
+
+    // The rendering analysis's samples as they are saved (`<project>/metadata/asset_stats/<uuid>`): per detail system
+    // (levels of detail, virtual geometry), per size on screen (analysis_sizes half-octave ranges from 4.0 down) and
+    // per direction (8 sectors × 3 heights); `source` names the mesh data they were measured with
+    struct analysis_record {
+
+        u64                                         source = 0;
+        std::darray<GLT::editor::analysis_bin>      bins = default;
+    }
+
+
+    // The rendering analysis of an open mesh: the samples, the flight that collects them, and the clusters of an
+    // estimate (a mesh drawn with levels of detail, built for the analysis only)
+    struct mesh_analysis {
+
+        GLT::editor::analysis_record                record = default;
+        bool                                        loaded = false;         // read from the project (or found missing)
+        bool                                        dirty = false;          // samples not saved yet
+        u64                                         last_frame = 0;         // the renderer frame sampled last
+        u32                                         skip = 0;               // frames left before the next sample (the setup changed)
+        std::array<f32, 4>                          setup = [0.0, 0.0, 0.0, 0.0];   // yaw, pitch, distance, mode last frame
+        // the flight's place: size bins flown so far over every system (a fraction: the camera moves steadily)
+        std::option<f32>                            flight = std::none;
+        f64                                         flight_clock = 0.0;     // st.clock of its last frame
+        u32                                         settle = 0;             // statistics frames it waits after a jump
+        std::darray<std::geometry::cut_cluster>     estimate = default;
+        bool                                        sampling = true;        // samples are taken while the preview is looked at
+    }
+
+
+    // The Mesh view's preview: a session of its own (role preview) with the mesh, a ground, lights and a camera,
+    // drawn by a view of the renderer into a target of its own and shown as a texture of the main window
+    struct mesh_preview {
+
+        std::option<GLT::game::session_id>          session = std::none;
+        u64                                         view = 0;               // the render system's id of the view
+        std::option<std::shared_ptr<GLT::api::offscreen_target>> target = std::none;
+        std::option<std::ui::texture>               texture = std::none;
+        u64                                         generation = 0;
+        // the window's image area this frame, in pixels
+        std::windowing::size                        wanted = default;
+        // the entities of the preview's world
+        std::ecs::entity                            mesh = std::ecs::entity::null();
+        std::ecs::entity                            ground = std::ecs::entity::null();
+        std::ecs::entity                            bounds = std::ecs::entity::null();
+        std::ecs::entity                            camera = std::ecs::entity::null();
+        // the mesh the world shows ("" none) and the bounds the ground and the camera were placed for
+        std::string                                 shown = default;
+        GLT::render::mesh_bounds                    placed = default;
+        // the orbit: what it turns around (none: the bounds' centre; a click on the mesh or a middle drag sets it), angles
+        // in radians, the distance in bounding sphere radii
+        std::option<std::math::vec3>                pivot = std::none;
+        f32                                         yaw = 0.6;
+        f32                                         pitch = 0.35;
+        f32                                         distance = 2.6;
+        usize                                       view_mode = 0;          // an index into the target's views
+        bool                                        show_ground = true;
+        bool                                        show_bounds = false;
+        // what the renderer drew in a recent frame of the preview
+        std::option<GLT::api::render_statistics>    statistics = std::none;
+        // a drag over the preview turns the camera: where the cursor was last frame
+        bool                                        dragging = false;
+        std::ui::vec2                               drag_at = default;
+        // how far the cursor went since the button went down (a click picks a new pivot, a drag turns)
+        f32                                         dragged = 0.0;
+        // a middle drag moves the pivot: where the cursor was last frame
+        bool                                        panning = false;
+        std::ui::vec2                               pan_at = default;
+        // the window was drawn this frame (it wants the preview); it asks for none while the renderer can't draw one
+        bool                                        drawn = false;
+        bool                                        failed = false;
+    }
+
+
+    // A mesh of the project as Analyze all meshes lists it
+    struct report_row {
+
+        std::string                                 path = default;
+        usize                                       triangles = 0;
+        usize                                       vertices = 0;
+        GLT::render::detail_mode                    mode = GLT::render::detail_mode::discrete_lods;
+        usize                                       levels = 0;
+        usize                                       clusters = 0;
+        std::string                                 recommendation = default;
+        bool                                        measured = false;       // the recommendation comes from samples
+    }
+
+
+    // How the report is sorted: by path, triangles, mode, levels, clusters or recommendation
+    enum report_order : u8 {
+
+        path,
+        triangles,
+        mode,
+        levels,
+        clusters,
+        recommendation,
+    }
+
+
+    struct mesh_report {
+
+        std::darray<GLT::editor::report_row>        rows = default;
+        GLT::editor::report_order                   order = GLT::editor::report_order::triangles;
+        bool                                        descending = true;
+        usize                                       failed = 0;             // meshes that couldn't be loaded
+    }
+
+
+    // The Mesh editor: the meshes open (as tabs), the one shown, its preview, and the optimization's switches
+    // What the Mesh outliner shows: the mesh's parts, checks and statistics, or how it renders over distance
+    enum mesh_outliner_view : u8 {
+
+        outliner = 0,
+        rendering,
+    }
+
+
+    // What the Procedural mesh editor's Spreadsheet lists: points, vertices, primitives or the detail
+    enum procmesh_sheet : u8 {
+
+        points = 0,
+        vertices,
+        primitives,
+        detail,
+    }
+
+
+    // Which file of the recipe's module the Code panel shows: its header (the parameters) or its body (build)
+    enum procmesh_code_file : u8 {
+
+        header = 0,
+        body,
+    }
+
+
+    // A problem a build of the game code found in a file: its line and what it said
+    struct code_problem {
+
+        u32                                         line = 0;
+        bool                                        in_header = false;      // the module's header, else its body
+        bool                                        error = true;           // else a warning
+        std::string                                 message = default;
+    }
+
+
+    // A finished build of a procedural mesh: the geometry, the mesh the preview draws, its edges as lines and what it
+    // took (`made` is an error when the recipe failed or was stopped; `cancelled` when a newer change stopped it)
+    struct procmesh_build_result {
+
+        u64                                         number = 0;
+        std::result<std::modeling::geometry, std::string> made;
+        std::option<GLT::render::mesh_asset>        mesh = std::none;
+        std::option<std::shared_ptr<GLT::render::geometry_data>> edges = std::none;
+        std::option<std::shared_ptr<GLT::render::geometry_data>> colliders = std::none; // its collider pieces as lines
+        std::option<std::shared_ptr<GLT::render::geometry_data>> queries = std::none;  // what its world queries did, as lines
+        u64                                         query_count = 0;
+        bool                                        cancelled = false;
+        std::string                                 mesh_problem = default; // why the geometry gave no mesh ("" when it did)
+        f64                                         seconds = 0.0;
+        u64                                         steps = 0;
+        std::darray<GLT::procmesh::timing_mark>     marks = default;
+        // a graph's: its cache back, what happened at each node, the node it stopped at, the ghost nodes' edges
+        std::option<GLT::procmesh::graph_cache>     cache = std::none;
+        std::darray<std::graph::node_report>        reports = default;
+        // While the graph is drawn (`frame_cached`): each node's table and shape and where its report is in `reports`,
+        // worked out once at the start of the frame, which node_table_of, shape_of_node and the drawing read instead of
+        // working them out again. And the checks of the math nodes' formulas, kept between frames by formula, types and
+        // the graph's names (`formula_names`)
+        bool                                        frame_cached = false;
+        std::hash_map<u64, GLT::procmesh::node_table> frame_tables = default;
+        std::hash_map<u64, GLT::procmesh::node_shape> frame_shapes = default;
+        std::hash_map<u64, usize>                   frame_reports = default;
+        std::string                                 formula_names = default;
+        std::hash_map<std::string, GLT::procmesh::formula_check> formula_checks = default;
+        std::darray<GLT::procmesh::node_trace>      traces = default;   // what each node read and gave
+        u64                                         failed_node = 0;
+        u64                                         node_runs = 0;
+        std::option<std::shared_ptr<GLT::render::geometry_data>> ghost = std::none;
+        std::darray<std::math::vec3>                ghost_pairs = default;  // the ghosts' edges' ends, two per edge
+    }
+
+
+    // A build of a procedural mesh on a thread of its own; `cancel` stops it at its next check
+    struct procmesh_build {
+
+        u64                                         number = 0;
+        f64                                         began = 0.0;            // st.clock when it started
+        std::option<std::shared_ptr<std::atomic<bool>>> cancel = std::none;
+        std::option<std::channel<GLT::editor::procmesh_build_result>> channel = std::none;
+        std::option<std::channel_receiver<GLT::editor::procmesh_build_result>> results = std::none;
+        std::option<std::thread::handle<void>>      thread = std::none;
+    }
+
+
+    // A $name a setting of a graph can read, what it is (the $ list of a setting shows both) and its type's colour
+    struct known_name {
+
+        std::string                                 name = default;
+        std::string                                 about = default;
+        u32                                         color = 0x5fa8ff;
+    }
+
+
+    // A procedural mesh (.gpmesh) open in a window of its own: its recipe as edited, the parameters' values, the last
+    // build and the preview
+    struct procmesh_document {
+
+        std::string                                 path = default;         // content-relative
+        GLT::procmesh::recipe_asset                 recipe = default;       // as edited (Save writes it)
+        std::string                                 saved = default;        // the file's text when it was read or saved
+        // every parameter of the generator: the recipe's values, the defaults for the others
+        std::darray<GLT::script::field_value>       values = default;
+        std::darray<GLT::script::field_info>        parameters = default;
+        std::string                                 description = default;
+        bool                                        found = false;          // the game code has the generator
+        bool                                        looks = false;          // it looks around (a test world can be picked)
+        GLT::procmesh::test_scene_kind              test_scene = GLT::procmesh::test_scene_kind::slope;
+        u64                                         generation = 0xffffffffffffffff;    // the registry's when values were made
+        std::darray<std::string>                    problems = default;     // values the generator can't take
+        // builds: wanted after a change, the ones running (at most one not cancelled), the number of the last started
+        // and of the one shown
+        bool                                        build_wanted = false;
+        std::darray<GLT::editor::procmesh_build>    builds = default;
+        u64                                         started = 0;
+        u64                                         shown = 0;
+        // the last build that worked, and why the last one didn't ("" when it did)
+        std::option<std::modeling::geometry>        result = std::none;
+        std::option<GLT::render::mesh_asset>        mesh = std::none;
+        std::option<std::shared_ptr<GLT::render::geometry_data>> edges = std::none;
+        std::option<std::shared_ptr<GLT::render::geometry_data>> colliders = std::none; // its collider pieces as lines
+        std::option<std::shared_ptr<GLT::render::geometry_data>> queries = std::none;   // its world queries as lines
+        u64                                         query_count = 0;
+        std::string                                 error = default;
+        f64                                         seconds = 0.0;
+        u64                                         steps = 0;
+        u64                                         triangles = 0;
+        std::darray<GLT::procmesh::timing_mark>     marks = default;
+        u64                                         result_number = 0;      // bumped by each new result (the preview follows)
+        // the module: its files (absolute), their text and when they were last read, and the problems the last build
+        // of the game code found in them (line, what)
+        std::string                                 header_file = default;
+        std::string                                 body_file = default;
+        std::string                                 header_rel = default;   // as the build names them (src/mesh/x.edh)
+        std::string                                 body_rel = default;
+        std::string                                 header_text = default;
+        std::string                                 body_text = default;
+        i64                                         header_time = 0;
+        i64                                         body_time = 0;
+        f64                                         code_checked = -10.0;
+        u64                                         code_output_seen = 0xffffffffffffffff;
+        std::darray<GLT::editor::code_problem>      code_problems = default;
+        GLT::editor::procmesh_code_file             code_file = GLT::editor::procmesh_code_file::body;
+        // the windows, the preview and its world's entity of edges, what the panels show
+        GLT::editor::document_names                 names = default;
+        std::string                                 layout_seen = default;  // its layout by part when last looked at
+        GLT::editor::mesh_preview                   preview = default;
+        std::ecs::entity                            wire = std::ecs::entity::null();
+        std::ecs::entity                            collider_wire = std::ecs::entity::null();   // the collider pieces' lines
+        std::ecs::entity                            scene = std::ecs::entity::null();   // the test world's lines
+        std::ecs::entity                            asked = std::ecs::entity::null();   // the queries' lines
+        GLT::procmesh::test_scene_kind              scene_shown = GLT::procmesh::test_scene_kind::none;
+        bool                                        show_queries = true;
+        u64                                         preview_result = 0;     // the result the preview's world shows
+        bool                                        show_wire = true;
+        bool                                        show_colliders = true;  // the View draws the collider pieces
+        bool                                        material_everywhere = false;    // the View draws every part with the mesh's default material (a look at it; not saved)
+        std::darray<std::string>                    material_names = default;       // the materials the library has: what the View's picker offers
+        std::darray<std::string>                    materials_missing = default;    // the materials the result names that the library doesn't have: drawn with the default
+        GLT::editor::procmesh_sheet                 sheet = GLT::editor::procmesh_sheet::points;
+        bool                                        close_request = false;
+        bool                                        show_request = false;
+        bool                                        save_request = false;
+        bool                                        bake_request = false;
+        // a graph recipe (.gpgraph): the graph as edited (its parameters' values are the parameters' defaults), the
+        // node whose settings Parameters shows, the results kept between builds (with the build while it runs), the
+        // threads its nodes run on, what the last build said per node
+        bool                                        is_graph = false;
+        GLT::procmesh::graph_asset                  graph = default;
+        u64                                         picked = 0;
+        // the spline tool: the picked point of the picked spline node and which part of it (0 the point, 1 the end of its
+        // in handle, 2 of its out handle); held while the mouse is down on it, an axis drag (0 x, 1 y, 2 z) with where
+        // the part and the cursor were when it started
+        std::option<usize>                          spline_point = std::none;
+        u8                                          spline_part = 0;
+        bool                                        spline_held = false;
+        std::option<u8>                             spline_axis = std::none;
+        std::math::vec3                             spline_from = default;
+        std::ui::vec2                               spline_cursor = default;
+        std::option<GLT::procmesh::graph_cache>     graph_cache = std::some(GLT::procmesh::graph_cache{});
+        std::option<std::shared_ptr<std::thread_pool>> workers = std::none;
+        std::darray<std::graph::node_report>        reports = default;
+        // While the graph is drawn (`frame_cached`): each node's table and shape and where its report is in `reports`,
+        // worked out once at the start of the frame, which node_table_of, shape_of_node and the drawing read instead of
+        // working them out again. And the checks of the math nodes' formulas, kept between frames by formula, types and
+        // the graph's names (`formula_names`)
+        bool                                        frame_cached = false;
+        std::hash_map<u64, GLT::procmesh::node_table> frame_tables = default;
+        std::hash_map<u64, GLT::procmesh::node_shape> frame_shapes = default;
+        std::hash_map<u64, usize>                   frame_reports = default;
+        std::string                                 formula_names = default;
+        std::hash_map<std::string, GLT::procmesh::formula_check> formula_checks = default;
+        std::darray<GLT::procmesh::node_trace>      traces = default;
+        u64                                         failed_node = 0;
+        u64                                         node_runs = 0;
+        std::option<std::shared_ptr<GLT::render::geometry_data>> ghost_edges = std::none;
+        std::darray<std::math::vec3>                ghost_pairs = default;  // the same as debug lines' ends (through geometry)
+        bool                                        ghost_on_top_shown = false; // the debug lines are set
+        bool                                        ghost_lines_shown = false;  // and hold the latest ghosts
+        std::ecs::entity                            ghost = std::ecs::entity::null();
+        // a terrain graph (.gterrain): opened as the Terrain editor
+        bool                                        is_terrain = false;
+        // the Graph panel: its view (the canvas draws with it), why the last edit was refused, undo (the graph's text
+        // before each step, the steps undone) and the setting last typed in (one step while typing)
+        std::ui::nodes::view_state                  graph_view = default;
+        // the general graph editor's canvas it draws with, the graph's node kinds as its library, and each node's own
+        // kind as this window works it out (the library's shape reads them; made again every frame)
+        std::graph::editor::canvas                   canvas = default;
+        std::graph::library                         library = default;
+        std::option<std::shared_ptr<std::hash_map<u64, std::graph::node_kind>>> kinds_shown = std::none;
+        std::darray<GLT::procmesh::node_table>      node_kinds = default;   // the registry's nodes when the graph was looked at
+        // a parameter's or a local variable's right-click menu in Parameters (its row: k + 1 for parameter k, 100001 + k
+        // for variable k; where it opens; opened this frame) and the row whose type is being changed (the same numbers)
+        u64                                         row_menu = 0;
+        std::ui::rect                               row_menu_at = default;
+        bool                                        row_menu_flip = false;
+        u64                                         retyping = 0;
+        // the name and the type of the parameter and of the local variable to add
+        std::string                                 new_parameter = default;
+        GLT::procmesh::data_type                    new_parameter_type = default;
+        std::string                                 new_variable = default;
+        GLT::procmesh::data_type                    new_variable_type = GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_geometry);
+        // the list of types (or of names) that is open, the setting typed as an expression in place of its control ("":
+        // none), and the item the arrow keys chose in a field's list of $names
+        u64                                         dropdown = 0;
+        std::string                                 expression_setting = default;
+        usize                                       names_choice = 0;
+        // the content folder (include nodes read their assets there), what the last build read for each include node,
+        // and the procedural mesh assets in the content folder (for an include node's recipe; listed when one is picked)
+        std::filesystem::path                       content_root = default;
+        std::darray<GLT::procmesh::included_recipe> included = default;
+        std::darray<std::string>                    recipe_files = default;
+        u64                                         recipe_files_for = 0;
+        // the enum asset each switch node uses, as the last build read it, and the enum assets in the content folder (for a
+        // switch node's or a parameter's enum; listed when one is picked)
+        std::darray<GLT::procmesh::enum_read>       enums = default;
+        std::darray<std::string>                    enum_files = default;
+        u64                                         enum_files_for = 0;
+        bool                                        enum_files_read = false;   // listed for the parameters already
+        std::option<std::string>                    menu_first = std::none; // open the add menu with this search when drawn
+        std::string                                 graph_note = default;
+        std::darray<std::string>                    undo_steps = default;
+        std::darray<std::string>                    redo_steps = default;
+        std::string                                 typing = default;
+        bool                                        undo_request = false;
+        bool                                        redo_request = false;
+        bool                                        convert_request = false;    // written as an Edax recipe next frame
+        // copy, cut and paste asked for (the window has the focus), and the comment picked (Node details shows it)
+        bool                                        copy_request = false;
+        bool                                        cut_request = false;
+        bool                                        paste_request = false;
+        std::option<std::string>                    copied = std::none;     // nodes copied, for the editor's clipboard
+        // a name put into a setting from the $ list: the setting's field types on with its caret here next frame
+        std::string                                 refocus_field = default;
+        usize                                       refocus_caret = 0;
+        u64                                         names_popup = 0;        // the setting whose $ list is open
+        u64                                         picked_comment = 0;
+    }
+
+
+    // The Procedural mesh editor: the recipes open (a window each) and the one whose panels draw
+    struct procmesh_window {
+
+        std::darray<GLT::editor::procmesh_document> open = default;
+        usize                                       active = 0;
+        std::option<std::string>                    open_request = std::none;   // open this one next frame
+        GLT::editor::procmesh_sheet                 first_sheet = GLT::editor::procmesh_sheet::points;  // a recipe opened lists this first
+        GLT::procmesh::test_scene_kind              first_scene = GLT::procmesh::test_scene_kind::slope;    // and builds in this test world
+        u64                                         first_pick = 0;         // a graph opened picks this node (0: its display node)
+        bool                                        first_convert = false;  // a graph opened is written as an Edax recipe at once
+        std::option<std::string>                    first_menu = std::none; // a graph opened shows its add menu, with this search
+        // Settings › Graphs as last read, and how often they changed (the graphs take a new style when it grows)
+        std::graph::editor::look                      look = default;
+        u64                                         look_version = 0;
+        std::string                                 clipboard = default;    // nodes copied from a graph (a graph's text)
+        // the layout the user last gave a graph's window and an Edax recipe's (by part, `layout_by_part`), read once
+        std::string                                 graph_layout = default;
+        std::string                                 code_layout = default;
+        bool                                        layouts_read = false;
+        bool                                        layouts_dirty = false;  // changed since written
+    }
+
+
+    struct mesh_window {
+
+        std::darray<GLT::editor::mesh_document>       open = default;
+        GLT::editor::mesh_outliner_view             outliner_view = GLT::editor::mesh_outliner_view::outliner;
+        // the preview's last frames: the geometry's GPU time and the triangles drawn (the outliner's live graphs)
+        std::ui::plot::history<f32, 240>            gpu_ms = default;
+        std::ui::plot::history<f32, 240>            drawn = default;
+        u64                                         history_frame = 0;      // the statistics frame pushed last
+        usize                                       active = 0;
+        GLT::editor::mesh_preview                   preview = default;
+        GLT::render::mesh_optimize_options          options = default;
+        std::option<std::string>                    open_request = std::none;   // open this one next frame
+        std::darray<GLT::editor::mesh_job>          jobs = default;             // builds running in the background
+        // the services' processor, for code without the services (imports keep a mesh's authored detail with it)
+        std::option<GLT::render::shared_processor> processor = std::none;
+        std::option<GLT::editor::mesh_report>       report = std::none;         // Analyze all meshes, shown in Mesh details
+        bool                                        report_request = false;     // made next frame (Content's button)
+        bool                                        show_report = false;        // the Mesh report window opens next frame
+        // how the preview draws the detail: one level for every mesh (none: by size), the error scaled, a mode forced
+        std::option<u32>                            forced_level = std::none;
+        f32                                         error_scale = 1.0;
+        std::option<GLT::render::detail_mode>       forced_mode = std::none;
+        // Undo and Redo asked for while the Mesh editor had the focus (done by its panel, which has the assets)
+        bool                                        undo_request = false;
+        bool                                        redo_request = false;
+    }
+
+
+    // What the editor keeps per edited world (the main one, and each prefab open in a window of its own): the
+    // selection, the Scene's state, the World panel's, the gizmo's, the prefab mode's and what the keys asked of it.
+    // The one in use is in the state's fields; the others are kept here and swapped in while their panels draw
+    struct edit_context {
+
+        GLT::editor::gizmo_state                    gizmo_live = default;
+        std::ecs::entity                            selected = std::ecs::entity::null();
+        std::string                                 world_filter = default;
+        GLT::editor::scene_view                     scene = default;
+        GLT::editor::world_view                     world = default;
+        GLT::editor::outline_view                   outline = default;
+        GLT::editor::prefab_view                    prefab = default;
+        std::darray<GLT::editor::action>            world_requested = default;
+    }
+
+
+    // A prefab open in an editor window of its own: its session (its entities and helpers), the view the renderer
+    // draws of it (of the played copy while it plays) and its panels' context
+    struct prefab_document {
+
+        GLT::editor::document_names                 names = default;
+        GLT::editor::edit_context                   context = default;
+        u64                                         view = 0;               // the render system's id of its view
+        std::option<std::shared_ptr<GLT::api::offscreen_target>> target = std::none;
+        u64                                         generation = 0;
+        std::option<GLT::game::session_id>          viewed = std::none;     // the session the view draws
+    }
+
+
+    // Play: a copy of the edited world, a session of its own, shown in the Scene while it runs
+    // Another player's session while Play runs ("Player 2", ...): the view the renderer draws of it into a target of
+    // its own, shown in a window of its own in the viewport
+    // A line the game's graphs printed, as a view shows it: its text, and how much of it is still seen (1 new, 0 gone)
+    struct shown_message {
+
+        std::string                                 text = default;
+        f32                                         fade = 1.0;
+    }
+
+
+    struct player_view {
+
+        u32                                         number = 2;
+        GLT::game::session_id                       session = default;
+        u64                                         view = 0;               // the render system's id of the view
+        std::option<std::shared_ptr<GLT::api::offscreen_target>> target = std::none;
+        std::option<std::ui::texture>               texture = std::none;    // the target's newest image, its generation and size
+        u64                                         generation = 0;
+        u32                                         width = 0;
+        u32                                         height = 0;
+        std::windowing::size                        wanted = default;       // the image area this frame, in pixels
+        bool                                        hovered = false;
+        bool                                        clicked = false;        // clicked this frame (in whichever window shows it)
+        std::option<GLT::platform::window_handle>   window = std::none;     // the simulation window showing it (none: the main one)
+        std::darray<GLT::editor::shown_message>     messages = default;     // what its session's graphs printed lately
+    }
+
+
+    // Where Play runs the game
+    enum play_mode : u8 {
+
+        in_editor,                                  // player 1 in the View, the others in windows of the viewport
+        simulation_window,                          // every player in a window of its own beside the editor
+        standalone,                                 // the game built and started on its own (not yet)
+    }
+
+
+    // What the Inspector and the menus asked of a prefab instance or the open prefab, done after the frame
+    enum prefab_task : u8 {
+
+        revert = 0,                                 // `entity`'s override of `component`
+        apply,                                      // the same made the prefab's (`component` 0: all of the part's)
+        revert_all,                                 // every override of the instance `entity` belongs to
+        apply_all,
+        unpack,                                     // the instance `entity` belongs to
+        open,                                       // its prefab, in prefab mode
+        create,                                     // a new prefab from the tree `entity` (it becomes an instance)
+        unparent,                                   // `entity` taken from its parent
+    }
+
+
+    struct prefab_request {
+
+        GLT::editor::prefab_task                    task = GLT::editor::prefab_task::revert;
+        std::ecs::entity                            entity = default;
+        u64                                         component = 0;
+    }
+
+
+    // Prefab mode: a prefab open in a session of its own (preview: nothing simulates, no world streams), shown in the
+    // View, the World panel and the Inspector instead of the edited world. Its root and its helpers' root (an
+    // editor_only entity: water, light, other prefabs to try it with) are always there. Play simulates a copy of it
+    struct prefab_view {
+
+        std::option<GLT::game::session_id>          session = std::none;
+        std::string                                 path = default;         // content-relative .gprefab
+        std::string                                 name = default;
+        std::option<std::asset::ref<GLT::prefab::prefab_asset>> asset = std::none;
+        std::ecs::entity                            root = default;
+        std::ecs::entity                            helpers = default;
+        usize                                       saved_steps = 0;        // the undo history's steps when it was saved
+        u32                                         close_waits = 0;        // frames a close waited for its save
+        // asked this frame
+        bool                                        save_request = false;
+        bool                                        close_request = false;
+        std::string                                 place_request = default; // a .gprefab dropped on the View
+        std::ui::vec2                               place_at = default;     // where, as a share of the View (0 to 1)
+        std::darray<GLT::editor::prefab_request>    requests = default;
+        u32                                         seen_tick = 0;          // the edited world's tick last looked at for changed instances
+    }
+
+
+    struct play_view {
+
+        std::option<GLT::game::session_id>          session = std::none;    // player 1's session, shown in the Scene
+        bool                                        captured = false;       // keyboard and mouse go there (Escape gives them back)
+        std::option<GLT::game::session_id>          captured_session = std::none;
+        bool                                        paused = false;
+        bool                                        toggle = false;         // asked by a key or button: done after the frame
+        bool                                        toggle_pause = false;
+        std::option<GLT::game::session_id>          source = std::none;     // what it is a copy of: the edited world or an open prefab's
+        u32                                         players = 1;            // how many Play starts (each a copy); the others' views
+        GLT::editor::play_mode                      mode = GLT::editor::play_mode::in_editor;
+        std::darray<GLT::editor::player_view>       others = default;
+        u64                                         last_view = 0;          // where a view's id comes from
+        bool                                        in_view = false;        // player 1 plays in the View (its editing bars hide)
+        bool                                        show_view = false;      // the View comes to the front (Play started in it)
+        std::darray<GLT::editor::shown_message>     messages = default;     // what player 1's session's graphs printed lately
+    }
+
+
+    // A mapping context leading keys to an open input action: its path, and each key's label and direction
+    struct input_use {
+
+        std::string                                 context = default;
+        std::darray<std::string>                    keys = default;
+        std::darray<std::string>                    directions = default;
+    }
+
+
+    // An input action (.gaction) or mapping context (.gmapping) open in its window: where it is (absolute, and
+    // content-relative as shown), which of the two, what it holds as edited, the file's text as last read or written
+    // (it changed when they differ), why the file couldn't be read or written ("" when it could), its windows, the
+    // mapping picked (its Details show it), the actions added to a context that have no key yet, the name and value
+    // type of a new action being made, the value types of the actions it names, (an action) the contexts leading keys
+    // to it, and the content's input actions (its pickers offer them); those are read again now and then
+    struct input_document {
+
+        std::string                                 file = default;
+        std::string                                 path = default;
+        bool                                        is_mapping = false;
+        GLT::input::input_action                    action = default;
+        GLT::input::mapping_context                 context = default;
+        std::string                                 saved = default;
+        std::string                                 problem = default;
+        GLT::editor::document_names                 names = default;
+        std::option<usize>                          picked = std::none;
+        std::darray<std::string>                    keyless = default;
+        std::string                                 new_action = default;
+        usize                                       new_type = 2;
+        std::hash_map<std::string, GLT::input::value_type> types = default;
+        std::darray<GLT::editor::input_use>         used_by = default;
+        std::darray<std::string>                    action_files = default;
+        f64                                         read_at = -100.0;
+        bool                                        show_request = false;
+        bool                                        close_request = false;
+        bool                                        save_request = false;
+    }
+
+
+    // The input files open in their windows, and the one whose panels draw
+    struct input_window {
+
+        std::darray<GLT::editor::input_document>    open = default;
+        usize                                       active = 0;
+    }
+
+
+    // An enum asset open in its window: where it is (absolute, and content-relative as shown), its items as edited, whether
+    // they differ from the file, and why the file couldn't be read or written ("" when it could)
+    struct enum_document {
+
+        std::string                                 file = default;
+        std::string                                 path = default;
+        GLT::procmesh::enum_asset                   asset = default;
+        bool                                        dirty = false;
+        std::string                                 problem = default;
+        std::string                                 new_item = default;
+    }
+
+
+    // A graph open in the general graph editor (a script graph): where it is (absolute, and content-relative), the
+    // document as edited with the library of its kind, the canvas, its window, the version of the canvas it was saved
+    // at, why it couldn't be read or written, the further settings of the picked node (by what they were read for),
+    // and what was asked of its window
+    struct graph_document {
+
+        std::string                                 file = default;
+        std::string                                 path = default;
+        std::graph::document                        doc = default;
+        std::graph::library                         library = default;
+        std::graph::editor::canvas                   canvas = default;
+        GLT::editor::document_names                 names = default;
+        u64                                         saved_version = 1;
+        std::string                                 problem = default;
+        std::string                                 extra_for = default;
+        std::darray<std::graph::parameter>          extra = default;
+        usize                                       library_types = 0;      // the component types its library knows
+        bool                                        show_request = false;
+        bool                                        close_request = false;
+        bool                                        save_request = false;
+    }
+
+
+    // The graphs open in the general graph editor, and the one whose panels draw
+    struct graph_window {
+
+        std::darray<GLT::editor::graph_document>    open = default;
+        usize                                       active = 0;
+        // the parameters of graphs and recipes the Inspector shows values for, by path, file stamp and generators
+        std::hash_map<std::string, std::darray<std::graph::parameter>> asset_parameters = default;
+        // the types and controls the Inspector draws parameter values with (a script graph's)
+        std::option<std::graph::library>            value_library = std::none;
+    }
+
+
+    // The loading screen over the Scene while the engine loads: its start (until the Scene shows what the renderer
+    // drew) and a play session's start (until the Scene shows it). It is the project's own loading screen when it has
+    // one, so Play shows what the game will show
+    struct loading_view {
+
+        std::option<GLT::ui::loading_screen>        screen = std::none;           // made with the first frame
+        GLT::loading::report                        told = default;               // the load, read once a frame
+        f32                                         opacity = 0.0;                // 1 while a load runs, fading after it
+        f32                                         seconds = 0.0;                // since the frame before
+        f64                                         seen_at = 0.0;                // st.clock of the frame before
+        bool                                        starting = true;              // the engine's start isn't over yet
+        bool                                        playing = false;              // a play session's load runs
+        u64                                         play_from = 0;                // the Scene image's frames when Play was pressed
+        std::darray<std::ui::texture>               textures = default;           // made for the screen's images
+        bool                                        remake = false;               // the settings named another screen or design
+        // what the game settings show: the project's loading screen and design (project.edp's `loading_screen` and
+        // `design`; "": the engine's), and the content's .widget and .design files to choose from
+        std::string                                 screen_file = default;
+        std::string                                 design_file = default;
+        std::darray<std::string>                    screen_choices = default;
+        std::darray<std::string>                    design_choices = default;
+        f64                                         choices_at = -100.0;
+    }
+
+    struct state {
+
+        std::ui::styled::settings                   look = default;
+        std::ui::styled::settings                   texts_of = default;           // the look the colour fields were filled from
+        // Settings › Appearance: the hex fields of the accent and the colours
+        std::darray<std::string>                    color_texts = default;
+        std::string                                 settings_search = default;
+        usize                                       settings_filter = 0;          // 0 every section, else its number
+        usize                                       settings_shown = 0;           // rows matching the search this frame
+        // Settings › Game input: the mapping waiting for a key ("context#name"), and the key's name once one was
+        // pressed (the row rebinds it)
+        std::option<std::string>                    binding_capture = std::none;
+        std::option<std::string>                    binding_captured = std::none;
+        std::ui::vec2                               binding_moved = default;      // the mouse's movement since it waits
+        std::option<usize>                          color_preview = std::none;    // the colour cycling through the rainbow
+        std::ui::styled::tokens                     tokens = default;             // the theme's colours this frame
+        GLT::editor::keymap                         keys = default;
+        std::option<GLT::editor::action>            capturing = std::none;        // Settings › Keys waits for this action's keys
+        bool                                        open_floating = false;        // windows open floating instead of docked
+        bool                                        renderer_opengl = false;      // the project's renderer uses OpenGL: so does the editor
+        std::string                                 ui_graphics = default;        // "VULKAN", "OPENGL" (a fallback says why)
+        bool                                        settings_changed = false;     // editor.cfg must be written
+        std::darray<GLT::editor::action>            requested = default;          // asked for this frame (menus, buttons)
+        std::darray<GLT::editor::action>            world_requested = default;    // of those, what needs the edited world (undo, copy, ...)
+        std::darray<u8>                             clipboard = default;          // copied entities (std::ecs::world::save_entities)
+        usize                                       clipboard_count = 0;
+        GLT::editor::tool                           tool = GLT::editor::tool::translate;
+        GLT::editor::gizmo_settings                 gizmo = default;
+        GLT::editor::gizmo_state                    gizmo_live = default;
+        std::ecs::entity                            selected = std::ecs::entity::null();
+        std::string                                 world_filter = default;
+        GLT::editor::content_browser                content = default;
+        std::darray<GLT::editor::console_line>      console = default;
+        GLT::editor::log_filter                     console_filter = GLT::editor::log_filter::all;
+        std::string                                 console_search = default;
+        u32                                         warnings = 0;
+        u32                                         errors = 0;
+        std::string                                 project = default;            // the project folder's name
+        GLT::editor::scene_view                     scene = default;
+        GLT::editor::material_view                  material = default;
+        GLT::editor::mesh_window                    mesh = default;
+        GLT::editor::procmesh_window                procmesh = default;
+        GLT::editor::graph_window                   graphs = default;
+        u64                                         plugins = 0;                  // active plugins (application_ready)
+        std::string                                 code_status = default;        // the game code's build: "", building, built, failed
+        std::string                                 code_output = default;        // what the last build of the game code wrote
+        u64                                         code_builds = 0;              // the game code's builds finished (code_output's)
+        bool                                        code_wanted = false;          // Build game code asked for (the menu, a new script)
+        bool                                        mesh_code_wanted = false;     // a proc-mesh graph saved: the game code's copy of it written again
+        std::string                                 script_name = default;        // the Content browser's New › Script field
+        std::option<GLT::editor::script_language>   script_request = std::none;   // a new script of script_name asked for
+        f32                                         frame_ms = 0.0;               // the last pass, smoothed
+        f64                                         clock = 0.0;                  // seconds since the editor started
+        std::string                                 notice = default;             // a short message in the status bar
+        f64                                         notice_until = 0.0;
+        bool                                        notice_is_error = false;
+        f64                                         title_clicked_at = -10.0;     // last press on the title bar: double-clicks maximize
+        std::filesystem::path                       project_root = default;       // the project folder: Profiler › Export writes log/traces/ there
+        std::filesystem::path                       content_root = default;       // `<project>/asset`: shown in Content, asset paths are relative to it
+        std::filesystem::path                       project_file = default;       // its project.edp
+        std::option<GLT::platform::window_handle>   drawing_window = std::none;   // the simulation window being drawn (none: the main one)
+        // Game settings › Worlds: the world the game starts with (project.edp's `world`, read by the engine), the one
+        // the editor opens instead ("": the game's; project.edp's `editor_world`, read by the editor only), and the
+        // .world files of the content to choose from (listed again every few seconds)
+        std::string                                 game_world = default;
+        std::string                                 editor_world = default;
+        std::darray<std::string>                    world_choices = default;
+        f64                                         world_choices_at = -100.0;
+        std::darray<std::string>                    mapping_files = default;      // the content's .gmapping files (Settings › Game input)
+        f64                                         mapping_files_at = -100.0;
+        // the game settings window's search and section chip (the editor settings window has settings_search/_filter)
+        std::string                                 game_settings_search = default;
+        usize                                       game_settings_filter = 0;
+        std::trace::capture                         trace = default;              // the newest seconds recorded
+        std::ui::profiler::view_state               trace_view = default;
+        bool                                        trace_tail = false;           // recording stopped: collect once more
+        bool                                        trace_compiled = false;       // std::trace is compiled into the editor
+        GLT::editor::world_view                     world = default;
+        GLT::editor::outline_view                   outline = default;
+        GLT::editor::inspector_view                 inspector = default;
+        GLT::editor::play_view                      play = default;
+        GLT::editor::loading_view                   loading = default;
+        GLT::editor::prefab_view                    prefab = default;
+        // prefabs open in windows of their own, the one the keys go to (its id; 0: the edited world) and the ids
+        // documents get
+        std::darray<GLT::editor::prefab_document>   documents = default;
+        u64                                         active_document = 0;
+        u64                                         next_document = 1;
+        std::string                                 prefab_open = default;  // a .gprefab to open (content-relative), asked this frame
+        std::string                                 select_named = default; // an entity to select by its name once there (GLT_EDITOR_SELECT)
+        // the enum asset open in its window (none: closed)
+        std::option<GLT::editor::enum_document>     enum_open = std::none;
+        GLT::editor::input_window                   inputs = default;
+        GLT::editor::editor_input                   input = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Asks for `a` (done after the frame, by the editor)
+    void request(mut GLT::editor::state& st, GLT::editor::action a);
+
+    // Whether both are the same session, or both none
+    bool same_session(std::option<GLT::game::session_id> a, std::option<GLT::game::session_id> b);
+
+    // Swaps the state's edit context (selection, Scene, World panel, gizmo, prefab mode) with `c`
+    void swap_context(mut GLT::editor::state& st, mut GLT::editor::edit_context& c);
+
+    // Asks for `task` on `e` (a prefab instance's part, or a tree to make a prefab of; done after the frame)
+    void ask_prefab(mut GLT::editor::state& st, GLT::editor::prefab_task task, std::ecs::entity e);
+
+    // The same for one component of `e` (its persist hash): revert or apply one override
+    void ask_prefab_component(mut GLT::editor::state& st, GLT::editor::prefab_task task, std::ecs::entity e, u64 component);
+
+
+    // The main window's input this pass into st.input; `typing`: the UI has the keyboard (keys stay with it),
+    // `typing_text`: a text field has it (the arrows, Backspace, Home and End stay with it, not the other keys)
+    void read_input(mut GLT::editor::state& st, std::windowing::input_state& input, bool typing, bool typing_text,
+        f32 seconds);
+
+
+    // A renderer's statistics as a view shows them: "12 of 40 draws · 1.2 M triangles · 2.31 ms GPU"
+    std::string statistics_text(GLT::api::render_statistics& s);
+
+
+    // Shows `text` in the status bar for a few seconds
+    void notify(mut GLT::editor::state& st, std::str text, bool is_error);
+
+
+    // Adds a line of the engine's log to the console
+    void add_log(mut GLT::editor::state& st, GLT::api::log_record& r);
+
+
+    // Whether the console shows lines of `level` with `filter`
+    bool shows(GLT::editor::log_filter filter, std::log::level level);
+
+
+    // The binding's text for menus and hints: "F11", "" when unbound
+    std::string shortcut_of(GLT::editor::state& st, GLT::editor::action a);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

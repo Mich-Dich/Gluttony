@@ -1,0 +1,193 @@
+
+import std;
+import engine::inspect::marks;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The weather: a few numbers that everything of the sky reads (sky::conditions). A preset is a set of them; one weather
+// becomes another over some seconds. Nothing in it is random: the same presets chosen at the same times give the same
+// weather on every machine
+
+namespace sky {
+
+    // CONSTANTS =======================================================================================================
+
+    // How dim something can get and still stand out from the sky behind it decides what `visibility` means (2 percent)
+    compile_time f32 visible_depth = 3.912;
+
+    // TYPES ===========================================================================================================
+
+    // Ready-made weathers: picking one in the Inspector (or from code) sets every value; a value changed afterwards makes
+    // it custom
+    enum weather_preset : u8 {
+
+        custom,
+        clear,
+        fair,
+        cloudy,
+        overcast,
+        drizzle,
+        rain,
+        storm,
+        snow,
+        blizzard,
+        fog,
+    }
+
+
+    // The weather at one moment
+    struct conditions {
+
+        f32                                         cover = 0.05;           // the share of the sky the clouds cover
+        f32                                         kind = 0.4;             // 0: a flat layer, 0.5: heaps, 1: a storm's towers
+        f32                                         cloud_base = 1200.0;    // m over the ground
+        f32                                         cloud_top = 1800.0;     // m over the ground
+        f32                                         visibility = 120000.0;  // m
+        f32                                         haze_height = 1200.0;   // m: the haze thins to a third every so many meters
+        f32                                         rain = 0.0;             // mm/h
+        f32                                         snow = 0.0;             // mm/h, melted
+        f32                                         temperature = 18.0;     // degrees Celsius
+        f32                                         wind = 4.0;             // m/s at 10 m
+        f32                                         gustiness = 0.2;        // 0 to 1, as GLT::wind::settings has it
+        f32                                         lightning = 0.0;        // flashes per minute
+
+        bool operator==(sky::conditions& other) = default;
+    }
+
+
+    // One weather becoming another: `now` is where it is
+    struct weather_blend {
+
+        sky::conditions                             now = default;
+        sky::conditions                             start = default;
+        sky::conditions                             goal = default;
+        f64                                         passed = 0.0;           // s since the goal was set
+        f32                                         over = 0.0;             // s from start to goal
+        bool                                        begun = false;
+    }
+
+    // COMPONENTS ======================================================================================================
+
+    // The weather the world is to have, on any entity (the first found counts), beside the sky::day or not. What it is at
+    // the moment is in the resource sky::now: it gets here in `blend` seconds after a change
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "sky.weather" }
+    struct weather {
+
+        @std::ui::group{ .name = "Weather" }
+        @std::ui::tooltip{ .text = "A ready-made weather: sets every value below. A value changed afterwards makes it custom" }
+        sky::weather_preset                         preset = sky::weather_preset::clear;
+        @std::ui::group{ .name = "Weather" }
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::unit{ .text = "s" }
+        @std::ui::tooltip{ .text = "How long the weather takes to become this one after a change (while no game runs: a second at most)" }
+        f32                                         blend = 30.0;
+        @std::ui::group{ .name = "Weather" }
+        @std::ui::label{ .text = "Show while editing" }
+        @std::ui::tooltip{ .text = "The editor's Scene has this weather too, with its rain and snow falling. Off: the sky is clear while you edit, the weather comes with the game" }
+        bool                                        in_editor = true;
+        @std::ui::group{ .name = "Weather" }
+        @std::ui::tooltip{ .text = "The weather stands still, in the game and while editing: rain and snow hang in the air and one weather no longer turns into another (one that you pick is there at once). The wind goes on" }
+        bool                                        paused = false;
+
+        @std::ui::group{ .name = "Clouds" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "The share of the sky the clouds cover" }
+        f32                                         cover = 0.05;
+        @std::ui::group{ .name = "Clouds" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "0: a flat layer, 0.5: heaps, 1: a storm's towers" }
+        f32                                         kind = 0.4;
+        @std::ui::group{ .name = "Clouds" }
+        @std::ui::label{ .text = "Base" }
+        @std::ui::step{ .value = 10.0 }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How high over the ground the clouds begin" }
+        f32                                         cloud_base = 1200.0;
+        @std::ui::group{ .name = "Clouds" }
+        @std::ui::label{ .text = "Top" }
+        @std::ui::step{ .value = 10.0 }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How high over the ground the clouds end: thicker clouds let less light through" }
+        f32                                         cloud_top = 1800.0;
+
+        @std::ui::group{ .name = "Air" }
+        @std::ui::step{ .value = 100.0 }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How far one can see at the ground: 120000 on a clear day, 5000 in rain, 100 in fog" }
+        f32                                         visibility = 120000.0;
+        @std::ui::group{ .name = "Air" }
+        @std::ui::step{ .value = 10.0 }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How high the haze goes: it thins to a third every so many meters" }
+        f32                                         haze_height = 1200.0;
+        @std::ui::group{ .name = "Air" }
+        @std::ui::step{ .value = 0.1 }
+        @std::ui::unit{ .text = "C" }
+        f32                                         temperature = 18.0;
+
+        @std::ui::group{ .name = "Rain and snow" }
+        @std::ui::step{ .value = 0.1 }
+        @std::ui::unit{ .text = "mm/h" }
+        @std::ui::tooltip{ .text = "0.5: drizzle, 6: rain, 35: a cloudburst" }
+        f32                                         rain = 0.0;
+        @std::ui::group{ .name = "Rain and snow" }
+        @std::ui::step{ .value = 0.1 }
+        @std::ui::unit{ .text = "mm/h" }
+        @std::ui::tooltip{ .text = "As the water it melts to: 1 is light snow, 10 heavy" }
+        f32                                         snow = 0.0;
+        @std::ui::group{ .name = "Rain and snow" }
+        @std::ui::step{ .value = 0.1 }
+        @std::ui::unit{ .text = "/min" }
+        f32                                         lightning = 0.0;
+        @std::ui::group{ .name = "Rain and snow" }
+        @std::ui::label{ .text = "Show cover" }
+        @std::ui::tooltip{ .text = "Lines on the ground around the camera, along the falling rain: blue where it lands, orange where something is over it (what has a collider; needs the physics plugin)" }
+        bool                                        show_cover = false;
+
+        @std::ui::group{ .name = "Wind" }
+        @std::ui::label{ .text = "Makes the wind" }
+        @std::ui::tooltip{ .text = "The weather sets the world's wind (its waves, its gusts, what it pushes); off: the world keeps its own" }
+        bool                                        makes_wind = true;
+        @std::ui::group{ .name = "Wind" }
+        @std::ui::label{ .text = "Speed" }
+        @std::ui::range{ .min = 0.0, .max = 60.0 }
+        @std::ui::unit{ .text = "m/s" }
+        f32                                         wind = 4.0;
+        @std::ui::group{ .name = "Wind" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         gustiness = 0.2;
+        @std::ui::group{ .name = "Wind" }
+        @std::ui::label{ .text = "Direction" }
+        @std::ui::unit{ .text = "deg" }
+        @std::ui::tooltip{ .text = "Where the wind blows to, from +x towards +z (no preset changes it)" }
+        f32                                         wind_direction = 30.0;
+
+        bool operator==(sky::weather& other) = default;
+    }
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The conditions of `preset`; of custom: clear's
+    sky::conditions conditions_of(sky::weather_preset preset);
+
+    // The conditions `w`'s fields say
+    sky::conditions conditions_of(sky::weather& w);
+
+    // `w` with the conditions of `preset`
+    sky::weather with_preset(sky::weather w, sky::weather_preset preset);
+
+    // `w` after it was changed from `before`: a preset picked sets its values, values that aren't the preset's make it custom
+    sky::weather settled(sky::weather w, sky::weather_preset before);
+
+    // The weather `share` (0 to 1) of the way from `from` to `to`. What spans many sizes (how far one sees, how much it
+    // rains) goes evenly in its size, not its meters
+    sky::conditions between(sky::conditions& from, sky::conditions& to, f32 share);
+
+    // Moves `blend` on by `seconds` towards `goal`; another goal than before starts from where it is now and takes `over`
+    // seconds. The very first goal is there at once
+    void advance(mut sky::weather_blend& blend, sky::conditions& goal, f32 over, f64 seconds);
+
+}

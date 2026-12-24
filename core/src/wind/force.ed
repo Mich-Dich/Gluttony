@@ -1,0 +1,293 @@
+
+import std;
+import render::scene;
+import render::water;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::wind {
+
+    // CONSTANTS =======================================================================================================
+
+    // What a body's weight is worked out with for the rest rule (m/s²)
+    private compile_time f32 falling = 9.81;
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The box around the pieces of a compound collider, in the entity's space before scaling: its middle and its half
+    // sizes. None without pieces
+    private std::option<GLT::wind::outline> box_around(GLT::physics::collider_parts& parts) {
+
+        mut std::math::vec3 low = std::math::vec3::make(1.0e30, 1.0e30, 1.0e30);
+        mut std::math::vec3 high = std::math::vec3::make(-1.0e30, -1.0e30, -1.0e30);
+        mut bool any = false;
+        for (GLT::physics::collider_piece& piece : parts.pieces) {
+            if (piece.kind == GLT::physics::piece_kind::box) {
+                low = std::math::min(low, piece.center - piece.half_extent);
+                high = std::math::max(high, piece.center + piece.half_extent);
+                any = true;
+                continue;
+            }
+            for (std::math::vec3 point : piece.points) {
+                low = std::math::min(low, point);
+                high = std::math::max(high, point);
+                any = true;
+            }
+        }
+        if (!any) { return std::none; }
+        return std::some(GLT::wind::outline{
+            .kind = GLT::wind::outline_kind::box,
+            .center = (low + high) * 0.5,
+            .half_extent = (high - low) * 0.5,
+        });
+    }
+
+    // The still level of the body of water over the world point (x, z); none: no water there
+    private std::option<f64> water_level(std::ecs::world& world, f64 x, f64 z) {
+
+        if (!world.has_resource<GLT::render::water_volumes>()) { return std::none; }
+        for (GLT::render::water_volume& v : world.resource<GLT::render::water_volumes>().volumes) {
+            if (GLT::render::over_water(v, x, z)) { return std::some(v.center.y); }
+        }
+        return std::none;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // Pushes the bodies, run by the physics before every step
+    private class body_hook : GLT::physics::step_hook {
+
+        void before_step(mut std::ecs::world& world, mut GLT::physics::simulation& simulation, f32 seconds) mut override {
+
+            GLT::wind::push_bodies(mut world, mut simulation);
+        }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_force(mut std::ecs::world& world) {
+
+        world.register_component<GLT::wind::response>();
+        GLT::physics::add_step_hook(mut world, GLT::wind::hook_name, std::unique_ptr<GLT::wind::body_hook>::make(GLT::wind::body_hook{}));
+    }
+
+
+    std::option<GLT::wind::outline> outline_of(GLT::physics::collider& c, std::option<GLT::physics::collider_parts&> parts,
+        std::math::vec3 scale) {
+
+        std::math::vec3 size = std::math::vec3::make(scale.x.abs(), scale.y.abs(), scale.z.abs());
+        match (c.shape) {
+            GLT::physics::shape_kind::box => return std::some(GLT::wind::outline{
+                .kind = GLT::wind::outline_kind::box,
+                .center = c.offset * scale,
+                .half_extent = c.half_extent * size,
+            }),
+            GLT::physics::shape_kind::sphere => return std::some(GLT::wind::outline{
+                .kind = GLT::wind::outline_kind::ball,
+                .center = c.offset * scale,
+                .radius = c.radius * size.x.max(size.y).max(size.z),
+            }),
+            GLT::physics::shape_kind::capsule => return std::some(GLT::wind::outline{
+                .kind = GLT::wind::outline_kind::upright,
+                .center = c.offset * scale,
+                .radius = c.radius * size.x.max(size.z),
+                .half_height = c.half_height * size.y,
+            }),
+            GLT::physics::shape_kind::cylinder => return std::some(GLT::wind::outline{
+                .kind = GLT::wind::outline_kind::upright,
+                .center = c.offset * scale,
+                .radius = c.radius * size.x.max(size.z),
+                .half_height = c.half_height * size.y,
+            }),
+            GLT::physics::shape_kind::compound => {
+                match (parts) {
+                    std::some(pieces) => match (GLT::wind::box_around(pieces)) {
+                        std::some(around) => return std::some(GLT::wind::outline{
+                            .kind = GLT::wind::outline_kind::box,
+                            .center = (around.center + c.offset) * scale,
+                            .half_extent = around.half_extent * size,
+                        }),
+                        std::none => return std::none,
+                    },
+                    std::none => return std::none,
+                }
+            },
+            _ => return std::none,
+        }
+    }
+
+
+    f32 area_across(GLT::wind::outline& o, std::math::vec3 along) {
+
+        match (o.kind) {
+            GLT::wind::outline_kind::box => {
+                std::math::vec3 h = o.half_extent;
+                return 4.0 * (h.y * h.z * along.x.abs() + h.x * h.z * along.y.abs() + h.x * h.y * along.z.abs());
+            },
+            GLT::wind::outline_kind::ball => return std::math::pi * o.radius * o.radius,
+            GLT::wind::outline_kind::upright => {
+                f32 side = (1.0 - along.y * along.y).max(0.0).sqrt();
+                return 4.0 * o.radius * o.half_height * side + std::math::pi * o.radius * o.radius * along.y.abs();
+            },
+        }
+    }
+
+
+    f32 reach_up(GLT::wind::outline& o, std::math::quat turn) {
+
+        match (o.kind) {
+            GLT::wind::outline_kind::box => {
+                // each of its axes as it stands in the world: how much of it points up
+                f32 x_up = (turn * std::math::vec3::make(1.0, 0.0, 0.0)).y.abs();
+                f32 y_up = (turn * std::math::vec3::make(0.0, 1.0, 0.0)).y.abs();
+                f32 z_up = (turn * std::math::vec3::make(0.0, 0.0, 1.0)).y.abs();
+                return o.half_extent.x * x_up + o.half_extent.y * y_up + o.half_extent.z * z_up;
+            },
+            GLT::wind::outline_kind::ball => return o.radius,
+            GLT::wind::outline_kind::upright => {
+                f32 y_up = (turn * std::math::vec3::make(0.0, 1.0, 0.0)).y.abs();
+                return o.half_height * y_up + o.radius * (1.0 - y_up * y_up).max(0.0).sqrt();
+            },
+        }
+    }
+
+
+    f32 share_above(f64 bottom, f64 top, f64 level) {
+
+        if (top <= bottom) { return if (bottom >= level) { 1.0 } else { 0.0 }; }
+        return cast::round<f32>(((top - level) / (top - bottom)).clamp(0.0, 1.0));
+    }
+
+
+    f32 share_held(GLT::wind::outline& o, std::math::quat turn, f32 friction, bool jointed) {
+
+        if (jointed || o.kind != GLT::wind::outline_kind::box) { return GLT::wind::rest_share; }
+        f32 narrow = o.half_extent.x.min(o.half_extent.y).min(o.half_extent.z);
+        f32 tips = narrow / GLT::wind::reach_up(o, turn).max(0.0001);
+        return (GLT::wind::held_share * friction.max(0.0).min(tips)).max(GLT::wind::rest_share);
+    }
+
+
+    std::math::vec3 drag_force(std::math::vec3 wind, std::math::vec3 velocity, f32 area, f32 drag) {
+
+        std::math::vec3 rushing = std::math::vec3::make(wind.x - velocity.x, 0.0, wind.z - velocity.z);
+        f32 fast = std::math::length(rushing);
+        return rushing * (0.5 * GLT::wind::air_density * drag * area * fast);
+    }
+
+
+    void push_bodies(mut std::ecs::world& world, mut GLT::physics::simulation& simulation) {
+
+        if (!world.has_resource<GLT::wind::state>()) { return; }
+        GLT::wind::state blowing = world.resource<GLT::wind::state>();
+        if (blowing.push <= 0.0) { return; }
+        mut std::darray<std::ecs::entity> loose = default;
+        world.each([mut &loose](std::ecs::entity e, GLT::physics::rigid_body& b, GLT::physics::collider& c) {
+            if (b.motion == GLT::physics::motion::dynamic && !c.sensor) { loose.push(e); }
+        });
+        // (what a joint holds, at either end)
+        mut std::darray<std::ecs::entity> jointed = default;
+        world.each([mut &jointed](std::ecs::entity e, GLT::physics::joint& j) {
+            jointed.push(e);
+            if (!j.other.is_null()) { jointed.push(j.other); }
+        });
+        for (std::ecs::entity e : loose) {
+            mut f32 drag = GLT::wind::body_drag;
+            mut f32 exposed = 1.0;
+            match (world.find<GLT::wind::response>(e)) {
+                std::some(own) => {
+                    drag = if (own.pushed) { own.drag.max(0.0) } else { 0.0 };
+                    exposed = own.exposed.clamp(0.0, 1.0);
+                },
+                std::none => {},
+            }
+            if (drag <= 0.0 || exposed <= 0.0) { continue; }
+            GLT::physics::body_state state = match (simulation.state_of(e)) {
+                std::some(s) => s,
+                std::none => continue,
+            };
+            if (state.mass <= 0.0) { continue; }
+            std::math::mat4x3 placed = match (world.find<GLT::render::transform>(e)) {
+                std::some(t) => t.world,
+                std::none => std::math::mat4x3::identity(),
+            };
+            std::math::vec3 scale = std::math::vec3::make(std::math::length(placed.c0), std::math::length(placed.c1),
+                std::math::length(placed.c2));
+            GLT::wind::outline shown = match (GLT::wind::outline_of(world.get<GLT::physics::collider>(e),
+                world.find<GLT::physics::collider_parts>(e), scale)) {
+                std::some(o) => o,
+                std::none => continue,
+            };
+
+            // water under it: only what is above the still level is pushed, and what floats is never left alone
+            std::math::vec3<f64> middle = state.position + (state.rotation * shown.center).to<f64>();
+            f64 up = cast<f64>(GLT::wind::reach_up(shown, state.rotation));
+            mut bool afloat = false;
+            match (GLT::wind::water_level(world, middle.x, middle.z)) {
+                std::some(level) => {
+                    exposed = exposed * GLT::wind::share_above(middle.y - up, middle.y + up, level);
+                    afloat = middle.y - up < level;
+                },
+                std::none => {},
+            }
+            if (exposed <= 0.0) { continue; }
+
+            // the points it is pushed at: along a box's longest side, else its middle
+            mut std::math::vec3 lengthwise = std::math::vec3::zero();
+            mut f32 span = 0.0;
+            if (shown.kind == GLT::wind::outline_kind::box) {
+                std::math::vec3 h = shown.half_extent;
+                if (h.x >= h.y && h.x >= h.z) {
+                    lengthwise = std::math::vec3::make(1.0, 0.0, 0.0);
+                    span = h.x * 2.0;
+                } else if (h.z >= h.y) {
+                    lengthwise = std::math::vec3::make(0.0, 0.0, 1.0);
+                    span = h.z * 2.0;
+                } else {
+                    lengthwise = std::math::vec3::make(0.0, 1.0, 0.0);
+                    span = h.y * 2.0;
+                }
+            }
+            usize count = cast<usize>(cast::saturate<u32>((span / GLT::wind::span_per_point).floor())).max(1).min(GLT::wind::most_points);
+            f32 each = 1.0 / cast::round<f32>(cast::truncate<u32>(count));
+            std::math::quat back = std::math::conjugate(state.rotation);
+            mut std::array<std::math::vec3, 5> pushes = default;
+            mut std::array<std::math::vec3<f64>, 5> places = default;
+            mut std::math::vec3 total = std::math::vec3::zero();
+            for (usize k : 0..count) {
+                f32 along_it = ((cast::round<f32>(cast::truncate<u32>(k)) + 0.5) * each - 0.5) * span;
+                std::math::vec3 from_origin = state.rotation * (shown.center + lengthwise * along_it);
+                std::math::vec3<f64> place = state.position + from_origin.to<f64>();
+                std::math::vec3 wind = GLT::wind::at(blowing, place);
+                std::math::vec3 moving = GLT::physics::velocity_at(state, place);
+                std::math::vec3 rushing = std::math::vec3::make(wind.x - moving.x, 0.0, wind.z - moving.z);
+                f32 fast = std::math::length(rushing);
+                places[k] = place;
+                if (fast <= 0.0001) { continue; }
+                f32 area = GLT::wind::area_across(shown, back * (rushing / fast)) * exposed * each;
+                pushes[k] = GLT::wind::drag_force(wind, moving, area, drag) * blowing.push;
+                total = total + pushes[k];
+            }
+            // (at rest on land, and pushed by less than the ground holds: left alone, so it may sleep)
+            if (!afloat && std::math::length(state.linear) < GLT::wind::rest_speed && std::math::length(state.angular) < GLT::wind::rest_turn) {
+                mut bool held_by_joint = false;
+                for (std::ecs::entity other : jointed) { held_by_joint = held_by_joint || other == e; }
+                f32 weight = state.mass * GLT::wind::falling * world.get<GLT::physics::rigid_body>(e).gravity_factor.max(0.0);
+                f32 held = GLT::wind::share_held(shown, state.rotation, world.get<GLT::physics::collider>(e).friction, held_by_joint);
+                if (std::math::length(total) < held * weight) { continue; }
+            }
+            for (usize k : 0..count) {
+                if (std::math::length(pushes[k]) > 0.0) { simulation.add_force_at(e, pushes[k], places[k]); }
+            }
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

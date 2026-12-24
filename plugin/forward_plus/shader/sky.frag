@@ -1,6 +1,6 @@
 // The sky, looked at along the view direction of each pixel: the world's sky cube (a plugin's picture, black without
-// one), the disc and glow of the first directional light (the frame's sun) and the fog towards the far plane. HDR: the
-// bright parts bloom. With a clear colour for a sky it only draws the deep water seen through a water surface.
+// one; or what a sky material's code gives for the direction, the material before this text), the disc and glow of the
+// first directional light (the frame's sun) and the fog towards the far plane. HDR: the bright parts bloom. With a clear colour for a sky it only draws the deep water seen through a water surface.
 
 layout(location = 0) in vec2 v_ndc;
 layout(location = 0) out vec4 out_color;
@@ -9,7 +9,25 @@ layout(set = 1, binding = 2) uniform samplerCube sky_cube;
 
 layout(push_constant, std430) uniform sky_constants {
     frame_data frame;
+#ifdef MATERIAL_DOMAIN_SKY
+    material_parameters material;
+#else
+    uvec2 material;
+#endif
+    uvec4 unused;
 } pc;
+
+#ifdef MATERIAL_DOMAIN_SKY
+vec3 wind_at(vec3 world_position) {
+    return wind_over(pc.frame.wind, world_position);
+}
+
+// (the sky is not lit by itself)
+bool sky_light(vec3 direction, float roughness, out vec3 light) {
+    light = vec3(0.0);
+    return false;
+}
+#endif
 
 void main() {
     frame_data f = pc.frame;
@@ -26,12 +44,27 @@ void main() {
         if (!deep) {
             discard;
         }
-        out_color = vec4(f.water_scatter.rgb, 1.0);
+        out_color = vec4(deep_water(f), 1.0);
         return;
     }
 
-    vec3 color = texture(sky_cube, d).rgb;
     int sun_index = int(f.sun.z);
+    float sun_seen = 1.0;
+#ifdef MATERIAL_DOMAIN_SKY
+    params = pc.material;
+    sky_input i = sky_input(d, 2.0 * abs(f.inverse_projection[1][1]) * f.screen.w, f.time, f.camera_world.xyz, f.camera_tile.xyz,
+        vec3(0.0, 1.0, 0.0), vec3(0.0));
+    if (sun_index >= 0 && uint(sun_index) < f.directional_count) {
+        i.to_sun = -f.lights.items[sun_index].direction_kind.xyz;
+        i.sunlight = f.lights.items[sun_index].color_intensity.rgb;
+    }
+    sky_output o = sky_output(vec3(0.0), 1.0);
+    sky(i, o);
+    vec3 color = max(o.color, vec3(0.0));
+    sun_seen = clamp(o.sun, 0.0, 1.0);
+#else
+    vec3 color = texture(sky_cube, d).rgb;
+#endif
     if (sun_index >= 0 && uint(sun_index) < f.directional_count) {
         light l = f.lights.items[sun_index];
         vec3 to_sun = -l.direction_kind.xyz;
@@ -40,12 +73,22 @@ void main() {
         float disc = smoothstep(f.sun.x - edge * 0.08, f.sun.x + edge * 0.08, c);
         float r = clamp((1.0 - c) / max(edge, 1e-6), 0.0, 1.0);
         disc *= 1.0 - 0.45 * (1.0 - sqrt(max(1.0 - r, 0.0)));      // darker towards the limb
+        // (the glow around it: a sky material's air has its own)
+#ifdef MATERIAL_DOMAIN_SKY
+        color += l.color_intensity.rgb * (disc * f.sun.y * sun_seen);
+#else
         float glow = pow(max(c, 0.0), 2000.0) * 0.6 + pow(max(c, 0.0), 120.0) * 0.06 + pow(max(c, 0.0), 12.0) * 0.006;
         color += l.color_intensity.rgb * (disc * f.sun.y + glow * f.sun.y * 0.1);
+#endif
     }
     // the fog towards the far plane hides the sky where it is thick (it thins upwards above its height)
     vec3 fog_rgb;
     float fogged = fog_amount(f, d * f.depth_slicing.y, fog_rgb);
+#ifdef MATERIAL_DOMAIN_SKY
+    if (f.sky.y > 0.5) {
+        fog_rgb = mix(fog_rgb, textureLod(sky_blurred, fog_way(d), 1.0).rgb, f.sky.w);
+    }
+#endif
     color = mix(color, fog_rgb, fogged);
 
     // water: under it the sky is seen through the water up to the surface (and not at all looking down); above it, a
@@ -53,9 +96,9 @@ void main() {
     if (water_on(f)) {
         float level = f.water_level.x;
         if (camera_under_water(f)) {
-            color = d.y > 1e-4 ? through_water(f, color, water_crossing(f, d)) : f.water_scatter.rgb;
+            color = d.y > 1e-4 ? through_water(f, color, water_crossing(f, d)) : deep_water(f);
         } else if (d.y < -1e-4 && over_water(f, d.xz * (level / d.y))) {
-            color = f.water_scatter.rgb;
+            color = deep_water(f);
         }
     }
     out_color = vec4(color, 1.0);

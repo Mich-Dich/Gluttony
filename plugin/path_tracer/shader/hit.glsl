@@ -5,6 +5,17 @@ layout(push_constant, std430) uniform trace_constants {
     frame_data frame;
 } pc;
 
+// The contract's wind_at
+vec3 wind_at(vec3 world_position) {
+    return wind_over(pc.frame.wind, world_position);
+}
+
+// (the tracer's own rays bring the sky back)
+bool sky_light(vec3 direction, float roughness, out vec3 light) {
+    light = vec3(0.0);
+    return false;
+}
+
 hitAttributeEXT vec2 hit_barycentrics;
 
 // The hit's triangle and its surface
@@ -15,10 +26,6 @@ struct hit_surface {
     vec3 normal;                // the shading normal: the material's applied to the mesh's frame, same side
     uint flags;                 // the instance's
 };
-
-vec4 unpack_color(uint bits) {
-    return vec4(float(bits & 0xffu), float((bits >> 8u) & 0xffu), float((bits >> 16u) & 0xffu), float(bits >> 24u)) / 255.0;
-}
 
 // The material's surface at the hit; `cone_width` is the ray cone's width there (0: texture level 0)
 hit_surface surface_at_hit(float cone_width) {
@@ -59,8 +66,7 @@ hit_surface surface_at_hit(float cone_width) {
     vec2 uv2 = vec2(c.normal_u.w, c.v_color.x);
     vec2 uv = uv0 * w.x + uv1 * w.y + uv2 * w.z;
     vec4 tangent = a.tangent * w.x + b.tangent * w.y + c.tangent * w.z;
-    vec4 color = unpack_color(floatBitsToUint(a.v_color.y)) * w.x + unpack_color(floatBitsToUint(b.v_color.y)) * w.y
-        + unpack_color(floatBitsToUint(c.v_color.y)) * w.z;
+    vec4 color = vertex_color(a) * w.x + vertex_color(b) * w.y + vertex_color(c) * w.z;
 
     // the texture level: the uv area per world area of the triangle, times the cone's width over the cosine
     vec2 duv1 = uv1 - uv0;

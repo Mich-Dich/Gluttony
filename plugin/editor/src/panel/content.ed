@@ -11,10 +11,13 @@ import panel::material_editor;
 import panel::mesh;
 import panel::enum_editor;
 import panel::input_editor;
+import panel::widget_editor;
+import panel::design_editor;
 import graph::editor;
 import panel::procmesh;
 import engine::procmesh::graph;
 import engine::render::scene;
+import engine::ui::assets;
 import panel::import_window;
 
 
@@ -537,6 +540,13 @@ namespace GLT::editor {
     }
 
 
+    // Whether `path` is a file of the game's interface: a widget file or a design file
+    private bool is_interface_file(std::str path) {
+
+        return path.ends_with(std::format(f".{GLT::ui::widget_extension}").as_str()) || path.ends_with(std::format(f".{GLT::ui::design_extension}").as_str());
+    }
+
+
     // The New menu's icon of a template that makes files with `extension`
     private std::ui::icon template_icon(std::str extension) {
 
@@ -548,6 +558,8 @@ namespace GLT::editor {
         if (extension == "genum") { return std::ui::icon::list; }
         if (extension == "gaction") { return std::ui::icon::bolt; }
         if (extension == "gmapping") { return std::ui::icon::grid; }
+        if (extension == GLT::ui::widget_extension) { return std::ui::icon::layout; }
+        if (extension == GLT::ui::design_extension) { return std::ui::icon::eye; }
         if (extension == "gprefab") { return std::ui::icon::layers; }
         if (extension == "gmat" || extension == "gminst") { return std::ui::icon::layers; }
         return std::ui::icon::file;
@@ -1350,7 +1362,8 @@ namespace GLT::editor {
                         bool asset_file = path.as_str().ends_with(".gmat") || path.as_str().ends_with(".gminst")
                             || path.as_str().ends_with(".gtex") || path.as_str().ends_with(".gmesh")
                             || path.as_str().ends_with(".gpmesh") || GLT::procmesh::is_graph_path(path.as_str()) || path.as_str().ends_with(".genum")
-                            || GLT::editor::opens_in_graph_editor(path.as_str()) || GLT::editor::is_input_path(path.as_str());
+                            || GLT::editor::opens_in_graph_editor(path.as_str()) || GLT::editor::is_input_path(path.as_str())
+                            || GLT::editor::is_interface_file(path.as_str());
                         if (kind == GLT::editor::asset_kind::folder) {
                             open = std::some(std::filesystem::path::from(path.as_str()));
                         } else if (path.as_str().ends_with(".gmat") || path.as_str().ends_with(".gminst")) {
@@ -1369,6 +1382,10 @@ namespace GLT::editor {
                             GLT::editor::open_input(mut st, path.as_str(), rel.as_str());
                         } else if (GLT::editor::opens_in_graph_editor(path.as_str())) {
                             GLT::editor::open_graph(mut st, path.as_str(), rel.as_str());
+                        } else if (GLT::editor::is_widget_path(path.as_str())) {
+                            GLT::editor::open_widget(mut st, path.as_str(), rel.as_str());
+                        } else if (GLT::editor::is_design_path(path.as_str())) {
+                            GLT::editor::open_design(mut st, path.as_str(), rel.as_str());
                         } else if (!asset_file) {
                             std::darray<std::asset::import_choice> ways =
                                 assets.imports_for(std::filesystem::path::from(path.as_str()));

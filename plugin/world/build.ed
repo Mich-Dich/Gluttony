@@ -13,7 +13,7 @@ namespace build {
             .modules = "src"
         });
         graph.import_modules(world, core, "engine");
-        graph.link(world, graph.target_of(core, "core"));           // its code and state: the engine's libcore.so
+        graph.link(world, graph.target_of(core, "engine"));         // its code and state: in the engine, the program that loads it
         std::trace::add_options(mut graph, world);              // -Dtracing=on|off, -Dtrace_allocations=on|off
 
         // `edaxc test`: world files, layouts and the streamer without a window

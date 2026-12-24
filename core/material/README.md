@@ -47,7 +47,7 @@ parameters {
 }
 
 void vertex(inout vertex_data v) {                          // optional
-    if (use_wind) { v.world_position.x += sin(v.time + v.world_position.y) * params.sway; }
+    if (use_wind) { v.world_position += wind_at(v.world_position) * params.sway * (1.0 - v.uv.y); }
 }
 
 void surface(surface_input i, inout surface_output o) {    // required
@@ -90,6 +90,34 @@ void background(background_input i, inout background_output o) {
     o.color = mix(params.horizon.rgb, params.zenith.rgb, clamp(i.direction.y, 0.0, 1.0));
 }
 ```
+
+## A sky
+
+`domain = sky;` is a background that lives: its `sky()` runs every frame, so it can move, and it is the light around
+everything (in place of the environment's two ambient colours, times `ambient_intensity`). The environment's `background` names
+it like any other. Forward+ draws it with its own code, a pixel at a time, and takes its light from a small cube; the path tracer
+draws it into its cube every frame.
+
+```glsl
+material {
+    domain = sky;
+}
+
+void sky(sky_input i, inout sky_output o) {
+    // i.direction, i.texel_angle, i.time, i.camera_world and i.camera_tile, i.to_sun and i.sunlight (the first directional light)
+    o.color = vec3(0.1, 0.2, 0.4) * (0.5 + 0.5 * i.direction.y);
+    o.sun = 1.0;                                  // how much of the sun's own disc is seen there
+}
+```
+
+A surface with a look of its own (water) asks `sky_light(direction, roughness, light)` for the sky's light: false when the world
+has no sky material. The fog takes its colour from the sky behind it by the environment's `fog_sky`.
+
+## Textures of render features
+
+A plugin can fill textures on the GPU every frame and publish them under a name (`src/render/feature.edh`). A material
+reads them as its other textures: `texture density = "sky:density" { usage = linear; }`, with `sample_texture_level` for a flat one,
+`sample_volume` for a volume and `sample_cube` for a cube. Without the plugin they are black.
 
 ## Asset packs
 
@@ -142,6 +170,10 @@ What a material's code can use, the same in every renderer:
 - `vertex_data`: world position (relative to the camera), normal, tangent, uv, colour, time, `camera_world` and
   `camera_tile`.
 - `sample_texture`, `sample_texture_level` (also in `vertex()`), `texture_size`, `unpack_normal`, `PI`.
+- `wind_at(position)`: the world's wind there now (m/s along the world's axes, gusts included; 0 without a wind), what
+  `GLT::wind::at` gives the bodies and the particles. `position` as `surface_input` and `vertex_data` have it. For
+  `vertex()` first of all: it costs twelve sines. A renderer has `wind_field wind;` in its frame's data
+  (`GLT::wind::shader_field_of(world, eye)`) and defines `wind_at` with the contract's `wind_over`.
 - `traced_reflection(i, light)`: for glass and water (transmission over 0 in the path tracer's branch), the surface
   forward_plus traced in this fragment's mirror reflection when its ray traced reflections are on (the boat, the coast:
   lit); false where it meets the sky or other water, or otherwise. `traced_reflection_share(i, light)` is the same

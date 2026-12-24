@@ -1,5 +1,6 @@
 // A shadow ray's any hit on a masked, blended or light passing instance: light passes through holes, by chance through
-// blended surfaces, and dimmed through surfaces that let it through and by their insides (unbent: no caustics)
+// blended surfaces, and dimmed through surfaces that let it through and by their insides (the boundary doesn't bend the
+// ray: the sun's way under water is bent by the one who sends it, in two rays)
 
 layout(location = 1) rayPayloadInEXT shadow_payload shadow;
 
@@ -10,18 +11,22 @@ void main() {
             ignoreIntersectionEXT;
         }
         // what goes through: the transmission of what the boundary doesn't reflect, tinted by the colour on the way in.
-        // The ray isn't bent, so it is the light's way on the outside: the boundary's reflection is the one for light
-        // coming from there at that angle, on either side (light from a low sun still reaches the sea floor: inside
-        // the water it goes down more steeply, below the angle of total internal reflection)
+        // An unbent ray is the light's way on the outside: the boundary's reflection is the one for light coming from
+        // there at that angle, on either side (light from a low sun still reaches the sea floor: inside the water it
+        // goes down more steeply, below the angle of total internal reflection). A bent ray is its way on the inside
         float t = clamp(h.o.transmission, 0.0, 1.0);
         float ior = max(h.o.ior, 1.0);
-        float cos_outside = abs(dot(h.normal, gl_WorldRayDirectionEXT));
-        float cos_inside = sqrt(max(1.0 - (1.0 - cos_outside * cos_outside) / (ior * ior), 0.0));
+        float cos_ray = abs(dot(h.normal, gl_WorldRayDirectionEXT));
+        float cos_outside = shadow.bent != 0u ? sqrt(max(1.0 - (1.0 - cos_ray * cos_ray) * (ior * ior), 0.0)) : cos_ray;
+        float cos_inside = shadow.bent != 0u ? cos_ray : sqrt(max(1.0 - (1.0 - cos_ray * cos_ray) / (ior * ior), 0.0));
         float passed = t * (1.0 - dielectric_fresnel(cos_outside, 1.0 / ior));
         shadow.through *= passed * (h.i.front_facing ? clamp(h.o.base_color, vec3(0.0), vec3(1.0)) : vec3(1.0));
-        // the length inside: along the unbent ray, shortened to the bent way's (steeper inside)
+        // the length inside: from where the light's way began (the part before this ray, then along it: an unbent
+        // ray's length shortened to the bent way's, steeper inside)
         vec3 extinction = max(h.o.absorption, vec3(0.0)) + max(h.o.scattering, vec3(0.0));
-        shadow.optical += extinction * (h.i.front_facing ? -gl_HitTEXT : gl_HitTEXT) * (cos_outside / max(cos_inside, 1e-3));
+        float gone = shadow.before + gl_HitTEXT * (shadow.bent != 0u ? 1.0 : cos_outside / max(cos_inside, 1e-3));
+        shadow.optical += extinction * (h.i.front_facing ? -gone : gone);
+        shadow.crossed++;
         if (dot(shadow.through, shadow.through) > 0.0) {
             ignoreIntersectionEXT;
         }

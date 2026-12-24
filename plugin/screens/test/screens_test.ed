@@ -1,0 +1,250 @@
+import std;
+import engine::game::clock;
+import engine::game::session;
+import engine::game::session_manager;
+import engine::input::definition;
+import engine::input::runtime;
+import engine::ui::layer;
+import layer;
+import screen;
+
+
+
+// The screens plugin without a window: the values a world's screens show, a HUD drawn by the plugin's layer (and not
+// in a world that doesn't simulate), a menu shown by its input action that takes the game's keys and pauses the game,
+// what its buttons say (the plugin's own actions carried out, the game's handed on for one pass), and a game that asks
+// to end. `edaxc test` in plugin/screens runs it
+
+compile_time std::static_str hud_file = "widget speed {\n    text = \"{player.knots} kn\";\n    anchor = (0, 0, 0, 0);\n    offset = (20, 20);\n}\n";
+
+compile_time std::static_str menu_file = "widget menu {\n    look = \"card\";\n    flow = column;\n    gap = 8;\n    anchor = (0.5, 0.5, 0, 0);\n    offset = (-100, -80);\n"
+    "    width = 200px;\n}\n"
+    "widget resume {\n    in = menu;\n    kind = button;\n    look = \"button.primary\";\n    text = \"Resume\";\n    width = fill;\n    action = \"screen.hide\";\n}\n"
+    "widget save {\n    in = menu;\n    kind = button;\n    look = \"button\";\n    text = \"Save\";\n    width = fill;\n    action = \"save_game\";\n}\n"
+    "widget quit {\n    in = menu;\n    kind = button;\n    look = \"button.quiet\";\n    text = \"Quit\";\n    width = fill;\n    action = \"game.quit\";\n}\n";
+
+compile_time f32 pass_seconds = 0.02;
+
+
+// What a test draws with: the content folder with the two widget files, a layer of the plugin, and whoever-draws'
+// fonts, list, images and design
+struct stage {
+
+    std::filesystem::path                       content = default;
+    std::unique_ptr<GLT::ui::window_layer>      layer = screens::make_layer();
+    std::ui::fonts                              faces = std::ui::fonts::make();
+    std::ui::draw_list                          list = default;
+    GLT::ui::image_store                        images = default;
+    std::ui::retained::design                   standard = std::ui::retained::design::standard(std::ui::theme::dark());
+    std::ui::rect                               area = std::ui::rect{ .width = 800.0, .height = 600.0 };
+}
+
+
+stage make_stage() {
+
+    std::filesystem::path content = std::filesystem::temp_dir() / "glt_screens_test";
+    _ = std::filesystem::create_directories(content / "ui");
+    _ = std::filesystem::write_text(content / "ui" / "hud.gwidget", hud_file);
+    _ = std::filesystem::write_text(content / "ui" / "pause.gwidget", menu_file);
+    return stage{ .content = move content };
+}
+
+
+// One frame of `world` drawn by the stage's layer with the pointer at `cursor` and the left button as given; whether
+// the layer asked for a free pointer
+bool draw(mut stage& on, mut std::ecs::world& world, std::ui::vec2 cursor, bool down, bool pressed, bool released) {
+
+    on.list.begin(on.area.size());
+    std::ui::input in = std::ui::input{ .dt = pass_seconds, .cursor = cursor, .mouse_down = down, .mouse_pressed = pressed, .mouse_released = released };
+    mut GLT::ui::layer_frame frame = GLT::ui::layer_frame{
+        .world = world,
+        .scene = 1,
+        .area = on.area,
+        .in = in,
+        .seconds = pass_seconds,
+        .list = on.list,
+        .faces = on.faces,
+        .images = on.images,
+        .standard = on.standard,
+        .content = on.content,
+    };
+    (*on.layer).draw(mut frame);
+    return frame.wants_pointer;
+}
+
+
+// A click on `point`: the pointer there, the button down, the button up
+void click(mut stage& on, mut std::ecs::world& world, std::ui::vec2 point) {
+
+    draw(mut on, mut world, point, false, false, false);
+    draw(mut on, mut world, point, true, true, false);
+    draw(mut on, mut world, point, false, false, true);
+}
+
+
+// Where the widget `name` of the menu is on the stage: the same file laid out the same way
+std::ui::vec2 middle_of(mut stage& on, std::str name) {
+
+    mut std::ui::retained::tree same = std::ui::retained::tree::parse(menu_file).expect("the menu file reads");
+    same.update(std::ui::input{ .dt = pass_seconds }, on.area, mut on.faces, on.standard);
+    return same.box_of(same.find(name).expect("the widget")).center();
+}
+
+
+// One pass of the world's input with `key` down (or none), then the plugin's update; whether the game asked to end
+bool pass(mut std::ecs::world& world, mut GLT::input::input_library& library, std::str key) {
+
+    mut GLT::input::frame_input input = default;
+    if (!key.is_empty()) {
+        GLT::input::source pressed = GLT::input::source_of(key).expect("a key");
+        input.down[cast<usize>(pressed.code) / 64] = input.down[cast<usize>(pressed.code) / 64] | (1u64 << cast<u64>(pressed.code % 64));
+    }
+    world.resource_mut<GLT::input::players>().feed(0, input);
+    library.evaluate(mut world, pass_seconds);
+    return screens::update(mut world, pass_seconds);
+}
+
+
+void the_values_of_a_world() {
+
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::game::prepare_world(mut world, GLT::game::session_role::standalone);
+    screens::register_screens(mut world);
+    screens::set_number(mut world, "ship.speed", 12.5);
+    screens::set_text(mut world, "harbour", "Port Tern");
+    u64 changes = world.resource<screens::values>().changes;
+    screens::set_number(mut world, "ship.speed", 12.5);
+    screens::set_text(mut world, "harbour", "Port Tern");
+    run_time check (world.resource<screens::values>().changes == changes) else "a value set to what it is changes nothing";
+    screens::set_text(mut world, "crew", "7");
+    screens::value crew = world.resource<screens::values>().find("crew").expect("the value").clone();
+    run_time check (crew.is_number && crew.number == 7.0) else "a text that is a number counts as one";
+    run_time check (world.resource<screens::values>().find("harbour").expect("the value").text.as_str() == "Port Tern") else "a text is kept";
+}
+
+
+void a_hud_over_the_game() {
+
+    mut stage on = make_stage();
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::game::prepare_world(mut world, GLT::game::session_role::standalone);
+    screens::register_screens(mut world);
+    std::ecs::entity hud = world.spawn();
+    world.add(hud, screens::screen{ .widget = std::string::from("ui/hud.gwidget") });
+    mut GLT::input::input_library library = GLT::input::input_library::make();
+    pass(mut world, mut library, "");
+    run_time check (world.resource<screens::values>().find("player.knots").is_some() && world.resource<screens::values>().find("game.time").is_some())
+        else "the plugin sets its own values";
+
+    bool wants_pointer = draw(mut on, mut world, std::ui::vec2{ .x = 30.0, .y = 30.0 }, false, false, false);
+    run_time check (on.list.vertices.length() > 0) else "a shown screen is drawn";
+    run_time check (!wants_pointer) else "a HUD leaves the pointer to the game";
+    run_time check (!world.resource<GLT::input::players>().is_limited(0) && !world.resource<GLT::game::session_clock>().paused) else "a HUD takes nothing from the game";
+
+    screens::hide(mut world, hud);
+    draw(mut on, mut world, std::ui::vec2{ .x = 30.0, .y = 30.0 }, false, false, false);
+    run_time check (on.list.vertices.length() == 0 && !screens::is_shown(world, hud)) else "a hidden screen isn't drawn";
+    screens::show(mut world, hud);
+
+    // a world that doesn't simulate (an editor's): nothing is shown, nothing is taken
+    mut std::ecs::world edited = std::ecs::world::make();
+    GLT::game::prepare_world(mut edited, GLT::game::session_role::edited);
+    screens::register_screens(mut edited);
+    std::ecs::entity same = edited.spawn();
+    edited.add(same, screens::screen{ .widget = std::string::from("ui/hud.gwidget") });
+    draw(mut on, mut edited, std::ui::vec2{ .x = 30.0, .y = 30.0 }, false, false, false);
+    run_time check (on.list.vertices.length() == 0) else "an edited world's screens aren't drawn";
+
+    // a widget file that isn't there says so on screen instead of showing nothing
+    std::ecs::entity broken = world.spawn();
+    world.add(broken, screens::screen{ .widget = std::string::from("ui/none.gwidget") });
+    screens::hide(mut world, hud);
+    draw(mut on, mut world, std::ui::vec2{ .x = 30.0, .y = 30.0 }, false, false, false);
+    run_time check (on.list.vertices.length() > 0) else "a screen whose file can't be read says so";
+}
+
+
+void a_menu_that_takes_the_keys_and_pauses() {
+
+    mut stage on = make_stage();
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::game::prepare_world(mut world, GLT::game::session_role::standalone);
+    screens::register_screens(mut world);
+    mut GLT::input::input_library library = GLT::input::input_library::make();
+    library.add_action("pause", GLT::input::parse_action("input_action { value = digital; }").expect("the action reads"));
+    library.add_action("fire", GLT::input::parse_action("input_action { value = digital; }").expect("the action reads"));
+    library.add_context("game", GLT::input::parse_mapping("map { key = escape; action = \"pause\"; }\nmap { key = space; action = \"fire\"; }").expect("the mapping reads"));
+    world.resource_mut<GLT::input::players>().add_context(0, "game", 10);
+
+    std::ecs::entity menu = world.spawn();
+    world.add(menu, screens::screen{
+        .widget = std::string::from("ui/pause.gwidget"),
+        .shown = false,
+        .order = 10,
+        .input = screens::input_share::exclusive,
+        .pauses = true,
+        .toggle = std::string::from("pause"),
+    });
+    pass(mut world, mut library, "space");
+    run_time check (world.resource<GLT::input::players>().triggered(0, "fire")) else "the game has its keys while no menu is shown";
+
+    // its action shows it: the game stands still and loses its actions, the pointer is asked for
+    pass(mut world, mut library, "");
+    pass(mut world, mut library, "escape");
+    run_time check (screens::is_shown(world, menu)) else "the input action shows the screen";
+    run_time check (world.resource<GLT::game::session_clock>().paused) else "a screen that pauses stops the game";
+    pass(mut world, mut library, "space");
+    run_time check (!world.resource<GLT::input::players>().triggered(0, "fire")) else "an exclusive screen takes the game's actions";
+    run_time check (draw(mut on, mut world, std::ui::vec2{ .x = 5.0, .y = 5.0 }, false, false, false)) else "an exclusive screen asks for a free pointer";
+
+    // a button of the game's: said for one pass
+    click(mut on, mut world, middle_of(mut on, "save"));
+    run_time check (!screens::happened(world, "save_game")) else "what is said is heard in the next pass, not before";
+    pass(mut world, mut library, "");
+    run_time check (screens::happened(world, "save_game") && screens::all_said(world).length() == 1) else "the game hears what a button said";
+    run_time check (screens::all_said(world)[0].widget.as_str() == "save" && screens::all_said(world)[0].screen == menu) else "with the widget and the screen it is in";
+    pass(mut world, mut library, "");
+    run_time check (!screens::happened(world, "save_game")) else "for one pass";
+
+    // its action hides it again, though the game's other actions are taken
+    pass(mut world, mut library, "escape");
+    run_time check (!screens::is_shown(world, menu) && !world.resource<GLT::game::session_clock>().paused) else "the action that shows it hides it, and the game runs again";
+    pass(mut world, mut library, "");
+    pass(mut world, mut library, "space");
+    run_time check (world.resource<GLT::input::players>().triggered(0, "fire")) else "the game has its actions back";
+
+    // "screen.hide" on a button does the same without code
+    screens::show(mut world, menu);
+    pass(mut world, mut library, "");
+    run_time check (world.resource<GLT::game::session_clock>().paused) else "shown by code, it pauses too";
+    click(mut on, mut world, middle_of(mut on, "resume"));
+    pass(mut world, mut library, "");
+    run_time check (!screens::is_shown(world, menu) && !world.resource<GLT::game::session_clock>().paused && !world.resource<GLT::input::players>().is_limited(0))
+        else "screen.hide hides the screen, and what it took is given back";
+
+    // a game somebody else paused stays paused when a menu goes
+    world.resource_mut<GLT::game::session_clock>().paused = true;
+    screens::show(mut world, menu);
+    pass(mut world, mut library, "");
+    screens::hide(mut world, menu);
+    pass(mut world, mut library, "");
+    run_time check (world.resource<GLT::game::session_clock>().paused) else "the plugin gives back only the pause it made";
+    world.resource_mut<GLT::game::session_clock>().paused = false;
+
+    // "game.quit" asks for the game to end
+    screens::show(mut world, menu);
+    pass(mut world, mut library, "");
+    click(mut on, mut world, middle_of(mut on, "quit"));
+    run_time check (pass(mut world, mut library, "")) else "game.quit asks for the game to end";
+    run_time check (!pass(mut world, mut library, "")) else "once";
+}
+
+
+i32 main() {
+
+    the_values_of_a_world();
+    a_hud_over_the_game();
+    a_menu_that_takes_the_keys_and_pauses();
+    std::println("screens: all checks passed");
+    return 0;
+}

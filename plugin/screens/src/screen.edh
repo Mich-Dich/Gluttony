@@ -1,0 +1,186 @@
+
+import std;
+import engine::inspect::marks;
+import engine::inspect::registry;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// A game's screens: menus, a HUD, anything made of a widget file (.gwidget) and drawn over the world's picture.
+//
+// A screen is a component (`screens::screen`, "Screen" in the Inspector) on any entity: it names the widget file, says
+// whether it is shown, which screens are over which, how it shares the pointer and the keys with the game, whether the
+// game stands still while it is shown, and an input action that shows and hides it. So a HUD or a pause menu needs no
+// code: add the component and choose its file. Graphs change the component's fields with the component nodes.
+//
+// What a screen shows from the game are **values** by name: `{ship.speed}` in a text, the name a bar fills by, the
+// name a widget is shown by. Game code sets them for a world, and every screen of that world shows them:
+//
+//     screens::set_number(mut world, "ship.speed", speed);
+//     screens::set_text(mut world, "harbour.name", "Port Tern");
+//
+// What a screen says back are the **actions** of its widgets (`action = "start_fishing";` on a button). Game code asks
+// each pass:
+//
+//     if (screens::happened(world, "start_fishing")) { ... }
+//
+// Some actions the plugin carries out itself, so a pause menu works without code:
+//     screen.hide     hides the screen the widget is in (a game it paused runs again)
+//     game.quit       ends the game (a tool that plays the world stops playing)
+//
+// Values the plugin sets itself, every pass:
+//     game.time       seconds the game has run                game.fps        passes a second
+//     game.paused     1 while it stands still, else 0
+//     player.speed    how fast what player 1 controls moves (m/s), player.knots the same in knots
+//     player.heading  where it points (degrees, 0 north (-z), 90 east (+x)), player.height its height (m)
+//     wind.speed      the wind over the world (m/s), wind.heading where it comes from (degrees); 0 without a wind
+//
+// Roadmap: docs/roadmap/ui.md (U2)
+
+namespace screens {
+
+    // CONSTANTS =======================================================================================================
+
+    // The actions the plugin carries out itself
+    compile_time std::static_str                    hide_action = "screen.hide";
+    compile_time std::static_str                    quit_action = "game.quit";
+
+    // TYPES ===========================================================================================================
+
+    // How a screen and the game share the pointer and the keys
+    enum input_share : u8 {
+        // the screen takes nothing: a HUD
+        none,
+        // its buttons follow the pointer and can be clicked; the game keeps everything
+        shared,
+        // it has the pointer and the keys, the game gets none of its actions (but the one that hides the screen): a menu
+        exclusive,
+    }
+
+
+    // A value by name, as text and as a number (a text that is a number counts as one)
+    struct value {
+
+        std::string                                 name = default;
+        std::string                                 text = default;
+        f64                                         number = 0.0;
+        bool                                        is_number = false;
+    }
+
+
+    // What a widget said: its action, its name, and the entity of the screen it is in
+    struct said {
+
+        std::string                                 action = default;
+        std::string                                 widget = default;
+        std::ecs::entity                            screen = default;
+    }
+
+    // COMPONENTS ======================================================================================================
+
+    // A screen over the world's picture, on any entity (several screens: several entities)
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "screens.screen" }
+    @GLT::inspect::label{ .text = "Screen" }
+    struct screen {
+
+        @std::ui::label{ .text = "Widget" }
+        @GLT::inspect::asset{ .extensions = "gwidget" }
+        @std::ui::tooltip{ .text = "The widget file it shows (made in the Content browser: New, Interface, Widget)" }
+        std::string                                 widget = default;
+        @GLT::inspect::asset{ .extensions = "gdesign" }
+        @std::ui::tooltip{ .text = "The design it wears. Empty: the project's (game settings), else the engine's" }
+        std::string                                 design = default;
+        @std::ui::tooltip{ .text = "Whether it is on screen now" }
+        bool                                        shown = true;
+        @std::ui::tooltip{ .text = "Screens with a higher number are drawn over those with a lower one" }
+        i32                                         order = 0;
+        @std::ui::label{ .text = "Input" }
+        @std::ui::tooltip{ .text = "None: a HUD. Shared: its buttons can be clicked, the game keeps its input. Exclusive: a menu, the game gets no input while it is shown" }
+        screens::input_share                        input = screens::input_share::none;
+        @std::ui::label{ .text = "Pauses the game" }
+        @std::ui::tooltip{ .text = "The game stands still while it is shown" }
+        bool                                        pauses = false;
+        @std::ui::label{ .text = "Shown by" }
+        @GLT::inspect::asset{ .extensions = "gaction" }
+        @std::ui::tooltip{ .text = "An input action that shows and hides it (Escape for a pause menu). Empty: code or a graph shows it" }
+        std::string                                 toggle = default;
+    }
+
+    // RESOURCES =======================================================================================================
+
+    // The values of a world, which all its screens show (see the top of this file). `changes` counts the changes, so a
+    // screen takes them only when there are new ones
+    @std::ecs::resource
+    struct values {
+
+        std::darray<screens::value>                 list = default;
+        u64                                         changes = 0;
+
+        void set_text(std::str name, std::str text) mut;
+
+        void set_number(std::str name, f64 number) mut;
+
+        std::option<screens::value&> find(std::str name);
+    }
+
+
+    // What the widgets of a world's screens said: `now` in the pass before this one (what game code asks about),
+    // `coming` since then (the screens are drawn after the game's pass)
+    @std::ecs::resource
+    struct spoken {
+
+        std::darray<screens::said>                  now = default;
+        std::darray<screens::said>                  coming = default;
+    }
+
+
+    // What the plugin remembers of a world between passes: whether it paused the game and took the keys (it gives
+    // back only what it took), and where what player 1 controls was a pass ago (its speed)
+    @std::ecs::resource
+    struct memory {
+
+        bool                                        paused = false;
+        bool                                        limited = false;
+        std::option<std::math::vec3>                player_at = std::none;
+        f32                                         speed = 0.0;
+        f32                                         passes_a_second = 0.0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers the component and gives `world` the resources above: at a session's start
+    void register_screens(mut std::ecs::world& world);
+
+    // Sets the value `name` of `world` for all its screens (see the top of this file)
+    void set_text(mut std::ecs::world& world, std::str name, std::str text);
+
+    void set_number(mut std::ecs::world& world, std::str name, f64 number);
+
+    // Shows and hides the screen on `on`; nothing when the entity has none
+    void show(mut std::ecs::world& world, std::ecs::entity on);
+
+    void hide(mut std::ecs::world& world, std::ecs::entity on);
+
+    bool is_shown(std::ecs::world& world, std::ecs::entity on);
+
+    // Whether a widget said `action` in the pass before this one (a button was clicked), and everything said then
+    bool happened(std::ecs::world& world, std::str action);
+
+    std::darray<screens::said> all_said(std::ecs::world& world);
+
+    // Once a pass for a world (the plugin's session update), `seconds` after the last: the screens their input action
+    // shows or hides, the keys taken from the game while an exclusive screen is shown, the game paused while a screen
+    // that pauses is shown, what was said handed on (`coming` becomes `now`) with the plugin's own actions carried out,
+    // and the plugin's own values set. Nothing in a world that doesn't simulate (an editor's). True when a widget
+    // asked for the game to end
+    bool update(mut std::ecs::world& world, f32 seconds);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

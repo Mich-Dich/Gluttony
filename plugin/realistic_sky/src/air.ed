@@ -1,0 +1,66 @@
+
+import std;
+import weather;
+
+
+
+namespace sky::air {
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    sky::air::haze haze_of(sky::conditions& c) {
+
+        // (what the air itself takes of green light is not the haze's)
+        f32 density = (sky::visible_depth / (c.visibility / 1000.0) - 0.0136).max(0.002);
+        f32 height = c.haze_height / 1000.0;
+        // a thick layer near the ground: the sky over it has the haze of a clear day
+        f32 high = density.min(sky::air::most_haze);
+        return sky::air::haze{ .density = high, .height = height.max(0.6), .under = (density - high) * height };
+    }
+
+
+    std::math::vec3 light_through(sky::air::haze& h, f32 height, std::math::vec3 to_light) {
+
+        f32 ground = sky::air::ground_radius;
+        f32 top = sky::air::top_radius;
+        f32 from = ground + height.clamp(0.002, top - ground - 0.01);
+        f32 up = to_light.y;
+        // the sun's disc sinks behind the horizon in a few minutes (a quarter of a degree each way)
+        f32 horizon = -std::math::sqrt((1.0 - (ground / from) * (ground / from)).max(0.0));
+        f32 seen = std::math::smoothstep(-0.0047, 0.0047, up - horizon);
+        if (seen <= 0.0) { return std::math::vec3::zero(); }
+        f32 way = -from * up + std::math::sqrt((from * from * (up * up - 1.0) + top * top).max(0.0));
+        mut std::math::vec3 depth = std::math::vec3::zero();
+        u32 steps = 40;
+        mut f32 at = 0.0;
+        for (u32 step : 0..steps) {
+            // (short steps where the air is thick)
+            f32 share = cast::round<f32>(step + 1) / cast::round<f32>(steps);
+            f32 next = way * share * share;
+            f32 middle = (at + next) * 0.5;
+            f32 over = (std::math::sqrt(from * from + middle * middle + 2.0 * from * middle * up) - ground).max(0.0);
+            f32 clear = std::math::exp(-over / 8.0);
+            f32 hazy = std::math::exp(-over / h.height) * h.density * 1.11;
+            f32 ozone = (1.0 - (over - 25.0).abs() / 15.0).max(0.0);
+            depth += (std::math::vec3::make(0.00745, 0.013558, 0.0331) * clear + std::math::vec3::splat(hazy)
+                + std::math::vec3::make(0.0021, 0.001881, 0.000085) * ozone) * (next - at);
+            at = next;
+        }
+        // the fog near the ground scatters most light onwards: half of it still arrives
+        f32 low = std::math::exp(-0.5 * h.under * std::math::exp(-height / 0.1) / up.max(0.1));
+        return std::math::vec3::make(std::math::exp(-depth.x), std::math::exp(-depth.y), std::math::exp(-depth.z)) * (seen * low);
+    }
+
+
+    f32 through_clouds(f32 thickness) {
+
+        return 1.0 / (1.0 + 1.1 * thickness.max(0.0));
+    }
+
+
+    f32 closed(f32 cover) {
+
+        return std::math::smoothstep(0.5, 1.0, cover);
+    }
+
+}

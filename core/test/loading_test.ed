@@ -1,0 +1,344 @@
+
+import std;
+import loading::report;
+import ui::loading_screen;
+import ui::assets;
+import ui::layer;
+import input::definition;
+import input::runtime;
+import asset::templates;
+
+
+
+// What the engine says it is setting up, and the screen that shows it, without a window: steps end when the next one
+// begins, reports outside a load are dropped, a load says how far it is by what its steps took the last time and
+// settles when its passes are quiet (late work and long passes start the count again), the
+// times are kept in a file, the engine's loading screen shows the report as a draw list, and a project's own widget
+// file takes its place (a broken one doesn't), the engine's design is made in the look it is given, and the Content
+// browser's templates write files that read, a widget file places other widget files, layers draw over a world's
+// picture in their order, and a player limited to some actions (a menu has the keys) has only those. `edaxc test` in
+// core runs it
+
+// How many vertices the screen draws for `told` in a 1280 x 720 window
+usize drawn(mut GLT::ui::loading_screen& screen, GLT::loading::report& told, mut std::ui::fonts& faces) {
+
+    mut std::ui::draw_list list = default;
+    list.begin(std::ui::vec2{ .x = 1280.0, .y = 720.0 });
+    screen.update(told, std::ui::rect{ .width = 1280.0, .height = 720.0 }, 0.016, 1.0, mut faces);
+    screen.draw(mut list, mut faces);
+    return list.vertices.length();
+}
+
+
+void a_load_is_told_step_by_step() {
+
+    // nothing is kept of a report outside a load
+    GLT::loading::step("Too early", "nobody listens");
+    run_time check (!GLT::loading::is_active()) else "a report outside a load starts none";
+    run_time check (GLT::loading::read().steps.is_empty()) else "and leaves no step";
+
+    GLT::loading::begin("Storm Keeper");
+    GLT::loading::step("Plugins", "14 found");
+    GLT::loading::step("Renderer", "Forward+");
+    GLT::loading::progress(41, 96, "compiling shader variants");
+    GLT::loading::report told = GLT::loading::read();
+    run_time check (told.active) else "a load that began is active";
+    run_time check (told.title.as_str() == "Storm Keeper") else "with its title";
+    run_time check (told.steps.length() == 2) else "two steps were told";
+    run_time check (told.steps[0].finished && !told.steps[1].finished) else "the first ended when the second began";
+    run_time check (told.steps[1].detail.as_str() == "compiling shader variants") else "progress says what the step is doing";
+    // without times of a load before, the share is what the current step counts
+    run_time check (std::math::abs(told.share - 41.0 / 96.0) < 0.001) else "without times of a load before, the share is what the current step counts";
+
+    GLT::loading::detail("linking");
+    run_time check (GLT::loading::read().steps[1].detail.as_str() == "linking") else "detail replaces what the step is doing";
+    run_time check (GLT::loading::read().version > told.version) else "and every report changes the version";
+
+    GLT::loading::end();
+    GLT::loading::report over = GLT::loading::read();
+    run_time check (!over.active && over.share == 1.0) else "a load that ended isn't active and is done";
+    run_time check (over.steps[1].finished) else "its last step is finished";
+    GLT::loading::step("Too late", "the load is over");
+    run_time check (GLT::loading::read().steps.length() == 2) else "a report after the load is dropped";
+}
+
+
+void a_load_says_how_far_it_is_by_the_last_one() {
+
+    // the last load: 1 s of plugins, 3 s of renderer
+    std::array<GLT::loading::step_time, 2> last = [
+        GLT::loading::step_time{ .name = std::string::from("Plugins"), .seconds = 1.0 },
+        GLT::loading::step_time{ .name = std::string::from("Renderer"), .seconds = 3.0 },
+    ];
+    GLT::loading::begin("Storm Keeper");
+    GLT::loading::expect(last.as_span());
+    GLT::loading::step("Plugins", "");
+    f32 at_start = GLT::loading::read().share;
+    run_time check (at_start >= 0.0 && at_start < 0.1) else "a load that just began is near 0";
+    std::thread::sleep(std::time::duration::milliseconds(60));
+    GLT::loading::step("Renderer", "");
+    // the plugins took 60 ms of the 4 s the load is expected to take
+    f32 after_plugins = GLT::loading::read().share;
+    run_time check (after_plugins > 0.01 && after_plugins < 0.1) else "60 ms of an expected 4 s are a small share";
+    // a step the last load didn't have makes the load longer, never the share more than 1
+    GLT::loading::step("World", "new this time");
+    run_time check (GLT::loading::read().share < 1.0) else "a step the last load didn't have never makes the share 1";
+    GLT::loading::end();
+
+    // what the steps took, kept in a file and read again
+    std::darray<GLT::loading::step_time> taken = GLT::loading::times();
+    run_time check (taken.length() == 3 && taken[0].name.as_str() == "Plugins" && taken[0].seconds >= 0.05) else "the times of the three steps, the first at least as long as it slept";
+    std::filesystem::path file = std::filesystem::temp_dir() / "glt_loading_test" / "times.cfg";
+    run_time check (GLT::loading::write_times(file, taken.as_span())) else "the times are written";
+    std::darray<GLT::loading::step_time> kept = GLT::loading::read_times(file);
+    run_time check (kept.length() == 3 && kept[2].name.as_str() == "World") else "and read again, in order";
+    run_time check (std::math::abs(kept[0].seconds - taken[0].seconds) < 0.001) else "with the seconds they had";
+}
+
+
+void a_load_settles_when_its_passes_are_quiet() {
+
+    // no load: nothing to wait for
+    run_time check (GLT::loading::is_settled()) else "without a load everything is settled";
+    GLT::loading::begin("Play");
+    GLT::loading::step("Session", "a copy of the edited world");
+    run_time check (!GLT::loading::is_settled()) else "a load that just began isn't settled";
+    // quiet passes settle it
+    for (u32 pass : 0..GLT::loading::settle_passes) {
+        run_time check (!GLT::loading::is_settled()) else "not before enough passes were quiet";
+        GLT::loading::pass(0.016);
+    }
+    run_time check (GLT::loading::is_settled()) else "settle_passes quiet passes settle a load";
+    // late work starts the count again, and says what it is
+    GLT::loading::pending("material ship/hull.gmat");
+    run_time check (!GLT::loading::is_settled()) else "late work unsettles a load";
+    run_time check (GLT::loading::read().steps[0].detail.as_str() == "material ship/hull.gmat") else "late work is what the step is doing";
+    for (u32 pass : 0..GLT::loading::settle_passes) { GLT::loading::pass(0.016); }
+    run_time check (GLT::loading::is_settled()) else "quiet passes after the late work settle it again";
+    // so does a long pass (a renderer compiling shaders in its frame), but not a pass that is only a little longer
+    for (u32 pass : 0..3) { GLT::loading::pass(0.016); }
+    GLT::loading::pass(1.5);
+    run_time check (!GLT::loading::is_settled()) else "a long pass unsettles a load";
+    for (u32 pass : 0..GLT::loading::settle_passes) { GLT::loading::pass(0.021); }
+    run_time check (GLT::loading::is_settled()) else "passes a little longer than usual are quiet";
+    // a slow machine: every second pass waits for the renderer, which is what is usual there
+    GLT::loading::begin("Play");
+    GLT::loading::step("Session", "on a slow machine");
+    GLT::loading::pass(0.004);
+    GLT::loading::pass(3.0);
+    for (u32 pass : 0..GLT::loading::settle_passes) { GLT::loading::pass(if (pass % 2 == 0) { 0.05 } else { 0.6 }); }
+    run_time check (GLT::loading::is_settled()) else "passes that take turns being short and long settle a load";
+    GLT::loading::end();
+    GLT::loading::end();
+    run_time check (GLT::loading::is_settled()) else "a load that ended is settled";
+}
+
+
+void the_loading_screen_shows_the_report() {
+
+    mut std::ui::fonts faces = std::ui::fonts::make();
+    std::filesystem::path content = std::filesystem::temp_dir() / "glt_loading_test" / "content";
+    _ = std::filesystem::create_directories(content / "ui");
+
+    // the engine's screen: its logo is asked for once, and a load in progress draws more than an empty one
+    mut GLT::ui::loading_screen engine = GLT::ui::loading_screen::make("name = test\n", content, std::ui::theme::dark());
+    std::darray<GLT::ui::wanted_image> wanted = engine.take_wanted_images();
+    run_time check (wanted.length() == 1 && wanted[0].name.as_str() == "logo") else "the engine's screen asks for its logo once";
+    run_time check (wanted[0].pixels.width == 376) else "at the size it is uploaded at";
+    run_time check (engine.take_wanted_images().is_empty()) else "and not a second time";
+    GLT::loading::begin("Storm Keeper");
+    usize empty = drawn(mut engine, GLT::loading::read(), mut faces);
+    GLT::loading::step("Plugins", "14 found");
+    GLT::loading::step("Renderer", "Forward+ compiles its pipelines");
+    usize telling = drawn(mut engine, GLT::loading::read(), mut faces);
+    run_time check (empty > 0 && telling > empty) else "a load in progress draws more than one that just began";
+    GLT::loading::end();
+
+    // a project's own screen and design take the engine's place
+    _ = std::filesystem::write_text(content / "ui" / "own.gwidget",
+        "widget all {\n    width = fill;\n    height = fill;\n    fill = primary;\n    text = \"{loading.title}: {loading.step}\";\n}\n");
+    _ = std::filesystem::write_text(content / "ui" / "own.gdesign", "palette {\n    background = #102030;\n}\n");
+    mut GLT::ui::loading_screen own = GLT::ui::loading_screen::make("loading_screen = ui/own.gwidget\ndesign = ui/own.gdesign\n", content,
+        std::ui::theme::dark());
+    run_time check (own.take_wanted_images().is_empty()) else "a project's own screen has no logo to ask for";
+    run_time check (own.background().to_text().as_str() == "#102030FF") else "its design's background counts";
+    run_time check (drawn(mut own, GLT::loading::read(), mut faces) > 0) else "and it draws";
+
+    // a file that isn't a widget file leaves the engine's screen
+    _ = std::filesystem::write_text(content / "ui" / "broken.gwidget", "widget all { width = very; }\n");
+    mut GLT::ui::loading_screen fallen_back = GLT::ui::loading_screen::make("loading_screen = ui/broken.gwidget\n", content,
+        std::ui::theme::dark());
+    run_time check (fallen_back.take_wanted_images().length() == 1) else "a broken widget file leaves the engine's screen";
+
+    // the engine's design is made in the look it is given: its background is the screen's
+    std::ui::theme warm = std::ui::theme::from_accent(std::ui::color::hex(0xFF8A3D), std::ui::brightness::dark);
+    std::ui::color warm_background = warm.colors.background;
+    GLT::ui::loading_screen in_warm = GLT::ui::loading_screen::make("name = test\n", content, move warm);
+    run_time check (in_warm.background() == warm_background) else "the engine's design takes the colours of the look it is given";
+}
+
+
+void the_templates_write_files_that_read() {
+
+    mut GLT::asset::template_registry templates = GLT::asset::template_registry::make();
+    GLT::ui::register_interface_templates(mut templates);
+    std::filesystem::path folder = std::filesystem::temp_dir() / "glt_loading_test" / "made";
+    _ = std::filesystem::create_directories(folder);
+    mut usize widgets = 0;
+    mut usize designs = 0;
+    for (GLT::asset::asset_template& made : templates.entries()) {
+        std::filesystem::path file = folder / std::format(f"{made.label.as_str()}.{made.extension.as_str()}").as_str();
+        run_time check (made.create(file.as_str()).is_ok()) else "a template writes its file";
+        std::string text = std::filesystem::read_text(file).expect("the file a template wrote");
+        if (made.extension.as_str() == GLT::ui::widget_extension) {
+            run_time check (std::ui::retained::tree::parse(text.as_str()).is_ok()) else "a widget template's file reads as a tree";
+            widgets += 1;
+        } else {
+            run_time check (std::ui::retained::design::parse(text.as_str()).is_ok()) else "the design template's file reads as a design";
+            designs += 1;
+        }
+    }
+    run_time check (widgets == 2 && designs == 1) else "two widget templates and one for designs";
+}
+
+
+// A widget file places other widget files: their widgets are read with it, a file that can't be used leaves its widget
+// empty, and a file that places itself ends instead of going on for ever
+void a_widget_file_places_other_files() {
+
+    std::filesystem::path content = std::filesystem::temp_dir() / "glt_loading_test" / "placed";
+    _ = std::filesystem::create_directories(content / "ui");
+    _ = std::filesystem::write_text(content / "ui" / "bar.gwidget",
+        "widget frame { look = \"panel\"; flow = row; }\nwidget amount { in = frame; kind = progress; value = \"health\"; }\n");
+    _ = std::filesystem::write_text(content / "ui" / "hud.gwidget",
+        "widget hud { flow = column; }\n"
+        "widget left { in = hud; file = \"ui/bar.gwidget\"; }\n"
+        "widget right { in = hud; file = \"ui/bar.gwidget\"; }\n"
+        "widget gone { in = hud; file = \"ui/missing.gwidget\"; }\n");
+    _ = std::filesystem::write_text(content / "ui" / "mirror.gwidget", "widget again { file = \"ui/mirror.gwidget\"; }\n");
+
+    std::ui::retained::tree hud = GLT::ui::read_widget_file("ui/hud.gwidget", content).expect("the widget file with placed files reads");
+    run_time check (hud.count() == 8) else "four widgets of its own and two from each placed file";
+    run_time check (hud.find("left/amount").is_some() && hud.find("right/frame").is_some()) else "a placed file's widgets are named after the widget they are in";
+    run_time check (hud.unplaced().is_empty()) else "the widget of a file that can't be read counts as filled";
+    run_time check (!hud.write().as_str().contains("left/")) else "what a file places is not written with it";
+
+    std::ui::retained::tree mirror = GLT::ui::read_widget_file("ui/mirror.gwidget", content).expect("a file that places itself reads");
+    run_time check (mirror.count() == GLT::ui::max_placed_depth) else "a file that places itself ends at the depth allowed";
+
+    run_time check (GLT::ui::read_image(GLT::ui::logo_image, content).is_ok()) else "the engine's logo is an image every project has";
+    run_time check (GLT::ui::read_image("ui/none.png", content).is_error()) else "an image that isn't there says so";
+}
+
+
+// What a test layer draws: a box whose width says which layer it was
+class test_layer : GLT::ui::window_layer {
+
+    void draw(mut GLT::ui::layer_frame& frame) mut override {
+
+        frame.list.fill(std::ui::rect{ .width = width, .height = 10.0 }, std::ui::color::white(), 0.0);
+        if (width == 2.0) { frame.wants_pointer = true; }
+    }
+
+    f32                                         width = 1.0;
+}
+
+std::unique_ptr<GLT::ui::window_layer> make_first_layer() { return std::unique_ptr<test_layer>::make(test_layer{ .width = 1.0 }); }
+
+std::unique_ptr<GLT::ui::window_layer> make_second_layer() { return std::unique_ptr<test_layer>::make(test_layer{ .width = 2.0 }); }
+
+
+// Layers (what plugins draw over a world's picture): a host makes one layer per registered source and lets them draw
+// lowest order first; a source that goes takes its layer with it; what a layer asks for reaches whoever draws
+void layers_draw_over_a_worlds_picture() {
+
+    mut GLT::ui::layer_registry registered = default;
+    registered.add(GLT::ui::layer_source{ .name = std::string::from("menu"), .order = 10, .make = make_second_layer });
+    registered.add(GLT::ui::layer_source{ .name = std::string::from("hud"), .order = 0, .make = make_first_layer });
+    run_time check (registered.sources().length() == 2 && registered.sources()[0].name.as_str() == "hud") else "the sources are kept lowest order first";
+
+    mut GLT::ui::layer_host host = default;
+    mut std::ecs::world world = std::ecs::world::make();
+    mut std::ui::fonts faces = std::ui::fonts::make();
+    mut std::ui::draw_list list = default;
+    mut GLT::ui::image_store images = default;
+    std::ui::retained::design standard = std::ui::retained::design::standard(std::ui::theme::dark());
+    std::filesystem::path content = std::filesystem::temp_dir();
+    std::ui::input in = std::ui::input{};
+    list.begin(std::ui::vec2{ .x = 100.0, .y = 100.0 });
+    mut bool wanted = false;
+    {
+        mut GLT::ui::layer_frame frame = GLT::ui::layer_frame{ .world = world, .scene = 1, .area = std::ui::rect{ .width = 100.0, .height = 100.0 }, .in = in,
+            .seconds = 0.016, .list = list, .faces = faces, .images = images, .standard = standard, .content = content };
+        host.draw(registered, mut frame);
+        wanted = frame.wants_pointer;
+    }
+    run_time check (list.vertices.length() == 8) else "both layers drew";
+    // (a box of width 1, then one of width 2: the first four corners reach less far right than the last four)
+    mut f32 first_reach = 0.0;
+    mut f32 second_reach = 0.0;
+    for (usize corner : 0..4) {
+        first_reach = first_reach.max(list.vertices[corner].x);
+        second_reach = second_reach.max(list.vertices[corner + 4].x);
+    }
+    run_time check (first_reach < second_reach) else "the layer of the lower order drew first";
+    run_time check (wanted) else "what a layer asks for reaches whoever draws";
+
+    registered.remove("menu");
+    list.begin(std::ui::vec2{ .x = 100.0, .y = 100.0 });
+    {
+        mut GLT::ui::layer_frame frame = GLT::ui::layer_frame{ .world = world, .scene = 1, .area = std::ui::rect{ .width = 100.0, .height = 100.0 }, .in = in,
+            .seconds = 0.016, .list = list, .faces = faces, .images = images, .standard = standard, .content = content };
+        host.draw(registered, mut frame);
+    }
+    mut f32 left_reach = 0.0;
+    for (std::ui::vertex& corner : list.vertices) { left_reach = left_reach.max(corner.x); }
+    run_time check (list.vertices.length() == 4 && left_reach == first_reach) else "a source that is gone takes its layer with it";
+    host.clear();
+}
+
+
+// A player limited to some actions (a menu has the keys): the others end as if their keys were let go
+void a_limited_player_has_only_the_actions_allowed() {
+
+    mut GLT::input::input_library library = GLT::input::input_library::make();
+    library.add_action("fire", GLT::input::parse_action("input_action { value = digital; }").expect("the action reads"));
+    library.add_action("menu", GLT::input::parse_action("input_action { value = digital; }").expect("the action reads"));
+    library.add_context("game", GLT::input::parse_mapping("map { key = space; action = \"fire\"; }\nmap { key = escape; action = \"menu\"; }").expect("the mapping reads"));
+    mut GLT::input::players all = GLT::input::players::make();
+    all.add_context(0, "game", 0);
+    mut GLT::input::frame_input both = default;
+    std::array<std::static_str, 2> held = ["space", "escape"];
+    for (std::static_str name : held) {
+        GLT::input::source key = GLT::input::source_of(name).expect("a key");
+        both.down[cast<usize>(key.code) / 64] = both.down[cast<usize>(key.code) / 64] | (1u64 << cast<u64>(key.code % 64));
+    }
+    all.feed(0, both);
+    library.evaluate_player(mut all.ensure(0), 0.02);
+    run_time check (all.triggered(0, "fire") && all.triggered(0, "menu")) else "both actions while nothing limits the player";
+
+    std::array<std::string, 1> allowed = [std::string::from("menu")];
+    all.limit_to(0, allowed.as_span());
+    library.evaluate_player(mut all.ensure(0), 0.02);
+    run_time check (all.is_limited(0) && !all.triggered(0, "fire") && all.triggered(0, "menu")) else "limited: only the action allowed";
+    run_time check (all.happened(0, "fire", GLT::input::action_event::completed)) else "the others end as if their keys were let go";
+
+    all.unlimit(0);
+    library.evaluate_player(mut all.ensure(0), 0.02);
+    run_time check (!all.is_limited(0) && all.triggered(0, "fire")) else "all of them back";
+}
+
+
+i32 main() {
+
+    a_load_is_told_step_by_step();
+    a_load_says_how_far_it_is_by_the_last_one();
+    a_load_settles_when_its_passes_are_quiet();
+    the_loading_screen_shows_the_report();
+    the_templates_write_files_that_read();
+    a_widget_file_places_other_files();
+    layers_draw_over_a_worlds_picture();
+    a_limited_player_has_only_the_actions_allowed();
+    std::println("loading: all checks passed");
+    return 0;
+}

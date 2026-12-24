@@ -177,7 +177,7 @@ namespace GLT::editor {
         mut std::darray<std::string> names = default;
         for (GLT::render::material_entry& entry : library.entries()) {
             std::shared_ptr<GLT::render::material_instance> m = library.find(entry.name.as_str());
-            if (!(*m).broken() && (*m).settings().domain == GLT::render::material_domain::background) { names.push(entry.name.clone()); }
+            if (!(*m).broken() && (*m).settings().domain != GLT::render::material_domain::surface) { names.push(entry.name.clone()); }
         }
         bool known = names.any([&shown](std::string& n) { return n.as_str() == shown.as_str(); });
         mut std::darray<std::ui::files::choice> offered = default;
@@ -187,7 +187,7 @@ namespace GLT::editor {
             world.get_mut<GLT::render::environment>(e).background = move picked;
             GLT::editor::region_changed(mut world, e);
         }
-        if (!known) { w.muted(f"{shown.as_str()} isn't a background material the engine knows (an asset pack that isn't copied?)"); }
+        if (!known) { w.muted(f"{shown.as_str()} isn't a background or sky material the engine knows (an asset pack that isn't copied?)"); }
     }
 
 

@@ -1,0 +1,891 @@
+
+import std;
+
+
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // How often the watch looks (ms): what a crash can't lose, as its handler waits for a last look
+    private compile_time u64 look_every = 4;
+
+    // sigaction: the handler may be interrupted by nothing it handles itself, and its stack is the thread's
+    private compile_time std::array<i32, 5> crash_signals = [4, 6, 7, 8, 11];       // ILL, ABRT, BUS, FPE, SEGV
+
+    // crash_stage
+    private compile_time u32 no_crash = 0;
+    private compile_time u32 crash_seen = 1;
+    private compile_time u32 crash_written = 2;
+
+    // TYPES ===========================================================================================================
+
+    // C's struct sigaction and struct timespec (glibc, x86-64)
+    private struct signal_action {
+
+        usize                                       handler = 0;
+        std::array<u64, 16>                         mask = default;
+        i32                                         flags = 0;
+        i32                                         gap = 0;
+        usize                                       restorer = 0;
+    }
+
+
+    private struct time_span {
+
+        i64                                         seconds = 0;
+        i64                                         nanoseconds = 0;
+    }
+
+
+    private extern(std::build::language::c) {
+
+        i32 sigaction(i32 which, std::raw_ptr<GLT::editor::signal_action> now, std::raw_ptr<mut GLT::editor::signal_action> before);
+        i32 raise(i32 which);
+        i32 nanosleep(std::raw_ptr<GLT::editor::time_span> wanted, std::raw_ptr<mut GLT::editor::time_span> left);
+    }
+
+
+    // A zone's begin or end that waits to be kept or dropped
+    private struct zone_event {
+
+        u64                                         time = 0;
+        u64                                         key = 0;
+        u64                                         order = 0;              // it arrived in (equal times keep it)
+        bool                                        begins = false;
+    }
+
+
+    // A thread's records: those that just arrived (in several runs: one per copy of std), those in order, and the zones that
+    // were open before the first of them
+    private struct watched_lane {
+
+        u64                                         thread = 0;
+        std::string                                 name = default;
+        std::darray<GLT::editor::zone_event>        fresh = default;
+        std::darray<GLT::editor::zone_event>        queue = default;
+        std::darray<u64>                            open = default;         // their keys, the outermost first
+        bool                                        told = false;           // the file and the Profiler know its name
+    }
+
+
+    // Frames being kept: from where, what is added to a time to place it among the caught ones, how many frames are still
+    // to come, and whether the long one still runs
+    private struct kept_stretch {
+
+        u64                                         from = 0;
+        i64                                         moved = 0;
+        u32                                         left = 0;
+        bool                                        running = false;
+    }
+
+
+    // The last one, for what the GPU reports late
+    private struct ended_stretch {
+
+        u64                                         from = 0;
+        u64                                         until = 0;
+        i64                                         moved = 0;
+    }
+
+
+    // What the thread and the editor share
+    private struct watch_desk {
+
+        GLT::editor::caught_records                 caught = default;
+        GLT::editor::spike_status                   status = default;
+        GLT::editor::spike_rules                    rules = default;
+        bool                                        stop = false;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // How far a crash's last look is, and the signal it came with
+    private static std::atomic<u32> crash_stage = default;
+    private static std::atomic<u32> crash_signal = default;
+
+    // The handlers that were there before, by crash_signals
+    private static mut std::array<GLT::editor::signal_action, 5> actions_before = default;
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // `text` as a JSON string's content
+    private void push_json(mut std::string& out, std::str text) {
+
+        for (usize i : 0..text.length()) {
+            u8 b = text.byte(i);
+            if (b == 34) { out.push_str("\\\""); }
+            else if (b == 92) { out.push_str("\\\\"); }
+            else if (b == 10) { out.push_str("\\n"); }
+            else if (b < 32) { out.push_str(" "); }
+            else { out.push_str(text.slice(i, i + 1)); }
+        }
+    }
+
+
+    // Nanoseconds as microseconds with three digits behind the point
+    private void push_micros(mut std::string& out, u64 time) {
+
+        u64 rest = time % 1000;
+        out.push_str(std::format(f"{time / 1000}.").as_str());
+        if (rest < 100) { out.push('0'); }
+        if (rest < 10) { out.push('0'); }
+        out.push_str(std::format(f"{rest}").as_str());
+    }
+
+
+    private u64 moved_by(u64 time, i64 by) { return cast::truncate<u64>(cast::truncate<i64>(time) + by); }
+
+
+    // A crash signal: lets the watch write what it has, for half a second at most, then the signal goes on as if nobody
+    // had caught it: raised again, it comes when this returns, where the first one came, to the handlers from before
+    private void on_crash(i32 which) {
+
+        if (crash_stage.compare_exchange(no_crash, crash_seen, std::memory_order::acquire_release, std::memory_order::acquire) is std::ok(_)) {
+            crash_signal.store(cast::truncate<u32>(which), std::memory_order::release);
+        }
+        GLT::editor::time_span wait = GLT::editor::time_span{ .nanoseconds = 5000000 };
+        for (u32 tries : 0..100) {
+            if (crash_stage.load(std::memory_order::acquire) == crash_written) { break; }
+            unsafe { nanosleep(std::raw::address_of(wait), nullptr); }
+        }
+        GLT::editor::release_signals();
+        unsafe { raise(which); }
+    }
+
+
+    private void catch_signals() {
+
+        crash_stage.store(no_crash, std::memory_order::release);
+        std::fn_ptr<void(i32)> handler = GLT::editor::on_crash;
+        GLT::editor::signal_action mine = GLT::editor::signal_action{ .handler = unsafe { cast::reinterpret<usize>(handler) } };
+        for (usize i : 0..5) {
+            unsafe { sigaction(crash_signals[i], std::raw::address_of(mine), std::raw::address_of(mut actions_before[i])); }
+        }
+    }
+
+
+    private void release_signals() {
+
+        for (usize i : 0..5) {
+            unsafe { sigaction(crash_signals[i], std::raw::address_of(actions_before[i]), nullptr); }
+        }
+    }
+
+
+    private std::string clock_now() {
+
+        std::time::civil_time c = std::time::wall_time::now().local();
+        std::array<u32, 3> parts = [cast<u32>(c.hour), cast<u32>(c.minute), cast<u32>(c.second)];
+        mut std::string out = default;
+        for (usize i : 0..3) {
+            if (i > 0) { out.push(':'); }
+            if (parts[i] < 10) { out.push('0'); }
+            out.push_str(std::format(f"{parts[i]}").as_str());
+        }
+        return out;
+    }
+
+
+    // The name the thread `id` has now (the recorder knows the one it had with its first record: its parent's, when that came
+    // before it was named)
+    private std::option<std::string> thread_name(u64 id) {
+
+        return match (std::filesystem::read_text(std::filesystem::path::from(std::format(f"/proc/self/task/{id}/comm").as_str()))) {
+            std::ok(text) => std::some(std::string::from(text.as_str().trim())),
+            std::error(_) => std::none,
+        };
+    }
+
+
+    private std::static_str signal_name(u32 which) {
+
+        return match (which) {
+            4 => "an illegal instruction",
+            6 => "a panic or an abort",
+            7 => "a bus error",
+            8 => "an arithmetic error",
+            11 => "a segmentation fault",
+            _ => "a signal",
+        };
+    }
+
+
+    // The thread: looks until it is told to stop, or the process crashed
+    private void watch_loop(mut GLT::editor::spike_catcher& catcher, std::filesystem::path& folder, std::mutex<GLT::editor::watch_desk>& desk) {
+
+        mut std::option<std::filesystem::rotating_file> out = std::none;
+        mut u64 bytes = 0;
+        while (true) {
+            bool crashed = crash_stage.load(std::memory_order::acquire) == crash_seen;
+            bool stop = {
+                std::mutex_guard<GLT::editor::watch_desk> d = desk.lock();
+                catcher.set_rules((*d).rules);
+                (*d).stop
+            };
+            u64 settled = std::trace::now_ns();
+            std::trace::drain(mut catcher);
+            std::string clock = GLT::editor::clock_now();
+            if (crashed) { catcher.last_look(settled, clock.as_str(), GLT::editor::signal_name(crash_signal.load(std::memory_order::acquire))); }
+            else { catcher.look(settled, clock.as_str()); }
+            if (stop && !crashed) { catcher.finish(settled); }
+
+            // the file first: what comes after may hang with the rest
+            std::string text = catcher.take_text();
+            mut std::string problem = default;
+            if (!text.is_empty()) {
+                if (out.is_none()) {
+                    std::filesystem::path file = folder / std::format(f"spikes-{GLT::editor::stamp_now()}.json").as_str();
+                    match (std::filesystem::rotating_file::open(file.clone(), std::filesystem::rotating_options{})) {
+                        std::ok(opened) => {
+                            out = std::some(move opened);
+                            mut std::mutex_guard<GLT::editor::watch_desk> d = desk.lock();
+                            (*d).status.file = move file;
+                        },
+                        std::error(e) => {
+                            problem = std::format(f"can't make {file.as_str()}: {e}");
+                            catcher.close();
+                        },
+                    }
+                }
+                match (mut out) {
+                    std::some(file) => {
+                        bool written = file.write(text.as_str()).is_ok() && file.flush().is_ok();
+                        bytes += cast<u64>(text.length());
+                        if (!written) {
+                            problem = std::string::from("the trace can't be written (is the disk full?)");
+                            catcher.close();
+                        }
+                    },
+                    std::none => {},
+                }
+            }
+            if (crashed) {
+                crash_stage.store(crash_written, std::memory_order::release);
+                return;
+            }
+            GLT::editor::caught_records found = catcher.take_records();
+            {
+                mut std::mutex_guard<GLT::editor::watch_desk> d = desk.lock();
+                (*d).status.bytes = bytes;
+                if (!problem.is_empty()) { (*d).status.problem = move problem; }
+                if (bytes > GLT::editor::spike_file_limit && !(*d).status.full) {
+                    (*d).status.full = true;
+                    catcher.close();
+                }
+                for (GLT::editor::caught_spike& s : found.spikes) {
+                    if (cast<usize>(s.number) <= (*d).status.spikes.length()) { (*d).status.spikes[cast<usize>(s.number) - 1] = s.clone(); }
+                    else { (*d).status.spikes.push(s.clone()); }
+                }
+                for (GLT::editor::trace_thread& t : found.threads) { (*d).caught.threads.push(t.clone()); }
+                for (GLT::editor::trace_site& s : found.sites) { (*d).caught.sites.push(s.clone()); }
+                for (GLT::editor::trace_record& r : found.records) { (*d).caught.records.push(r.clone()); }
+            }
+            if (stop) { return; }
+            std::thread::sleep(std::time::duration::milliseconds(look_every));
+        }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void show_records(mut std::trace::capture& shown, std::span<GLT::editor::trace_record> records) {
+
+        for (GLT::editor::trace_record& r : records) {
+            match (r.kind) {
+                GLT::editor::trace_record_kind::begin => shown.on_begin(r.thread, r.time, r.key),
+                GLT::editor::trace_record_kind::end => shown.on_end(r.thread, r.time),
+                GLT::editor::trace_record_kind::frame => shown.on_frame(r.thread, r.time, r.key),
+                GLT::editor::trace_record_kind::counter => shown.on_counter(r.thread, r.time, r.key, r.value),
+                GLT::editor::trace_record_kind::message => shown.on_message(r.thread, r.time, r.key, r.text.as_str()),
+                GLT::editor::trace_record_kind::gpu => shown.on_gpu(r.time, r.stop, r.key, r.lane),
+            }
+        }
+        shown.take_in();
+    }
+
+
+    std::string stamp_now() {
+
+        std::time::civil_time c = std::time::wall_time::now().utc();
+        std::array<u32, 5> parts = [cast<u32>(c.month), cast<u32>(c.day), cast<u32>(c.hour), cast<u32>(c.minute), cast<u32>(c.second)];
+        mut std::string out = std::format(f"{c.year}");
+        for (usize i : 0..5) {
+            if (i == 2) { out.push('-'); }
+            if (parts[i] < 10) { out.push('0'); }
+            out.push_str(std::format(f"{parts[i]}").as_str());
+        }
+        return out;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct caught_spike {
+
+        f64 milliseconds() { return if (stop > start) { cast::round<f64>(stop - start) / 1000000.0 } else { 0.0 }; }
+    }
+
+
+    class spike_catcher {
+
+        static GLT::editor::spike_catcher make(GLT::editor::spike_rules rules, std::trace::capture& known) {
+
+            mut GLT::editor::spike_catcher c = GLT::editor::spike_catcher{};
+            c.set_rules(rules);
+            known.tell_names(mut c);
+            c.take_records();               // (it knows all of these)
+            return c;
+        }
+
+
+        void set_rules(GLT::editor::spike_rules wanted) mut {
+
+            rules = wanted;
+            limit = cast::saturate<u64>(cast<f64>(wanted.longest.max(0.1)) * 1000000.0);
+        }
+
+
+        void look(u64 settled, std::str clock) mut {
+
+            arrive(settled);
+            mut std::darray<u64> marks = default;
+            for (GLT::editor::trace_record& r : loose) {
+                if (r.kind != GLT::editor::trace_record_kind::frame || !is_pass(r.key) || r.time > settled || r.time <= last_mark) { continue; }
+                marks.push(r.time);
+                pass_key = r.key;
+            }
+            for (u64 mark : marks) { frame_ended(mark, clock); }
+            // the frame that runs may be too long already
+            if (last_mark != 0 && !closed && settled > last_mark && settled - last_mark > limit) { too_long(clock); }
+            if (stretch.is_some()) { keep_until(settled); }
+            else { forget(); }
+        }
+
+
+        void last_look(u64 settled, std::str clock, std::str why) mut {
+
+            look(settled, clock);
+            if (closed) { return; }
+            if (last_mark == 0) {
+                // (not one frame ended yet: everything there is)
+                last_mark = first_time(settled);
+                marks_known.push(last_mark);
+            }
+            if (stretch.is_none()) { begin_stretch(); }
+            keep_until(settled);
+            new_event("{\"name\":\"");
+            GLT::editor::push_json(mut written, std::format(f"the process ended here: {why}").as_str());
+            written.push_str("\",\"ph\":\"i\",\"s\":\"g\",\"pid\":3,\"tid\":1,\"ts\":");
+            push_time(settled);
+            written.push_str("}");
+        }
+
+
+        void finish(u64 settled) mut {
+
+            if (stretch.is_some()) {
+                keep_until(settled);
+                end_stretch(settled);
+            }
+            if (begun) { written.push_str("\n]\n"); }
+            closed = true;
+        }
+
+
+        std::string take_text() mut { return std::take(mut written); }
+
+
+        GLT::editor::caught_records take_records() mut { return std::take(mut caught); }
+
+
+        void close() mut {
+
+            closed = true;
+            stretch = std::none;
+        }
+
+
+        void on_thread(u64 thread_id, std::str name) mut override {
+
+            usize at = lane_of(thread_id);
+            if (!name.is_empty()) { lanes[at].name = std::string::from(name); }
+            caught.threads.push(GLT::editor::trace_thread{ .id = thread_id, .name = std::string::from(name) });
+        }
+
+
+        void on_site(u64 key, std::str name, std::str function, std::str file, u32 line) mut override {
+
+            if (site_of.contains(key)) { return; }
+            site_of.insert(key, sites.length());
+            GLT::editor::trace_site site = GLT::editor::trace_site{ .key = key, .name = std::string::from(name), .function = std::string::from(function),
+                .file = std::string::from(file), .line = line };
+            caught.sites.push(site.clone());
+            sites.push(move site);
+        }
+
+
+        void on_begin(u64 thread_id, u64 time, u64 key) mut override {
+
+            usize at = lane_of(thread_id);
+            arrivals += 1;
+            lanes[at].fresh.push(GLT::editor::zone_event{ .time = time, .key = key, .order = arrivals, .begins = true });
+        }
+
+
+        void on_end(u64 thread_id, u64 time) mut override {
+
+            usize at = lane_of(thread_id);
+            arrivals += 1;
+            lanes[at].fresh.push(GLT::editor::zone_event{ .time = time, .order = arrivals });
+        }
+
+
+        void on_frame(u64 thread_id, u64 time, u64 key) mut override {
+
+            add_loose(GLT::editor::trace_record{ .kind = GLT::editor::trace_record_kind::frame, .thread = thread_id, .time = time, .key = key });
+        }
+
+
+        void on_counter(u64 thread_id, u64 time, u64 key, f64 value) mut override {
+
+            add_loose(GLT::editor::trace_record{ .kind = GLT::editor::trace_record_kind::counter, .thread = thread_id, .time = time, .key = key, .value = value });
+        }
+
+
+        void on_message(u64 thread_id, u64 time, u64 key, std::str text) mut override {
+
+            add_loose(GLT::editor::trace_record{ .kind = GLT::editor::trace_record_kind::message, .thread = thread_id, .time = time, .key = key,
+                .text = std::string::from(text) });
+        }
+
+
+        void on_gpu(u64 start, u64 stop, u64 key, u32 lane_index) mut override {
+
+            mut GLT::editor::trace_record r = GLT::editor::trace_record{ .kind = GLT::editor::trace_record_kind::gpu, .lane = lane_index, .time = start,
+                .stop = stop.max(start), .key = key };
+            // (the GPU's times come some frames late: they may belong to frames that are kept already)
+            if (last_stretch is std::some(known) && r.time >= known.from && r.time < known.until) {
+                r.stop = r.stop.min(known.until);
+                if (!closed) { write(move r, known.moved); }
+                return;
+            }
+            gpu.push(move r);
+        }
+
+
+        void on_heap(u64 thread_id, u64 allocated_bytes, u64 freed_bytes, u64 allocations, u64 frees) mut override { }
+
+        // Whether a frame mark is one of the game loop's ("frame"), not another kind's
+        bool is_pass(u64 key) {
+
+            return match (site_of.get(key)) {
+                std::some(at) => sites[at].name.as_str() == "frame",
+                std::none => false,
+            };
+        }
+
+
+        // The lane of a thread, made when it is new
+        usize lane_of(u64 thread_id) mut {
+
+            if (lane_of_thread.get(thread_id) is std::some(at)) { return at; }
+            usize at = lanes.length();
+            lanes.push(GLT::editor::watched_lane{ .thread = thread_id });
+            lane_of_thread.insert(thread_id, at);
+            return at;
+        }
+
+
+        // Into `loose`, in the order of the times (records of several buffers)
+        void add_loose(GLT::editor::trace_record r) mut {
+
+            loose.push(move r);
+            mut usize i = loose.length() - 1;
+            while (i > 0 && loose[i - 1].time > loose[i].time) {
+                GLT::editor::trace_record later = std::take(mut loose[i - 1]);
+                loose[i - 1] = std::take(mut loose[i]);
+                loose[i] = move later;
+                i -= 1;
+            }
+        }
+
+
+        // Puts what arrived until `settled` in order behind the lanes' queues
+        void arrive(u64 settled) mut {
+
+            for (mut GLT::editor::watched_lane& l : lanes) {
+                if (l.fresh.is_empty()) { continue; }
+                l.fresh.sort_by([](GLT::editor::zone_event& a, GLT::editor::zone_event& b) -> bool {
+                    return a.time < b.time || (a.time == b.time && a.order < b.order);
+                });
+                mut std::darray<GLT::editor::zone_event> later = default;
+                for (GLT::editor::zone_event e : l.fresh) {
+                    if (e.time <= settled) { l.queue.push(e); } else { later.push(e); }
+                }
+                l.fresh = move later;
+            }
+        }
+
+
+        // A frame ended at `mark`
+        void frame_ended(u64 mark, std::str clock) mut {
+
+            bool first = last_mark == 0;
+            bool long = !first && mark - last_mark > limit;
+            if (long && !closed) { too_long(clock); }
+            if (stretch is std::some(known)) {
+                mut GLT::editor::kept_stretch now = known;
+                if (long) {
+                    end_spike(mark);
+                    now.running = false;
+                    now.left = rules.after;
+                } else if (now.left > 0) { now.left -= 1; }
+                stretch = std::some(now);
+                if (now.left == 0) {
+                    keep_until(mark);
+                    end_stretch(mark);
+                }
+            }
+            last_mark = mark;
+            marks_known.push(mark);
+            while (marks_known.length() > cast<usize>(rules.before) + 1) { marks_known.remove(0); }
+        }
+
+
+        // The frame since last_mark is too long: it is kept from now on (once)
+        void too_long(std::str clock) mut {
+
+            if (stretch is std::some(known) && known.running) { return; }
+            if (stretch.is_none()) { begin_stretch(); }
+            match (mut stretch) {
+                std::some(s) => { s.running = true; },
+                std::none => {},
+            }
+            // (its zones before this moment first: the file is in order within each thread, not across them)
+            spike_count += 1;
+            GLT::editor::caught_spike spike = GLT::editor::caught_spike{ .number = spike_count, .start = shown(last_mark), .at = std::string::from(clock) };
+            new_event("{\"name\":\"");
+            GLT::editor::push_json(mut written, std::format(f"spike {spike_count}  {clock}").as_str());
+            written.push_str("\",\"ph\":\"B\",\"pid\":3,\"tid\":1,\"ts\":");
+            push_time(last_mark);
+            written.push_str("}");
+            current = spike.clone();
+            caught.spikes.push(move spike);
+        }
+
+
+        void end_spike(u64 mark) mut {
+
+            current.stop = shown(mark);
+            new_event("{\"ph\":\"E\",\"pid\":3,\"tid\":1,\"ts\":");
+            push_time(mark);
+            written.push_str(std::format(f",\"args\":{{\"milliseconds\":{current.milliseconds():.3}}}}}").as_str());
+            caught.spikes.push(current.clone());
+        }
+
+
+        // Begins to keep frames, `rules.before` before the one that runs, but none twice
+        void begin_stretch() mut {
+
+            mut u64 from = marks_known[0];
+            if (last_stretch is std::some(before) && from < before.until) { from = before.until; }
+            drop_until(from);
+            u64 at = if (shown_end == 0) { from } else { shown_end };
+            if (shown_end == 0) { base = from; }
+            stretch = std::some(GLT::editor::kept_stretch{ .from = from, .moved = cast::truncate<i64>(at) - cast::truncate<i64>(from), .left = rules.after.max(1) });
+            i64 moved = cast::truncate<i64>(at) - cast::truncate<i64>(from);
+            if (shown_end == 0) {
+                write(GLT::editor::trace_record{ .kind = GLT::editor::trace_record_kind::frame, .time = from, .key = pass_key }, moved);
+            }
+            // what was going on already begins at the edge
+            for (usize i : 0..lanes.length()) {
+                for (usize n : 0..lanes[i].open.length()) {
+                    write(GLT::editor::trace_record{ .thread = lanes[i].thread, .time = from, .key = lanes[i].open[n] }, moved);
+                }
+            }
+        }
+
+
+        // Everything until `until` goes out
+        void keep_until(u64 until) mut {
+
+            GLT::editor::kept_stretch s = match (stretch) {
+                std::some(known) => known,
+                std::none => return,
+            };
+            for (usize i : 0..lanes.length()) {
+                u64 thread = lanes[i].thread;
+                std::darray<GLT::editor::zone_event> queue = std::take(mut lanes[i].queue);
+                mut std::darray<GLT::editor::zone_event> later = default;
+                for (GLT::editor::zone_event e : queue) {
+                    if (e.time > until) {
+                        later.push(e);
+                        continue;
+                    }
+                    if (e.begins) { lanes[i].open.push(e.key); }
+                    else if (lanes[i].open.pop().is_none()) { continue; }           // (its begin was before the recording)
+                    write(GLT::editor::trace_record{ .kind = if (e.begins) { GLT::editor::trace_record_kind::begin } else { GLT::editor::trace_record_kind::end },
+                        .thread = thread, .time = e.time, .key = e.key }, s.moved);
+                }
+                lanes[i].queue = move later;
+            }
+            std::darray<GLT::editor::trace_record> others = std::take(mut loose);
+            mut std::darray<GLT::editor::trace_record> later = default;
+            for (GLT::editor::trace_record& r : others) {
+                if (r.time > until) { later.push(r.clone()); }
+                else if (r.time > s.from) { write(r.clone(), s.moved); }
+            }
+            loose = move later;
+            std::darray<GLT::editor::trace_record> drawn = std::take(mut gpu);
+            for (GLT::editor::trace_record& r : drawn) { if (r.time >= s.from) { write(r.clone(), s.moved); } }
+        }
+
+
+        // The stretch ends at `until`: what is open goes on in none of it
+        void end_stretch(u64 until) mut {
+
+            GLT::editor::kept_stretch s = match (stretch) {
+                std::some(known) => known,
+                std::none => return,
+            };
+            for (usize i : 0..lanes.length()) {
+                for (usize n : 0..lanes[i].open.length()) {
+                    write(GLT::editor::trace_record{ .kind = GLT::editor::trace_record_kind::end, .thread = lanes[i].thread, .time = until }, s.moved);
+                }
+            }
+            shown_end = GLT::editor::moved_by(until, s.moved);
+            last_stretch = std::some(GLT::editor::ended_stretch{ .from = s.from, .until = until, .moved = s.moved });
+            stretch = std::none;
+        }
+
+
+        // Lets go of what is older than the frames that would be kept
+        void forget() mut {
+
+            if (!marks_known.is_empty()) { drop_until(marks_known[0]); }
+        }
+
+
+        void drop_until(u64 from) mut {
+
+            for (mut GLT::editor::watched_lane& l : lanes) {
+                mut usize gone = 0;
+                while (gone < l.queue.length() && l.queue[gone].time < from) {
+                    if (l.queue[gone].begins) { l.open.push(l.queue[gone].key); } else { l.open.pop(); }
+                    gone += 1;
+                }
+                if (gone == 0) { continue; }
+                mut std::darray<GLT::editor::zone_event> rest = default;
+                for (usize i : gone..l.queue.length()) { rest.push(l.queue[i]); }
+                l.queue = move rest;
+            }
+            loose.retain([from](GLT::editor::trace_record& r) { return r.time >= from; });
+            gpu.retain([from](GLT::editor::trace_record& r) { return r.stop >= from; });
+        }
+
+
+        // The earliest record there is, `otherwise` without any
+        u64 first_time(u64 otherwise) {
+
+            mut u64 first = otherwise;
+            for (GLT::editor::watched_lane& l : lanes) { if (!l.queue.is_empty()) { first = first.min(l.queue[0].time); } }
+            return first;
+        }
+
+
+        // Where `time` stands among the caught frames
+        u64 shown(u64 time) {
+
+            return match (stretch) {
+                std::some(s) => GLT::editor::moved_by(time, s.moved),
+                std::none => if (shown_end != 0) { shown_end } else { time },
+            };
+        }
+
+
+        void push_time(u64 time) mut {
+
+            u64 at = shown(time);
+            GLT::editor::push_micros(mut written, if (at > base) { at - base } else { 0 });
+        }
+
+
+        // Begins an event of the file, and the file with the first one
+        void new_event(std::str event) mut {
+
+            if (!begun) {
+                begun = true;
+                written.push_str("[\n{\"name\":\"process_name\",\"ph\":\"M\",\"pid\":1,\"tid\":0,\"args\":{\"name\":\"CPU\"}}");
+                written.push_str(",\n{\"name\":\"process_name\",\"ph\":\"M\",\"pid\":2,\"tid\":0,\"args\":{\"name\":\"GPU\"}}");
+                written.push_str(",\n{\"name\":\"process_name\",\"ph\":\"M\",\"pid\":3,\"tid\":0,\"args\":{\"name\":\"Spikes\"}}");
+                written.push_str(",\n{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":3,\"tid\":1,\"args\":{\"name\":\"too long\"}}");
+            }
+            written.push_str(",\n");
+            written.push_str(event);
+        }
+
+
+        // The name of the site `key`, quoted, and `rest`
+        void named_event(u64 key, std::str rest) mut {
+
+            new_event("{\"name\":\"");
+            if (site_of.get(key) is std::some(at)) { GLT::editor::push_json(mut written, sites[at].name.as_str()); }
+            written.push_str(rest);
+        }
+
+
+        // `r` goes to the file and to the Profiler, `moved` to its place among the caught frames
+        void write(GLT::editor::trace_record r, i64 moved) mut {
+
+            mut GLT::editor::trace_record out = move r;
+            out.time = GLT::editor::moved_by(out.time, moved);
+            if (out.stop != 0) { out.stop = GLT::editor::moved_by(out.stop, moved); }
+            u64 at = if (out.time > base) { out.time - base } else { 0 };
+            if (out.kind == GLT::editor::trace_record_kind::begin || out.kind == GLT::editor::trace_record_kind::end) {
+                usize lane = lane_of(out.thread);
+                if (!lanes[lane].told) {
+                    lanes[lane].told = true;
+                    std::string name = GLT::editor::thread_name(out.thread).value_or(lanes[lane].name.clone());
+                    caught.threads.push(GLT::editor::trace_thread{ .id = out.thread, .name = name.clone() });
+                    new_event(std::format(f"{{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":1,\"tid\":{out.thread},\"args\":{{\"name\":\"").as_str());
+                    GLT::editor::push_json(mut written, name.as_str());
+                    written.push_str("\"}}");
+                }
+            }
+            match (out.kind) {
+                GLT::editor::trace_record_kind::begin => {
+                    named_event(out.key, std::format(f"\",\"ph\":\"B\",\"pid\":1,\"tid\":{out.thread},\"ts\":").as_str());
+                    GLT::editor::push_micros(mut written, at);
+                    if (site_of.get(out.key) is std::some(known) && !sites[known].file.is_empty()) {
+                        written.push_str(",\"args\":{\"function\":\"");
+                        GLT::editor::push_json(mut written, sites[known].function.as_str());
+                        written.push_str("\",\"file\":\"");
+                        GLT::editor::push_json(mut written, sites[known].file.as_str());
+                        written.push_str(std::format(f"\",\"line\":{sites[known].line}}}").as_str());
+                    }
+                },
+                GLT::editor::trace_record_kind::end => {
+                    new_event(std::format(f"{{\"ph\":\"E\",\"pid\":1,\"tid\":{out.thread},\"ts\":").as_str());
+                    GLT::editor::push_micros(mut written, at);
+                },
+                GLT::editor::trace_record_kind::frame => {
+                    named_event(out.key, "\",\"ph\":\"i\",\"s\":\"g\",\"pid\":1,\"tid\":0,\"ts\":");
+                    GLT::editor::push_micros(mut written, at);
+                },
+                GLT::editor::trace_record_kind::counter => {
+                    named_event(out.key, "\",\"ph\":\"C\",\"pid\":1,\"tid\":0,\"ts\":");
+                    GLT::editor::push_micros(mut written, at);
+                    written.push_str(std::format(f",\"args\":{{\"value\":{out.value}}}").as_str());
+                },
+                GLT::editor::trace_record_kind::message => {
+                    new_event("{\"name\":\"");
+                    GLT::editor::push_json(mut written, out.text.as_str());
+                    written.push_str(std::format(f"\",\"ph\":\"i\",\"s\":\"t\",\"pid\":1,\"tid\":{out.thread},\"ts\":").as_str());
+                    GLT::editor::push_micros(mut written, at);
+                },
+                GLT::editor::trace_record_kind::gpu => {
+                    named_event(out.key, std::format(f"\",\"ph\":\"X\",\"pid\":2,\"tid\":{out.lane},\"ts\":").as_str());
+                    GLT::editor::push_micros(mut written, at);
+                    written.push_str(",\"dur\":");
+                    GLT::editor::push_micros(mut written, out.stop - out.time);
+                },
+            }
+            written.push_str("}");
+            caught.records.push(move out);
+        }
+
+        GLT::editor::spike_rules                    rules = default;
+        u64                                         limit = 0;              // rules.longest in ns
+        std::darray<GLT::editor::watched_lane>      lanes = default;
+        std::hash_map<u64, usize>                   lane_of_thread = default;
+        u64                                         arrivals = 0;
+        std::darray<GLT::editor::trace_site>        sites = default;
+        std::hash_map<u64, usize>                   site_of = default;
+        std::darray<GLT::editor::trace_record>      loose = default;        // frame marks, counters and messages, by time
+        std::darray<GLT::editor::trace_record>      gpu = default;
+        std::darray<u64>                            marks_known = default;  // where the last rules.before frames began, and the one that runs
+        u64                                         pass_key = 0;           // the newest one's site
+        u64                                         last_mark = 0;          // 0: none yet
+        std::option<GLT::editor::kept_stretch>      stretch = std::none;
+        std::option<GLT::editor::ended_stretch>     last_stretch = std::none;
+        u64                                         base = 0;               // the file's time 0
+        u64                                         shown_end = 0;          // where the caught frames end (0: none yet)
+        u32                                         spike_count = 0;
+        GLT::editor::caught_spike                   current = default;
+        bool                                        begun = false;          // the file has its first lines
+        bool                                        closed = false;
+        std::string                                 written = default;      // the file's next part
+        GLT::editor::caught_records                 caught = default;
+    }
+
+
+    class spike_watch {
+
+        static GLT::editor::spike_watch start(GLT::editor::spike_rules rules, std::filesystem::path folder, std::trace::capture& known) {
+
+            std::shared_ptr<std::mutex<GLT::editor::watch_desk>> desk = std::shared_ptr<std::mutex<GLT::editor::watch_desk>>::make(
+                std::mutex<GLT::editor::watch_desk>::make(GLT::editor::watch_desk{ .rules = rules }));
+            std::shared_ptr<std::mutex<GLT::editor::watch_desk>> theirs = desk.clone();
+            GLT::editor::spike_catcher catcher = GLT::editor::spike_catcher::make(rules, known);
+            GLT::editor::catch_signals();
+            std::trace::enable();
+            return GLT::editor::spike_watch{
+                .desk = move desk,
+                .thread = std::some(std::thread::spawn(std::thread::options{ .name = "spike watch" }, [move theirs, move folder, mut move catcher]() {
+                    GLT::editor::watch_loop(mut catcher, folder, *theirs);
+                }))
+            };
+        }
+
+
+        void set_rules(GLT::editor::spike_rules rules) mut {
+
+            mut std::mutex_guard<GLT::editor::watch_desk> d = (*desk).lock();
+            (*d).rules = rules;
+        }
+
+
+        bool take(mut std::trace::capture& shown) mut {
+
+            GLT::editor::caught_records found = {
+                mut std::mutex_guard<GLT::editor::watch_desk> d = (*desk).lock();
+                std::take(mut (*d).caught)
+            };
+            for (GLT::editor::trace_site& s : found.sites) { shown.on_site(s.key, s.name.as_str(), s.function.as_str(), s.file.as_str(), s.line); }
+            for (GLT::editor::trace_thread& t : found.threads) { shown.on_thread(t.id, t.name.as_str()); }
+            if (found.records.is_empty()) { return false; }
+            GLT::editor::show_records(mut shown, found.records.as_span());
+            return true;
+        }
+
+
+        GLT::editor::spike_status status() {
+
+            std::mutex_guard<GLT::editor::watch_desk> d = (*desk).lock();
+            return (*d).status.clone();
+        }
+
+
+        void stop() mut {
+
+            match (std::take(mut thread)) {
+                std::some(running) => {
+                    std::trace::disable();
+                    {
+                        mut std::mutex_guard<GLT::editor::watch_desk> d = (*desk).lock();
+                        (*d).stop = true;
+                    }
+                    (move running).join();
+                    GLT::editor::release_signals();
+                },
+                std::none => {},
+            }
+        }
+
+
+        ~spike_watch() { stop(); }
+
+        std::shared_ptr<std::mutex<GLT::editor::watch_desk>> desk;
+        std::option<std::thread::handle<void>>      thread = std::none;
+    }
+
+}

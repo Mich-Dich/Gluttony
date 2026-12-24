@@ -32,6 +32,9 @@ namespace GLT::script {
         void glt_set_position(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, f32 x, f32 y, f32 z);
         void glt_rotation(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, std::raw_ptr<mut f32> out);
         void glt_set_rotation(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, f32 x, f32 y, f32 z, f32 w);
+        void glt_wind(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, std::raw_ptr<mut f32> out);
+        void glt_set_wind(std::raw_ptr<mut u8> ctx, f32 direction, f32 speed);
+        void glt_release_wind(std::raw_ptr<mut u8> ctx);
         GLT::script::c_api_entity glt_find(std::raw_ptr<mut u8> ctx, std::raw_ptr<u8> name);
         void glt_destroy(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e);
         void glt_sleep(std::raw_ptr<mut u8> ctx);

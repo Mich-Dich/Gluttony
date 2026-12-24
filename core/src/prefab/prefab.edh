@@ -160,6 +160,12 @@ namespace GLT::prefab {
     @std::ecs::persist{ .name = "glt.prefab.made_at_run_time" }
     struct made_at_run_time { }
 
+
+    // Together with made_at_run_time: an entity that only draws something around the camera (falling rain) and is no thing
+    // of the world. A click in the editor's Scene goes through it, and an edited world's list leaves it out
+    @std::ecs::persist{ .name = "glt.prefab.backdrop" }
+    struct backdrop { }
+
     // CLASS DECLARATION ===============================================================================================
 
 }

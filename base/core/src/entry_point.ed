@@ -1,0 +1,126 @@
+
+import std;
+import application;
+
+// The engine's modules. The engine is this one program: every plugin links it and so calls its code and shares its
+// state (application.edh included), the one copy in the program that loads it. A module is in the engine when this
+// file imports it: add new ones here
+import animation::animator;
+import animation::clip;
+import animation::graph;
+import animation::ik;
+import animation::pose;
+import animation::skeleton;
+import asset::packs;
+import asset::templates;
+import audio::sound;
+import game::services;
+import game::clock;
+import game::session;
+import game::session_manager;
+import game::spectator;
+import input::action;
+import input::definition;
+import input::runtime;
+import inspect::marks;
+import inspect::registry;
+import physics::body;
+import platform::window_system;
+import platform::window_types;
+import plugin_system::catalog;
+import plugin_system::i_game_loop;
+import plugin_system::i_plugin;
+import plugin_system::i_renderer;
+import plugin_system::plugin_manager;
+import prefab::prefab;
+import procmesh::collider;
+import procmesh::component;
+import procmesh::convert;
+import procmesh::edits;
+import procmesh::graph;
+import procmesh::library;
+import procmesh::nodes;
+import procmesh::output;
+import procmesh::recipe;
+import procmesh::types;
+import procmesh::world;
+import render::follow;
+import render::material;
+import render::mesh;
+import render::mesh_processing;
+import render::feature;
+import render::feature_host;
+import render::particles;
+import render::render_system;
+import render::scene;
+import render::shapes;
+import render::water;
+import script::c_api;
+import script::compile;
+import script::graph;
+import script::script;
+import util::logging;
+import util::plugin_use;
+import wind::force;
+import wind::view;
+import wind::wind;
+import world::naming;
+import world::space;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// CONSTANTS ===========================================================================================================
+
+// MACROS ==============================================================================================================
+
+// TYPES ===============================================================================================================
+
+// STATIC VARIABLES ====================================================================================================
+
+// INTERNAL TEMPLATE DECLARATION =======================================================================================
+
+// INTERNAL FUNCTION DECLARATION =======================================================================================
+
+// INTERNAL TEMPLATE IMPLEMENTATION ====================================================================================
+
+// INTERNAL FUNCTION IMPLEMENTATION ====================================================================================
+
+// TEMPLATE IMPLEMENTATION =============================================================================================
+
+// FUNCTION IMPLEMENTATION =============================================================================================
+
+std::exit_code main(std::span<std::str> args) {
+
+    std::thread::set_current_name("main");
+    GLT::options opts = match (std::args::parse<GLT::options>(args)) {
+        std::ok(parsed) => move parsed,
+        std::error(e) => return e.report(),
+    };
+    if (opts.list_plugins is std::some(list)) {
+        match (GLT::catalog::write_list(GLT::catalog::scan(std::filesystem::executable_dir() / "plugin").as_span(), list)) {
+            std::ok(_) => return std::exit_code::success,
+            std::error(problem) => {
+                _ = std::stderr().write(std::format(f"[{list.as_str()}] can't be written: {problem.as_str()}\n").as_str());
+                return std::exit_code::failure;
+            },
+        }
+    }
+
+    match (GLT::application::start(move opts)) {
+        std::ok(_) => {},
+        std::error(code) => return code,
+    }
+    GLT::application::run();
+    GLT::application::stop();
+    return std::exit_code::success;
+}
+
+// CLASS IMPLEMENTATION ================================================================================================
+
+// CLASS PUBLIC ========================================================================================================
+
+// CLASS PROTECTED =====================================================================================================
+
+// CLASS PRIVATE =======================================================================================================

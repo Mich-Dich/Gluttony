@@ -1,0 +1,727 @@
+import std;
+import util::plugin_use;
+
+
+
+namespace rg = std::graphics::graph;
+namespace vk = std::graphics::vulkan;
+namespace shaders = std::graphics::shaders;
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // Frames a texture is kept that no feature asks for
+    private compile_time u64 kept_unused = 8;
+
+    // Before every pass's own text
+    private compile_time std::str feature_header =
+        "#version 460\n#extension GL_EXT_buffer_reference : require\n#extension GL_GOOGLE_cpp_style_line_directive : require\n"
+        "const float PI = 3.14159265358979;\nconst float WORLD_TILE = 4096.0;\n\n"
+        "layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer feature_frame {\n"
+        "    mat4 view_projection;           // positions are relative to the camera\n"
+        "    mat4 inverse_view_projection;\n"
+        "    vec4 camera_world;              // where the camera is in its tile of the world\n"
+        "    vec4 camera_tile;               // which tile\n"
+        "    vec4 to_sun;                    // towards the first directional light, w: 1 when there is one\n"
+        "    vec4 sunlight;                  // rgb: its colour times its intensity\n"
+        "    vec4 screen;                    // width, height, 1 / width, 1 / height\n"
+        "    vec4 clock;                     // seconds, the frame's seconds, frames drawn\n"
+        "};\n";
+
+    // TYPES ===========================================================================================================
+
+    // A feature made of a source. The library goes after the object whose code it is
+    private struct live_feature {
+
+        std::string                                 name = default;
+        u64                                         serial = 0;
+        std::option<std::unique_ptr<GLT::render::feature>> object = std::none;
+        std::option<std::shared_ptr<GLT::plugin_use>> library = std::none;
+        bool                                        first = true;
+    }
+
+
+    // A texture on the GPU
+    private struct host_texture {
+
+        GLT::render::feature_texture_desc           desc = default;
+        vk::gpu_image<GLT::platform::vulkan>        image;
+        u64                                         generation = 0;
+        u64                                         used = 0;               // the frame it was last asked for
+        bool                                        written = false;        // it is in SHADER_READ_ONLY_OPTIMAL
+    }
+
+
+    // A compiled pass, by its text
+    private struct host_pipeline {
+
+        std::option<vk::set_layout<GLT::platform::vulkan>> set = std::none;
+        std::option<vk::pipeline_layout<GLT::platform::vulkan>> layout = std::none;
+        std::option<vk::pipeline<GLT::platform::vulkan>> pipeline = std::none;      // none: it doesn't compile
+    }
+
+
+    // A pass of this frame, ready to be recorded: what the graph's pass function needs
+    private struct host_job {
+
+        u64                                         pipeline = 0;           // its key in host_state::pipelines
+        std::darray<(rg::texture, bool)>            inputs = default;       // and whether it repeats
+        std::darray<(rg::texture, u32)>             outputs = default;      // and which mip
+        u64                                         parameters = 0;         // the address of its parameters
+        u32                                         x = 1;
+        u32                                         y = 1;
+        u32                                         z = 1;
+    }
+
+
+    // The push constants of every pass
+    private struct host_constants {
+
+        u64                                         frame = 0;
+        u64                                         parameters = 0;
+    }
+
+
+    // What a renderer's frame in flight keeps until it is done
+    private struct host_slot {
+
+        vk::descriptor_arena<GLT::platform::vulkan> sets;
+        std::option<vk::buffer<GLT::platform::vulkan>> data = std::none;    // the frame, then every pass's parameters
+        u64                                         size = 0;
+    }
+
+
+    // What the graph's passes are recorded with
+    private struct host_state {
+
+        std::hash_map<u64, GLT::render::host_pipeline> pipelines = default;
+        std::darray<GLT::render::host_slot>         slots = default;
+        vk::sampler<GLT::platform::vulkan>          clamping;
+        vk::sampler<GLT::platform::vulkan>          repeating;
+        std::darray<GLT::render::host_job>          jobs = default;
+        u32                                         slot = 0;
+        u64                                         frame = 0;              // the address of the feature_frame
+    }
+
+
+    // Everything on a device, made with the first pass a feature declares
+    private struct host_device {
+
+        vk::device<GLT::platform::vulkan>           gpu;
+        shaders::compiler                           compiler;
+        rg::vulkan_graph<GLT::platform::vulkan, GLT::render::host_state> graph;
+        GLT::render::host_state                     state;
+        std::darray<GLT::render::host_texture>      textures = default;
+        // a black texel of each shape (texture_shape's order), for what isn't published yet
+        std::darray<vk::gpu_image<GLT::platform::vulkan>> black = default;
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private i32 format_of(rg::pixel_format f) {
+
+        return match (f) {
+            rg::pixel_format::r8_unorm => vk::VK_FORMAT_R8_UNORM,
+            rg::pixel_format::rg8_unorm => vk::VK_FORMAT_R8G8_UNORM,
+            rg::pixel_format::rgba8_unorm => vk::VK_FORMAT_R8G8B8A8_UNORM,
+            rg::pixel_format::r16_float => vk::VK_FORMAT_R16_SFLOAT,
+            rg::pixel_format::rg16_float => vk::VK_FORMAT_R16G16_SFLOAT,
+            rg::pixel_format::r32_float => vk::VK_FORMAT_R32_SFLOAT,
+            rg::pixel_format::rg32_float => vk::VK_FORMAT_R32G32_SFLOAT,
+            rg::pixel_format::rgba32_float => vk::VK_FORMAT_R32G32B32A32_SFLOAT,
+            rg::pixel_format::r32_uint => vk::VK_FORMAT_R32_UINT,
+            rg::pixel_format::rg11b10_float => vk::VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+            _ => vk::VK_FORMAT_R16G16B16A16_SFLOAT,
+        };
+    }
+
+
+    // The format as an image's layout qualifier (the same choices as format_of)
+    private std::static_str qualifier_of(rg::pixel_format f) {
+
+        return match (f) {
+            rg::pixel_format::r8_unorm => "r8",
+            rg::pixel_format::rg8_unorm => "rg8",
+            rg::pixel_format::rgba8_unorm => "rgba8",
+            rg::pixel_format::r16_float => "r16f",
+            rg::pixel_format::rg16_float => "rg16f",
+            rg::pixel_format::r32_float => "r32f",
+            rg::pixel_format::rg32_float => "rg32f",
+            rg::pixel_format::rgba32_float => "rgba32f",
+            rg::pixel_format::r32_uint => "r32ui",
+            rg::pixel_format::rg11b10_float => "r11f_g11f_b10f",
+            _ => "rgba16f",
+        };
+    }
+
+
+    private vk::image_kind kind_of(rg::texture_shape shape) {
+
+        return match (shape) {
+            rg::texture_shape::flat => vk::image_kind::flat,
+            rg::texture_shape::volume => vk::image_kind::volume,
+            rg::texture_shape::cube => vk::image_kind::cube,
+        };
+    }
+
+
+    // A sampled image of `desc`, which passes can write
+    private std::result<vk::gpu_image<GLT::platform::vulkan>, std::string> make_image(vk::device<GLT::platform::vulkan>& gpu,
+        GLT::render::feature_texture_desc& desc) {
+
+        return vk::gpu_image<GLT::platform::vulkan>::make(gpu, vk::image_desc{
+            .format = GLT::render::format_of(desc.format),
+            .width = desc.width,
+            .height = desc.height,
+            .depth = desc.depth,
+            .mips = desc.mips,
+            .layers = if (desc.shape == rg::texture_shape::cube) { 6 } else { 1 },
+            .usage = vk::VK_IMAGE_USAGE_SAMPLED_BIT | vk::VK_IMAGE_USAGE_STORAGE_BIT | vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                | vk::VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            .kind = GLT::render::kind_of(desc.shape),
+            .name = "render feature"
+        });
+    }
+
+
+    // `image` cleared to black and left for shaders to read
+    private void clear_image(vk::device<GLT::platform::vulkan>& gpu, u64 commands, vk::gpu_image<GLT::platform::vulkan>& image) {
+
+        vk::VkImageSubresourceRange all = vk::VkImageSubresourceRange{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT,
+            .levelCount = image.desc().mips, .layerCount = image.desc().layers };
+        vk::image_barrier(gpu.vk(), commands, image.handle(), all, vk::VK_IMAGE_LAYOUT_UNDEFINED, vk::VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, vk::VK_PIPELINE_STAGE_2_CLEAR_BIT, vk::VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        vk::VkClearColorValue black = default;
+        unsafe { gpu.vk().vkCmdClearColorImage(commands, image.handle(), vk::VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, std::raw::address_of(black), 1, std::raw::address_of(all)); }
+        vk::image_barrier(gpu.vk(), commands, image.handle(), all, vk::VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            vk::VK_PIPELINE_STAGE_2_CLEAR_BIT, vk::VK_ACCESS_2_TRANSFER_WRITE_BIT, vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, vk::VK_ACCESS_2_MEMORY_READ_BIT);
+    }
+
+
+    // Everything on `gpu`, with the black textures cleared in `commands`
+    private std::result<GLT::render::host_device, std::string> make_device(vk::device<GLT::platform::vulkan>& gpu, u64 commands) {
+
+        mut std::darray<GLT::render::host_slot> slots = default;
+        for (u32 i : 0..GLT::render::feature_slots) {
+            slots.push(GLT::render::host_slot{ .sets = vk::descriptor_arena<GLT::platform::vulkan>::make(gpu)? });
+        }
+        mut std::darray<vk::gpu_image<GLT::platform::vulkan>> black = default;
+        std::array<rg::texture_shape, 3> shapes = [rg::texture_shape::flat, rg::texture_shape::volume, rg::texture_shape::cube];
+        for (rg::texture_shape shape : shapes) {
+            vk::gpu_image<GLT::platform::vulkan> made = GLT::render::make_image(gpu, GLT::render::feature_texture_desc{ .shape = shape })?;
+            GLT::render::clear_image(gpu, commands, made);
+            black.push(move made);
+        }
+        return std::ok(GLT::render::host_device{
+            .gpu = gpu.clone(),
+            .compiler = shaders::compiler::make()?,
+            .graph = rg::vulkan_graph<GLT::platform::vulkan, GLT::render::host_state>::make(gpu, rg::vulkan_graph_options{})?,
+            .state = GLT::render::host_state{
+                .slots = move slots,
+                .clamping = vk::sampler<GLT::platform::vulkan>::make(gpu, vk::sampler_desc{ .address = vk::VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE })?,
+                .repeating = vk::sampler<GLT::platform::vulkan>::make(gpu, vk::sampler_desc{ .address = vk::VK_SAMPLER_ADDRESS_MODE_REPEAT })?,
+            },
+            .black = move black,
+        });
+    }
+
+
+    // The pipeline of `pass`, by the hash of its text: compiled the first time. False when it doesn't compile
+    private std::result<bool, std::string> ready_pipeline(mut GLT::render::host_device& on, GLT::render::feature_pass& pass, std::string& source, u64 key) {
+
+        match (on.state.pipelines.get(key)) {
+            std::some(known) => return std::ok(known.pipeline.is_some()),
+            std::none => {},
+        }
+        std::trace::zone traced = std::trace::begin("compile a feature's pass");
+        mut GLT::render::host_pipeline made = GLT::render::host_pipeline{};
+        match (on.compiler.compile(source.as_str(), pass.name, shaders::options{ .stage = shaders::stage::compute })) {
+            std::ok(code) => {
+                vk::shader<GLT::platform::vulkan> shader = vk::shader<GLT::platform::vulkan>::make(on.gpu, code.bytes())?;
+                mut std::darray<vk::set_binding> bindings = default;
+                for (usize i : 0..pass.inputs.length()) {
+                    bindings.push(vk::set_binding{ .binding = cast::truncate<u32>(i), .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                        .stages = vk::VK_SHADER_STAGE_COMPUTE_BIT });
+                }
+                for (usize i : 0..pass.outputs.length()) {
+                    bindings.push(vk::set_binding{ .binding = cast::truncate<u32>(pass.inputs.length() + i), .kind = vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                        .stages = vk::VK_SHADER_STAGE_COMPUTE_BIT });
+                }
+                vk::set_layout<GLT::platform::vulkan> set = vk::set_layout<GLT::platform::vulkan>::make(on.gpu, bindings.as_span())?;
+                std::array<u64, 1> sets = [set.handle()];
+                vk::pipeline_layout<GLT::platform::vulkan> layout = vk::pipeline_layout<GLT::platform::vulkan>::make(on.gpu, sets.as_span(),
+                    cast::truncate<u32>(std::size_of<GLT::render::host_constants>()))?;
+                made.pipeline = std::some(vk::pipeline<GLT::platform::vulkan>::make_compute(on.gpu, layout.handle(), shader.handle(), "main", 0)?);
+                made.set = std::some(move set);
+                made.layout = std::some(move layout);
+            },
+            std::error(message) => std::log::warn(f"render feature: the pass [{pass.name}] doesn't compile and is left out: {message.as_str()}"),
+        }
+        bool works = made.pipeline.is_some();
+        on.state.pipelines.insert(key, move made);
+        return std::ok(works);
+    }
+
+
+    // Records job `index` of the frame
+    private void run_job(mut GLT::render::host_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx, usize index) {
+
+        GLT::render::host_job& job = st.jobs[index];
+        GLT::render::host_pipeline& made = match (st.pipelines.get(job.pipeline)) {
+            std::some(p) => p,
+            std::none => return,
+        };
+        u64 set_layout = match (made.set) {
+            std::some(l) => l.handle(),
+            std::none => return,
+        };
+        vk::pipeline_layout<GLT::platform::vulkan>& layout = match (made.layout) {
+            std::some(l) => l,
+            std::none => return,
+        };
+        match (made.pipeline) {
+            std::some(p) => p.bind(ctx.commands()),
+            std::none => return,
+        }
+        mut vk::descriptor_arena<GLT::platform::vulkan>& sets = st.slots[cast<usize>(st.slot)].sets;
+        u64 set = sets.allocate(set_layout);
+        mut u32 binding = 0;
+        for ((rg::texture t, bool repeats) : job.inputs) {
+            sets.write_image(set, binding, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, ctx.view(t),
+                if (repeats) { st.repeating.handle() } else { st.clamping.handle() }, vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            binding += 1;
+        }
+        for ((rg::texture t, u32 mip) : job.outputs) {
+            sets.write_image(set, binding, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, ctx.view_of(t.mip(mip)), 0, vk::VK_IMAGE_LAYOUT_GENERAL);
+            binding += 1;
+        }
+        if (binding > 0) {
+            unsafe {
+                ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr);
+            }
+        }
+        layout.push(ctx.commands(), GLT::render::host_constants{ .frame = st.frame, .parameters = job.parameters });
+        unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), job.x, job.y, job.z); }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::render::feature_frame feature_frame_of(std::math::mat4x3 camera, std::math::mat4 projection, std::math::vec3<f64> eye,
+        std::option<(std::math::vec3, std::math::vec3)> sun, u32 width, u32 height, f32 seconds, f32 delta_time, u64 frames) {
+
+        std::math::mat4 seen = projection * std::math::affine_inverse(camera.to_mat4());
+        std::math::vec3<f64> tile = std::math::vec3<f64>::make(std::math::floor(eye.x / 4096.0), std::math::floor(eye.y / 4096.0), std::math::floor(eye.z / 4096.0));
+        std::math::vec3 in_tile = (eye - tile * 4096.0).to<f32>();
+        std::math::vec3 number = tile.to<f32>();
+        f32 w = cast::round<f32>(width.max(1));
+        f32 h = cast::round<f32>(height.max(1));
+        mut GLT::render::feature_frame out = GLT::render::feature_frame{
+            .view_projection = seen,
+            .inverse_view_projection = std::math::inverse(seen),
+            .camera_world = std::math::vec4::make(in_tile.x, in_tile.y, in_tile.z, 0.0),
+            .camera_tile = std::math::vec4::make(number.x, number.y, number.z, 0.0),
+            .screen = std::math::vec4::make(w, h, 1.0 / w, 1.0 / h),
+            .clock = std::math::vec4::make(seconds, delta_time, cast::round<f32>(frames), 0.0),
+        };
+        match (sun) {
+            std::some((towards, light)) => {
+                out.to_sun = std::math::vec4::make(towards.x, towards.y, towards.z, 1.0);
+                out.sunlight = std::math::vec4::make(light.x, light.y, light.z, 0.0);
+            },
+            std::none => {},
+        }
+        return out;
+    }
+
+
+    std::math::mat4 projection_of(GLT::render::scene_view& v) {
+
+        std::math::vec3 start = v.middle - v.direction * (v.depth * 0.5);
+        std::math::mat4 view = std::math::look_at(start, start + v.direction, v.up);
+        mut std::math::mat4 projection = std::math::ortho(0.0 - v.half_width, v.half_width, 0.0 - v.half_width, v.half_width, 0.0, v.depth);
+        projection.c1.y = -projection.c1.y;
+        return projection * view;
+    }
+
+
+    std::string feature_pass_source(GLT::render::frame_builder& builder, GLT::render::feature_pass& pass) {
+
+        mut std::string out = std::string::from(GLT::render::feature_header);
+        bool has_parameters = !pass.parameters_glsl.is_empty();
+        if (has_parameters) {
+            out.push_str("layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer feature_parameters {\n");
+            out.push_str(pass.parameters_glsl);
+            out.push_str("\n};\n");
+        }
+        out.push_str("layout(push_constant, std430) uniform feature_constants {\n    feature_frame frame;\n    ");
+        out.push_str(if (has_parameters) { "feature_parameters params;\n};\n" } else { "uvec2 no_parameters;\n};\n" });
+        std::span<GLT::render::feature_texture_desc> textures = builder.textures();
+        mut u32 binding = 0;
+        for (GLT::render::feature_input& i : pass.inputs) {
+            std::static_str kind = match (textures[cast<usize>(i.texture.id)].shape) {
+                rg::texture_shape::flat => "sampler2D",
+                rg::texture_shape::volume => "sampler3D",
+                rg::texture_shape::cube => "samplerCube",
+            };
+            out.push_str(std::format(f"layout(set = 0, binding = {binding}) uniform {kind} {i.name};\n").as_str());
+            binding += 1;
+        }
+        for (GLT::render::feature_output& o : pass.outputs) {
+            GLT::render::feature_texture_desc& d = textures[cast<usize>(o.texture.id)];
+            std::static_str kind = match (d.shape) {
+                rg::texture_shape::flat => "image2D",
+                rg::texture_shape::volume => "image3D",
+                // (the graph's view of one mip of several is a layered one)
+                rg::texture_shape::cube => if (d.mips > 1) { "image2DArray" } else { "imageCube" },
+            };
+            out.push_str(std::format(f"layout(set = 0, binding = {binding}, {GLT::render::qualifier_of(d.format)}) uniform {if (d.format == rg::pixel_format::r32_uint) { "u" } else { "" }}{kind} {o.name};\n").as_str());
+            binding += 1;
+        }
+        out.push_str("#line 1 \"shared\"\n");
+        out.push_str(pass.shared);
+        out.push_str(std::format(f"\n#line 1 \"{pass.name}\"\n").as_str());
+        out.push_str(pass.code);
+        return out;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    class feature_host {
+
+        static GLT::render::feature_host make() { return GLT::render::feature_host{}; }
+
+
+        void extract(mut std::ecs::world& world, mut GLT::render::feature_registry& registry, mut GLT::render::material_library& materials,
+            std::math::vec3<f64> eye, f32 delta_time, bool first) mut {
+
+            std::span<GLT::render::feature_source> sources = registry.sources();
+            // the features of sources that are gone, or registered again (their plugin was reloaded)
+            mut usize i = 0;
+            while (i < live.length()) {
+                u64 serial = live[i].serial;
+                if (sources.any([serial](GLT::render::feature_source& s) { return s.serial == serial; })) { i += 1; continue; }
+                std::log::debug(f"render feature [{live[i].name.as_str()}] is dropped");
+                // its textures go with it (the device destroys them once the GPU is done), and the graph, whose timings
+                // point at the names of its passes: they are its library's
+                std::string own = std::format(f"{live[i].name.as_str()}/");
+                match (mut device) {
+                    std::some(on) => {
+                        for (GLT::render::host_texture& t : on.textures) {
+                            u64 generation = t.generation;
+                            if (t.desc.name.as_str().starts_with(own.as_str())) { shown.retain([generation](GLT::render::published_texture& s) { return s.generation != generation; }); }
+                        }
+                        on.textures.retain([&own](GLT::render::host_texture& t) { return !t.desc.name.as_str().starts_with(own.as_str()); });
+                        match (rg::vulkan_graph<GLT::platform::vulkan, GLT::render::host_state>::make(on.gpu, rg::vulkan_graph_options{})) {
+                            std::ok(fresh) => { on.graph = move fresh; },
+                            std::error(_) => {},
+                        }
+                    },
+                    std::none => {},
+                }
+                mut GLT::render::live_feature gone = live.remove(i);
+                gone.object = std::none;
+                gone.library = std::none;
+            }
+            if (sources.is_empty()) { return; }
+            // new ones, in the sources' order
+            for (usize at : 0..sources.length()) {
+                GLT::render::feature_source& s = sources[at];
+                if (at < live.length() && live[at].serial == s.serial) { continue; }
+                live.insert(at, GLT::render::live_feature{ .name = s.name.clone(), .serial = s.serial, .object = std::some(s.make()), .library = s.library.clone() });
+                std::log::debug(f"render feature [{s.name.as_str()}] is made");
+            }
+            // (a texel in the library under each name, so a material that names it finds a texture; the renderer takes
+            // the published one in its place)
+            for (GLT::render::feature_source& s : sources) {
+                for (GLT::render::feature_publication& p : s.publishes) {
+                    if (names.any([&p](GLT::render::feature_publication& n) { return n.name == p.name; })) { continue; }
+                    materials.write_texture(p.name.as_str(), std::image::rgba8{ .width = 1, .height = 1, .pixels = std::darray<u8>::from([0, 0, 0, 255]) });
+                    names.push(p.clone());
+                }
+            }
+            for (mut GLT::render::live_feature& f : live) {
+                match (mut f.object) {
+                    std::some(o) => {
+                        std::trace::zone traced = std::trace::begin("extract a render feature");
+                        o->extract(mut GLT::render::feature_extract{ .world = world, .eye = eye, .delta_time = delta_time, .first = first || f.first });
+                    },
+                    std::none => {},
+                }
+                f.first = false;
+            }
+        }
+
+
+        std::result<void, std::string> record(vk::device<GLT::platform::vulkan>& gpu, u64 commands, u32 slot,
+            GLT::render::feature_frame frame) mut {
+
+            scene_views.clear();
+            view_textures.clear();
+            if (live.is_empty()) { return std::ok(); }
+            std::trace::zone traced = std::trace::begin("render features");
+            frames += 1;
+            // what they want
+            mut GLT::render::frame_builder builder = GLT::render::frame_builder::make(frame);
+            match (device) {
+                std::some(on) => {
+                    mut std::darray<GLT::render::feature_texture_desc> known = default;
+                    for (GLT::render::host_texture& t : on.textures) { if (t.written) { known.push(t.desc.clone()); } }
+                    builder.set_known(known.as_span());
+                },
+                std::none => {},
+            }
+            for (mut GLT::render::live_feature& f : live) {
+                builder.begin_feature(f.name.as_str());
+                match (mut f.object) {
+                    std::some(o) => o->prepare(mut builder),
+                    std::none => {},
+                }
+            }
+            if (device.is_none()) { device = std::some(GLT::render::make_device(gpu, commands)?); }
+            mut GLT::render::host_device& on = match (mut device) {
+                std::some(d) => d,
+                std::none => return std::ok(),
+            };
+
+            // the textures: those of the frames before, new ones, and those nobody asks for any more
+            std::span<GLT::render::feature_texture_desc> wanted = builder.textures();
+            mut std::darray<usize> places = default;
+            for (GLT::render::feature_texture_desc& d : wanted) {
+                std::option<usize> known = on.textures.position([&d](GLT::render::host_texture& t) { return t.desc.name == d.name; });
+                usize at = match (known) {
+                    std::some(i) => i,
+                    std::none => on.textures.length(),
+                };
+                if (known.is_none() || on.textures[at].desc != d) {
+                    generations += 1;
+                    GLT::render::host_texture made = GLT::render::host_texture{ .desc = d.clone(), .image = GLT::render::make_image(gpu, d)?, .generation = generations };
+                    if (known.is_none()) { on.textures.push(move made); } else { on.textures[at] = move made; }
+                }
+                on.textures[at].used = frames;
+                places.push(at);
+            }
+
+            // the frame's data and the passes' parameters, one after another
+            mut std::darray<u8> data = GLT::render::parameter_bytes(frame);
+            mut std::darray<u64> parameters = default;
+            for (GLT::render::feature_pass& p : builder.passes()) {
+                while (data.length() % 16 != 0) { data.push(0); }
+                parameters.push(cast<u64>(data.length()));
+                for (u8 b : p.parameters) { data.push(b); }
+            }
+            on.state.slot = slot.min(GLT::render::feature_slots - 1);
+            mut GLT::render::host_slot& in_flight = on.state.slots[cast<usize>(on.state.slot)];
+            in_flight.sets.reset();
+            if (in_flight.data.is_none() || in_flight.size < cast<u64>(data.length())) {
+                in_flight.size = cast<u64>(data.length()).max(4096) * 2;
+                in_flight.data = std::some(vk::buffer<GLT::platform::vulkan>::make(gpu, vk::buffer_desc{
+                    .size = in_flight.size,
+                    .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                    .memory = vk::memory_usage::gpu_upload,
+                    .name = "render features' parameters"
+                })?);
+            }
+            u64 address = match (mut in_flight.data) {
+                std::some(b) => {
+                    b.write(0, data.as_span());
+                    b.address()
+                },
+                std::none => return std::ok(),
+            };
+            on.state.frame = address;
+
+            // the passes, as a graph of their own (its barriers go between them); a texture a pass left out was to fill,
+            // or that no pass fills, is cleared once, so that it can be read
+            on.state.jobs.clear();
+            on.graph.begin_frame();
+            mut std::darray<bool> filled = default;
+            filled.resize(wanted.length(), false);
+            mut std::darray<(usize, u64)> running = default;
+            for (usize i : 0..builder.passes().length()) {
+                GLT::render::feature_pass& p = builder.passes()[i];
+                bool valid = p.inputs.all([&wanted](GLT::render::feature_input& t) { return cast<usize>(t.texture.id) < wanted.length(); })
+                    && p.outputs.all([&wanted](GLT::render::feature_output& t) { return cast<usize>(t.texture.id) < wanted.length() && t.mip < wanted[cast<usize>(t.texture.id)].mips; });
+                if (!valid) { return std::error(std::format(f"the feature pass [{p.name}] names a texture that isn't this frame's")); }
+                std::string source = GLT::render::feature_pass_source(builder, p);
+                u64 key = std::stable_hash::text(std::stable_hash::start, source.as_str());
+                if (!GLT::render::ready_pipeline(mut on, p, source, key)?) { continue; }
+                running.push((i, key));
+                for (GLT::render::feature_output& o : p.outputs) { filled[cast<usize>(o.texture.id)] = true; }
+            }
+            mut std::darray<rg::texture> imported = default;
+            for (usize i : 0..wanted.length()) {
+                mut GLT::render::host_texture& t = on.textures[places[i]];
+                if (!t.written) {
+                    // (every mip readable from the start, whichever the passes write)
+                    GLT::render::clear_image(gpu, commands, t.image);
+                    t.written = true;
+                }
+                imported.push(on.graph.import_image(t.image, rg::image_state::shader_read_only, rg::image_state::shader_read_only));
+            }
+            for ((usize i, u64 key) : running) {
+                GLT::render::feature_pass& p = builder.passes()[i];
+                mut GLT::render::host_job job = GLT::render::host_job{ .pipeline = key, .parameters = address + parameters[i],
+                    .x = p.groups_x.max(1), .y = p.groups_y.max(1), .z = p.groups_z.max(1) };
+                usize index = on.state.jobs.length();
+                mut auto pass = on.graph.compute_pass(p.name);
+                pass.side_effects();
+                for (GLT::render::feature_input& t : p.inputs) {
+                    rg::texture from = imported[cast<usize>(t.texture.id)];
+                    pass.use_texture(from.all(), rg::access_kind::sampled);
+                    job.inputs.push((from, t.wrap == GLT::render::feature_wrap::repeat));
+                }
+                for (GLT::render::feature_output& t : p.outputs) {
+                    rg::texture to = imported[cast<usize>(t.texture.id)];
+                    pass.use_texture(to.mip(t.mip), rg::access_kind::storage_read_write);
+                    job.outputs.push((to, t.mip));
+                }
+                pass.run([index](mut GLT::render::host_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) { GLT::render::run_job(mut st, mut ctx, index); });
+                on.state.jobs.push(move job);
+            }
+            on.graph.execute(commands, mut on.state)?;
+            // what the passes wrote is there for every shader after them
+            vk::VkMemoryBarrier2 written = vk::VkMemoryBarrier2{
+                .srcStageMask = vk::VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                .srcAccessMask = vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                .dstStageMask = vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                .dstAccessMask = vk::VK_ACCESS_2_MEMORY_READ_BIT,
+            };
+            vk::VkDependencyInfo after = vk::VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = std::raw::address_of(written) };
+            unsafe { gpu.vk().vkCmdPipelineBarrier2(commands, std::raw::address_of(after)); }
+
+            // the views to draw, and which texture each fills
+            scene_views.clear();
+            view_textures.clear();
+            for (GLT::render::wanted_view& v : builder.views()) {
+                if (!v.view.draw) { continue; }
+                scene_views.push(v.view.clone());
+                view_textures.push(wanted[cast<usize>(v.texture.id)].name.clone());
+            }
+
+            // what is published now
+            for (GLT::render::published_choice& c : builder.publications()) {
+                if (cast<usize>(c.texture.id) >= wanted.length()) { continue; }
+                GLT::render::host_texture& t = on.textures[places[cast<usize>(c.texture.id)]];
+                GLT::render::published_texture made = GLT::render::published_texture{ .name = c.name.clone(), .shape = t.desc.shape, .view = t.image.view(),
+                    .generation = t.generation, .width = t.desc.width, .height = t.desc.height, .depth = t.desc.depth };
+                match (shown.position([&c](GLT::render::published_texture& s) { return s.name == c.name; })) {
+                    std::some(at) => { shown[at] = move made; },
+                    std::none => shown.push(move made),
+                }
+            }
+            // a texture nobody asked for goes (the device destroys it once the GPU is done), and what it was published as
+            mut usize i = 0;
+            while (i < on.textures.length()) {
+                if (frames - on.textures[i].used < GLT::render::kept_unused) { i += 1; continue; }
+                u64 generation = on.textures[i].generation;
+                shown.retain([generation](GLT::render::published_texture& s) { return s.generation != generation; });
+                on.textures.remove(i);
+            }
+            return std::ok();
+        }
+
+
+        std::span<GLT::render::scene_view> views() { return scene_views.as_span(); }
+
+
+        vk::gpu_image<GLT::platform::vulkan>& image_of_view(usize index) {
+
+            std::string& name = view_textures[index];
+            match (device) {
+                std::some(on) => {
+                    usize at = on.textures.position([&name](GLT::render::host_texture& t) { return t.desc.name == name; }).expect("a view's texture is kept");
+                    return on.textures[at].image;
+                },
+                std::none => std::panic("render features: views without a device"),
+            }
+        }
+
+
+        std::option<GLT::render::published_texture> find(std::str name) {
+
+            for (GLT::render::feature_publication& p : names) {
+                if (p.name.as_str() != name) { continue; }
+                for (GLT::render::published_texture& s : shown) {
+                    if (s.name.as_str() == name && s.shape == p.shape) { return std::some(s.clone()); }
+                }
+                match (device) {
+                    std::some(on) => {
+                        vk::gpu_image<GLT::platform::vulkan>& black = on.black[cast<usize>(cast<u8>(p.shape))];
+                        return std::some(GLT::render::published_texture{ .name = std::string::from(name), .shape = p.shape, .view = black.view() });
+                    },
+                    std::none => return std::none,
+                }
+            }
+            return std::none;
+        }
+
+
+        std::darray<GLT::render::published_texture> published() {
+
+            mut std::darray<GLT::render::published_texture> out = default;
+            for (GLT::render::feature_publication& p : names) {
+                match (this.find(p.name.as_str())) {
+                    std::some(t) => out.push(move t),
+                    std::none => {},
+                }
+            }
+            return out;
+        }
+
+
+        u64 image_of(std::str name) {
+
+            std::option<GLT::render::published_texture> wanted = this.find(name);
+            match (wanted) {
+                std::some(t) => match (device) {
+                    std::some(on) => {
+                        for (GLT::render::host_texture& h : on.textures) { if (h.generation == t.generation) { return h.image.handle(); } }
+                    },
+                    std::none => {},
+                },
+                std::none => {},
+            }
+            return 0;
+        }
+
+
+        bool is_empty() { return live.is_empty(); }
+
+
+        std::darray<rg::pass_timing> timings() {
+
+            return match (device) {
+                std::some(on) => on.graph.timings().clone(),
+                std::none => default,
+            };
+        }
+
+
+        std::darray<GLT::render::feature_texture_desc> textures() {
+
+            mut std::darray<GLT::render::feature_texture_desc> out = default;
+            match (device) {
+                std::some(on) => { for (GLT::render::host_texture& t : on.textures) { out.push(t.desc.clone()); } },
+                std::none => {},
+            }
+            return out;
+        }
+
+        std::darray<GLT::render::live_feature>      live = default;             // in their sources' order
+        std::darray<GLT::render::feature_publication> names = default;          // what the sources said they publish (kept: a material may name it still)
+        std::darray<GLT::render::published_texture> shown = default;            // what they did
+        std::darray<GLT::render::scene_view>        scene_views = default;      // the views to draw this frame,
+        std::darray<std::string>                    view_textures = default;    // and the name of the texture each fills
+        std::option<GLT::render::host_device>       device = std::none;
+        u64                                         frames = 0;
+        u64                                         generations = 0;            // images made (0: the black ones)
+    }
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

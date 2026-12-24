@@ -38,6 +38,7 @@ namespace GLT::editor {
         if (section == 2) { return "Key bindings"; }
         if (section == 4) { return "Game input"; }
         if (section == 5) { return "Worlds"; }
+        if (section == 6) { return "Loading screen"; }
         return "Windows";
     }
 
@@ -52,6 +53,9 @@ namespace GLT::editor {
         }
         if (section == 5) {
             return "The world the game starts with, and the one the editor opens when it starts (the game's, unless another is chosen). Both are kept in project.edp; the engine reads only the game's.";
+        }
+        if (section == 6) {
+            return "What the game shows while it starts and while a session starts: the engine's loading screen, or a widget file of the project's content, in the engine's design or the project's own. Both are kept in project.edp. Play shows it in the Scene.";
         }
         if (section == 4) {
             return "The named mappings of the project's mapping contexts (.gmapping): what the player can rebind. Rebind takes the next key, mouse button, mouse movement or wheel turn. Changes apply at once and are saved to the project's config/input.cfg, which the game reads too.";
@@ -191,7 +195,10 @@ namespace GLT::editor {
 
         std::ui::styled::tokens t = st.tokens;
         std::settings::field_about about = settings.entries()[i].fields[f].clone();
-        std::string now = settings.field_text(i, f);
+        // (a field this machine can't use: drawn switched off and inert; the kept value stays in the file)
+        bool usable = about.unavailable.is_empty();
+        bool was_inert = inner.set_inert(!usable);
+        std::string now = if (usable || about.control != std::settings::field_control::toggle) { settings.field_text(i, f) } else { std::string::from("false") };
         match (about.control) {
             std::settings::field_control::toggle => {
                 std::array<std::str, 2> labels = ["Off", "On"];
@@ -247,6 +254,7 @@ namespace GLT::editor {
                 }
             },
         }
+        inner.set_inert(was_inert);
     }
 
 
@@ -305,7 +313,8 @@ namespace GLT::editor {
             usize f = shown[k];
             std::settings::field_about about = settings.entries()[i].fields[f].clone();
             u64 id = std::hash_combine(std::hash(title.as_str()), std::hash(about.name.as_str()));
-            std::string line = if (about.group.is_empty()) { about.tooltip.clone() }
+            std::string line = if (!about.unavailable.is_empty()) { std::format(f"Not on this machine: {about.unavailable.as_str()}") }
+                else if (about.group.is_empty()) { about.tooltip.clone() }
                 else if (about.tooltip.is_empty()) { about.group.clone() }
                 else { std::format(f"{about.group.as_str()} · {about.tooltip.as_str()}") };
             {
@@ -329,6 +338,11 @@ namespace GLT::editor {
             {
                 mut std::ui::immediate::scope inner = w.region(std::hash_combine(std::hash("settings plugin field"), id), controls, 0.0);
                 GLT::editor::field_control(mut inner, mut st, mut settings, i, f, id);
+            }
+            if (!about.unavailable.is_empty()) {
+                // (a veil of the card's colour over the control: it looks switched off as well as being it)
+                mut std::ui::painter veil = w.painter();
+                veil.list.fill(controls, t.panel.with_alpha(0.6), 0.0);
             }
             y += row_h;
         }
@@ -384,7 +398,7 @@ namespace GLT::editor {
         labels.push(std::string::from("All"));
         sections.push(0);
         std::array<usize, 3> editor_sections = [1, 2, 3];
-        std::array<usize, 2> game_sections = [5, 4];
+        std::array<usize, 3> game_sections = [5, 6, 4];
         if (game) {
             for (usize s : game_sections) {
                 sections.push(cast::truncate<i64>(s));

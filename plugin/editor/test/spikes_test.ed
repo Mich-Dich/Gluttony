@@ -1,0 +1,230 @@
+
+import std;
+import app::spikes;
+
+
+
+// The spike catcher (src/app/spikes) without an engine: which frames it keeps, that they stand one after another without a gap,
+// zones that go over their edges, a frame that hangs, the end of a process, and the file; then the real thread with a real
+// long frame
+
+compile_time u64 ms = 1000000;
+compile_time u64 frame_site = 1;
+compile_time u64 work_site = 2;
+compile_time u64 long_site = 3;
+
+
+// A game loop of made up frames
+struct made_up {
+
+    GLT::editor::spike_catcher                      catcher;
+    std::trace::capture                             shown = default;
+    std::string                                     file = default;
+    std::darray<GLT::editor::caught_spike>          spikes = default;
+    u64                                             now = 1000 * ms;
+
+    static made_up make(GLT::editor::spike_rules rules) {
+
+        // (a capture that recorded before knows the names: they are told only once)
+        mut std::trace::capture before = std::trace::capture::make(std::trace::capture_options{ .keep_seconds = 1.0e9 });
+        before.on_thread(7, "main");
+        before.on_site(frame_site, "frame", "", "", 0);
+        before.on_site(work_site, "work \"hard\"", "update", "game.ed", 12);
+        mut made_up m = made_up{ .catcher = GLT::editor::spike_catcher::make(rules, before) };
+        m.shown = move before;
+        m.catcher.on_thread(9, "worker");
+        m.catcher.on_site(long_site, "bake", "bake", "sea.ed", 3);
+        m.catcher.on_frame(7, m.now, frame_site);
+        return m;
+    }
+
+    // A frame of `length` ms, `parts` looks while it runs
+    void frame(u64 length, u64 parts) mut {
+
+        catcher.on_begin(7, now + 10, work_site);
+        for (u64 part : 1..parts) {
+            catcher.look(now + length * ms * part / parts, "09:00:00");
+            collect();
+        }
+        now += length * ms;
+        catcher.on_end(7, now - 10);
+        catcher.on_frame(7, now, frame_site);
+        catcher.look(now + 5, "09:00:00");
+        collect();
+    }
+
+    void collect() mut {
+
+        file.push_str(catcher.take_text().as_str());
+        GLT::editor::caught_records found = catcher.take_records();
+        for (GLT::editor::trace_site& s : found.sites) { shown.on_site(s.key, s.name.as_str(), s.function.as_str(), s.file.as_str(), s.line); }
+        for (GLT::editor::trace_thread& t : found.threads) { shown.on_thread(t.id, t.name.as_str()); }
+        for (GLT::editor::caught_spike& s : found.spikes) {
+            if (cast<usize>(s.number) <= spikes.length()) { spikes[cast<usize>(s.number) - 1] = s.clone(); } else { spikes.push(s.clone()); }
+        }
+        GLT::editor::show_records(mut shown, found.records.as_span());
+    }
+}
+
+
+// How long the frames in the capture took (ms)
+std::darray<f64> lengths(std::trace::capture& c) { return c.frame_milliseconds(1000); }
+
+
+usize count_of(std::str text, std::str what) {
+
+    mut usize found = 0;
+    for (std::str line : text.split('\n')) { if (line.contains(what)) { found += 1; } }
+    return found;
+}
+
+
+void a_spike_and_its_neighbours() {
+
+    mut made_up m = made_up::make(GLT::editor::spike_rules{ .longest = 33.0, .before = 2, .after = 3 });
+    for (u64 i : 0..50) { m.frame(16, 1); }
+    run_time check (m.file.is_empty() && m.spikes.is_empty() && m.shown.zone_count() == 0) else "ordinary frames are not kept";
+    m.frame(80, 1);
+    run_time check (m.spikes.length() == 1 && std::math::abs(m.spikes[0].milliseconds() - 80.0) < 1.0e-6) else "the long one is caught as it ends";
+    run_time check (count_of(m.file.as_str(), "\"spike 1") == 1) else "and in the file at once";
+    for (u64 i : 0..10) { m.frame(16, 1); }
+    std::darray<f64> kept = lengths(m.shown);
+    run_time check (kept.length() == 6) else f"two before, the spike, three after ({kept.length()})";
+    run_time check (std::math::abs(kept[1] - 16.0) < 0.001 && std::math::abs(kept[2] - 80.0) < 0.001 && std::math::abs(kept[5] - 16.0) < 0.001) else "in their order";
+    run_time check (m.shown.zone_count() == 6) else f"each with its work ({m.shown.zone_count()})";
+
+    // a second one much later stands right behind the first: no frame in between, and none that is as long as the gap
+    for (u64 i : 0..500) { m.frame(16, 1); }
+    m.frame(50, 1);
+    for (u64 i : 0..10) { m.frame(16, 1); }
+    std::darray<f64> both = lengths(m.shown);
+    run_time check (both.length() == 12 && std::math::abs(both[8] - 50.0) < 0.001) else f"twelve frames, the ninth the second spike ({both.length()})";
+    for (f64 length : both) { run_time check (length < 80.1) else "no gap"; }
+    run_time check (m.spikes.length() == 2 && m.spikes[1].start > m.spikes[0].stop) else "two spikes";
+
+    // two in a row are one stretch, no frame twice
+    m.frame(40, 1);
+    m.frame(16, 1);
+    m.frame(45, 1);
+    for (u64 i : 0..10) { m.frame(16, 1); }
+    run_time check (lengths(m.shown).length() == 12 + 2 + 3 + 3 && m.spikes.length() == 4) else f"2 + (40, 16, 45) + 3 ({lengths(m.shown).length()})";
+
+    // the file: ended it is JSON, names with quotes and all
+    m.catcher.finish(m.now + 5);
+    m.collect();
+    run_time check (m.file.as_str().starts_with("[\n{") && m.file.as_str().ends_with("}\n]\n")) else "a whole array";
+    run_time check (m.file.contains("work \\\"hard\\\"") && m.file.contains("\"file\":\"game.ed\",\"line\":12")) else "names and places";
+    run_time check (count_of(m.file.as_str(), "\"ph\":\"B\"") == count_of(m.file.as_str(), "\"ph\":\"E\"")) else "every begin has its end";
+    std::filesystem::write_text(std::filesystem::path::from("/tmp/spikes_test.json"), m.file.as_str()).expect("written");
+}
+
+
+void a_zone_over_the_edges() {
+
+    // a worker's job that began long before the spike and ends long after it is there for the kept frames only
+    mut made_up m = made_up::make(GLT::editor::spike_rules{ .longest = 33.0, .before = 1, .after = 1 });
+    m.catcher.on_begin(9, m.now + 50, long_site);
+    for (u64 i : 0..20) { m.frame(16, 1); }
+    m.frame(100, 1);
+    // (the GPU's times for the long frame come two frames later)
+    u64 drawn = m.now - 60 * ms;
+    for (u64 i : 0..2) { m.frame(16, 1); }
+    m.catcher.on_gpu(drawn, drawn + 9 * ms, work_site, 0);
+    for (u64 i : 0..20) { m.frame(16, 1); }
+    m.catcher.on_end(9, m.now + 100);
+    m.frame(16, 1);
+    m.catcher.on_begin(9, m.now + 200, long_site);
+    m.catcher.on_end(9, m.now + 300);
+    for (u64 i : 0..5) { m.frame(16, 1); }
+    mut f64 baked = 0.0;
+    mut f64 on_gpu = 0.0;
+    mut usize jobs = 0;
+    for (std::trace::lane& l : m.shown.lanes()) {
+        for (std::trace::zone_span& z : l.zones) {
+            if (l.gpu) { on_gpu += cast::round<f64>(z.stop - z.start) / 1.0e6; }
+            else if (m.shown.site(z.site).name.as_str() == "bake") {
+                jobs += 1;
+                baked += cast::round<f64>(z.stop - z.start) / 1.0e6;
+            }
+        }
+    }
+    run_time check (jobs == 1 && std::math::abs(baked - 132.0) < 0.001) else f"the job through 16 + 100 + 16 ms ({jobs}, {baked})";
+    run_time check (std::math::abs(on_gpu - 9.0) < 0.001) else f"late GPU times find their frame ({on_gpu})";
+}
+
+
+void a_frame_that_hangs() {
+
+    // it is known and written while it runs, zone by zone
+    mut made_up m = made_up::make(GLT::editor::spike_rules{ .longest = 33.0, .before = 2, .after = 2 });
+    for (u64 i : 0..20) { m.frame(16, 1); }
+    m.catcher.on_begin(7, m.now + 10, work_site);
+    m.catcher.on_begin(7, m.now + 20, long_site);
+    m.catcher.look(m.now + 20 * ms, "09:31:20");
+    m.collect();
+    run_time check (m.file.is_empty()) else "20 ms: not yet";
+    m.catcher.look(m.now + 40 * ms, "09:31:20");
+    m.collect();
+    run_time check (m.spikes.length() == 1 && m.spikes[0].stop == 0) else "too long, and still running";
+    run_time check (m.file.contains("spike 1  09:31:20") && m.file.contains("\"bake\"")) else "what it does is in the file";
+    usize so_far = m.file.length();
+    m.catcher.on_end(7, m.now + 5000 * ms);
+    m.catcher.on_begin(7, m.now + 5001 * ms, long_site);
+    m.catcher.look(m.now + 5002 * ms, "09:31:25");
+    m.collect();
+    run_time check (m.file.length() > so_far && m.spikes.length() == 1) else "and what it does next, as the same spike";
+
+    // the process ends in it: the frames stay, the open zones open, the reason last
+    m.catcher.last_look(m.now + 6000 * ms, "09:31:26", "a segmentation fault");
+    m.collect();
+    run_time check (m.file.as_str().ends_with("}") && m.file.contains("the process ended here: a segmentation fault")) else "the reason";
+    run_time check (count_of(m.file.as_str(), "\"ph\":\"B\",\"pid\":1") == count_of(m.file.as_str(), "\"ph\":\"E\",\"pid\":1") + 2) else "two zones are open";
+
+    // a process that ends without a spike has its last frames too
+    mut made_up quick = made_up::make(GLT::editor::spike_rules{ .longest = 33.0, .before = 2, .after = 2 });
+    for (u64 i : 0..20) { quick.frame(16, 1); }
+    quick.catcher.on_begin(7, quick.now + 10, work_site);
+    quick.catcher.last_look(quick.now + 3 * ms, "09:31:26", "a panic or an abort");
+    quick.collect();
+    run_time check (count_of(quick.file.as_str(), "\"ph\":\"B\",\"pid\":1") == 3) else "two frames and the one it ended in";
+}
+
+
+void the_thread() {
+
+    // for real: this program's own frames, one of 120 ms, the file complete afterwards
+    std::filesystem::path folder = std::filesystem::path::from("/tmp/spikes_test_folder");
+    mut std::trace::capture shown = std::trace::capture::make(std::trace::capture_options{ .keep_seconds = 1.0e9 });
+    mut GLT::editor::spike_watch watch = GLT::editor::spike_watch::start(GLT::editor::spike_rules{ .longest = 60.0, .before = 2, .after = 2 }, folder.clone(), shown);
+    for (u32 i : 0..40) {
+        {
+            std::trace::zone z = std::trace::begin("work");
+            std::thread::sleep(std::time::duration::milliseconds(if (i == 20) { 120 } else { 5 }));
+        }
+        if (i == 20) {
+            run_time check (watch.status().spikes.length() == 1 && watch.status().bytes > 0) else "caught and written before the frame ended";
+        }
+        std::trace::frame();
+        watch.take(mut shown);
+    }
+    watch.stop();
+    watch.take(mut shown);
+    GLT::editor::spike_status status = watch.status();
+    run_time check (status.problem.is_empty() && status.spikes.length() == 1) else f"one spike ({status.spikes.length()}, {status.problem.as_str()})";
+    run_time check (status.spikes[0].milliseconds() > 110.0) else "as long as it was";
+    std::darray<f64> kept = lengths(shown);
+    run_time check (kept.length() == 5) else f"five frames shown ({kept.length()})";
+    std::string text = std::filesystem::read_text(status.file).expect("the file");
+    run_time check (text.as_str().ends_with("\n]\n") && text.contains("\"work\"")) else "the file is whole";
+    std::println(f"{status.file.as_str()}: {status.bytes} bytes, the spike {status.spikes[0].milliseconds():.1} ms");
+}
+
+
+i32 main() {
+
+    a_spike_and_its_neighbours();
+    a_zone_over_the_edges();
+    a_frame_that_hangs();
+    the_thread();
+    return 0;
+}

@@ -104,6 +104,7 @@ class stepped_ground : GLT::physics::simulation {
 
     void cast_ray_all(GLT::physics::ray r, mut std::darray<GLT::physics::hit>& out) override { }
     void overlap_sphere(m::vec3<f64> center, f32 radius, u64 layers, mut std::darray<std::ecs::entity>& out) override { }
+    void cast_points(std::span<GLT::physics::moving_point> points, u64 layers, mut std::darray<GLT::physics::point_met>& out) override { }
     bool has_body(std::ecs::entity e) override { return false; }
     u32 body_count() override { return 0; }
     u32 active_body_count() override { return 0; }

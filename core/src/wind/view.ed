@@ -1,0 +1,95 @@
+import std;
+import render::scene;
+import world::space;
+import wind::wind;
+
+
+
+namespace GLT::wind {
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Whether the wind of `world` is to be seen
+    private bool wants_arrows(mut std::ecs::world& world) {
+
+        if (!world.has_resource<GLT::wind::state>()) { return false; }
+        if (world.has_resource<GLT::wind::forced>() && world.resource<GLT::wind::forced>().wind.show) { return true; }
+        mut bool shown = false;
+        world.each([mut &shown](std::ecs::entity e, GLT::wind::settings& s) { shown = shown || s.show; });
+        return shown;
+    }
+
+
+    // The colour of a wind that is `share` of what the wind is there without gusts
+    private std::math::vec4 color_of(f32 share) {
+
+        std::math::vec4 weak = std::math::vec4::make(0.35, 0.65, 1.0, 0.9);
+        std::math::vec4 usual = std::math::vec4::make(1.0, 1.0, 1.0, 0.9);
+        std::math::vec4 strong = std::math::vec4::make(1.0, 0.55, 0.15, 0.95);
+        f32 away = ((share - 1.0) * 2.5).clamp(-1.0, 1.0);
+        return if (away < 0.0) { usual + (weak - usual) * -away } else { usual + (strong - usual) * away };
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void draw_arrows(mut std::ecs::world& world) {
+
+        mut std::darray<GLT::render::debug_batch> batches = default;
+        std::option<std::ecs::entity> camera = if (GLT::wind::wants_arrows(mut world)) { GLT::render::view_camera(mut world) } else { std::none };
+        match (camera) {
+            std::some(e) => {
+                std::math::mat4x3 placed = match (world.find<GLT::render::transform>(e)) {
+                    std::some(t) => t.world,
+                    std::none => std::math::mat4x3::identity(),
+                };
+                GLT::world::frame frame = GLT::world::frame_of(world, e);
+                std::math::vec3<f64> eye = frame.to_world(placed.c3).at;
+                std::math::vec3<f64> ahead = frame.direction_to_world(-placed.c2);
+                GLT::wind::state& w = world.resource<GLT::wind::state>();
+                f64 height = cast<f64>(w.ground) + 2.0;
+                f64 over = std::math::abs(eye.y - height);
+                mut f64 step = GLT::wind::arrow_step;
+                while (step * 8.0 < over && step < 512.0) { step *= 2.0; }
+                // the square's middle: where the camera looks at the arrows' height, not further than half a square
+                f64 half = step * cast<f64>(GLT::wind::arrows_each_way);
+                f64 reach = if (std::math::abs(ahead.y) > 1.0e-3) { (height - eye.y) / ahead.y } else { half };
+                f64 far = if (reach > 0.0) { reach.min(half) } else { half };
+                f64 middle_x = std::math::round((eye.x + ahead.x * far) / step) * step;
+                f64 middle_z = std::math::round((eye.z + ahead.z * far) / step) * step;
+                f32 usual = std::math::length(GLT::wind::prevailing(w, height)).max(0.1);
+                mut GLT::render::debug_batch arrows = GLT::render::debug_batch{ .on_top = true };
+                for (i32 a : -GLT::wind::arrows_each_way..GLT::wind::arrows_each_way + 1) {
+                    for (i32 b : -GLT::wind::arrows_each_way..GLT::wind::arrows_each_way + 1) {
+                        std::math::vec3<f64> at = std::math::vec3<f64>::make(middle_x + cast<f64>(a) * step, height, middle_z + cast<f64>(b) * step);
+                        std::math::vec3 wind = GLT::wind::at(w, at);
+                        f32 speed = std::math::length(wind);
+                        if (speed < 0.05) { continue; }
+                        // (15 m/s reaches the next arrow)
+                        std::math::vec3 along = wind * (1.0 / speed);
+                        std::math::vec3 across = std::math::vec3::make(-along.z, 0.0, along.x);
+                        f32 length = cast::round<f32>(step) * (speed / 15.0).clamp(0.05, 1.5);
+                        std::math::vec3 from = at.to<f32>() - along * (length * 0.5);
+                        std::math::vec3 tip = from + along * length;
+                        std::math::vec4 color = GLT::wind::color_of(speed / usual);
+                        GLT::render::debug_line(mut arrows, from, tip, color);
+                        GLT::render::debug_line(mut arrows, tip, tip - along * (length * 0.3) + across * (length * 0.15), color);
+                        GLT::render::debug_line(mut arrows, tip, tip - along * (length * 0.3) - across * (length * 0.15), color);
+                    }
+                }
+                batches.push(move arrows);
+            },
+            std::none => {
+                // (nothing to draw: the layer is only touched when it has something)
+                mut bool drawn = false;
+                if (world.has_resource<GLT::render::debug_draw>()) {
+                    for (GLT::render::debug_layer& l : world.resource<GLT::render::debug_draw>().layers) {
+                        if (l.name.as_str() == GLT::wind::arrows_layer && !l.batches.is_empty()) { drawn = true; }
+                    }
+                }
+                if (!drawn) { return; }
+            },
+        }
+        GLT::render::set_debug_layer(mut world, GLT::wind::arrows_layer, move batches);
+    }
+
+}

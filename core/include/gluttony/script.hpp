@@ -146,6 +146,12 @@ namespace glt {
         quat rotation(entity e) { float q[4]; glt_rotation(raw, e.id, q); return quat{ q[0], q[1], q[2], q[3] }; }
         void set_rotation(entity e, quat q) { glt_set_rotation(raw, e.id, q.x, q.y, q.z, q.w); }
 
+        // The world's wind at `e` (m/s, gusts included; 0 without a wind); one set in place of the world's settings
+        // (blowing to `direction` degrees from +x towards +z), and the settings' own again
+        vec3 wind(entity e) { float w[3]; glt_wind(raw, e.id, w); return vec3{ w[0], w[1], w[2] }; }
+        void set_wind(float direction, float speed) { glt_set_wind(raw, direction, speed); }
+        void release_wind() { glt_release_wind(raw); }
+
         // Sends `value` to the scripts of `to` (none: every script), delivered at the start of the next pass
         template<typename T>
         void send(entity to, const T& value) {

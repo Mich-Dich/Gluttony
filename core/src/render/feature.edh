@@ -1,0 +1,275 @@
+import std;
+import util::plugin_use;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Render features: what a plugin adds to the picture without a renderer knowing the plugin, or the plugin the renderer.
+//
+// A feature does GPU work that does not care how the image is made: tables, maps, noise, simulations on a grid, each a
+// texture it fills with compute passes. It publishes textures under a name ("sky:transmittance"), and any material reads
+// them as it reads a texture of the project. So the look of a feature is a material (a sky, a surface), which every
+// renderer runs in its own way, and the feature only feeds it.
+//
+// A plugin adds a source to the engine's services in on_activate and takes it away in on_deactivate:
+//
+//     ctx.services.features.add(GLT::render::feature_source{
+//         .name = std::string::from("sky"),
+//         .publishes = ...,                                        // the textures it will publish
+//         .make = make_sky_feature,                                // a function: std::unique_ptr<GLT::render::feature>()
+//         .library = ctx.library.clone()
+//     });
+//
+// Every renderer (the window's, each view's of an editor) makes one feature object of every source, as each has GPU
+// copies of its own (render/feature_host.edh does that for them). Each frame `extract` copies what the feature needs out
+// of the world on the main thread, then `prepare` declares the frame's textures and passes on the render thread. The two
+// never run at once. A source that is taken away takes its features with it before the next frame, and the library stays
+// loaded until they are gone: a feature plugin can be hot reloaded.
+//
+// Two rules: `prepare` must not read engine state (the main thread is in its next pass), and a
+// feature that has nothing to show returns from prepare without declaring anything, so it costs nothing.
+
+namespace rg = std::graphics::graph;
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The frame a feature works for, as its passes read it (`frame` in their GLSL, laid out as std430). Positions are
+    // relative to the camera; the world is cut into tiles as for the materials (material/contract.glsl's WORLD_TILE)
+    @std::layout{ .no_implicit_padding = true }
+    @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
+    struct feature_frame {
+
+        std::math::mat4                             view_projection = default;
+        std::math::mat4                             inverse_view_projection = default;
+        std::math::vec4                             camera_world = default;     // xyz: where the camera is in its tile
+        std::math::vec4                             camera_tile = default;      // xyz: which tile
+        std::math::vec4                             to_sun = default;           // xyz: towards the first directional light, w: 1 when there is one
+        std::math::vec4                             sunlight = default;         // rgb: its colour times its intensity
+        std::math::vec4                             screen = default;           // width, height, 1 / width, 1 / height
+        std::math::vec4                             clock = default;            // seconds since the renderer started, the frame's seconds, frames drawn
+    }
+
+
+    // A texture a feature asks for: found again next frame by its name (the feature's own names), with its contents, as
+    // long as it is asked for every frame with the same description
+    struct feature_texture_desc {
+
+        std::string                                 name = default;
+        rg::pixel_format                            format = rg::pixel_format::rgba16_float;
+        rg::texture_shape                           shape = rg::texture_shape::flat;
+        u32                                         width = 1;
+        u32                                         height = 1;
+        u32                                         depth = 1;              // of a volume
+        u32                                         mips = 1;
+
+        bool operator==(GLT::render::feature_texture_desc& other) = default;
+    }
+
+
+    // A texture of this frame (frame_builder::texture)
+    struct feature_texture {
+
+        u32                                         id = 0xffffffff;
+
+        bool is_valid();
+    }
+
+
+    // How a texture is read past its edge, always filtered: the edge's texels go on, or it repeats
+    enum feature_wrap : u8 {
+
+        clamp,
+        repeat,
+    }
+
+
+    // A texture a pass reads, as the sampler `name` of its GLSL (sampler2D, sampler3D or samplerCube, by its shape)
+    struct feature_input {
+
+        std::static_str                             name = "";
+        GLT::render::feature_texture                texture = default;
+        GLT::render::feature_wrap                   wrap = GLT::render::feature_wrap::clamp;
+    }
+
+
+    // A texture a pass writes, one mip of it, as the image `name` of its GLSL (image2D, image3D or imageCube;
+    // a cube with mips is an image2DArray: both take the texel and the face as an ivec3). The pass may
+    // read what it held too (imageLoad)
+    struct feature_output {
+
+        std::static_str                             name = "";
+        GLT::render::feature_texture                texture = default;
+        u32                                         mip = 0;
+    }
+
+
+    // A compute pass. Its GLSL is `shared` and then `code`, which has the `layout(local_size_...) in;` and main(); before
+    // them come PI, WORLD_TILE, the frame as `frame`, the pass's textures under their names, and its parameters as
+    // `params` when it has any (`parameters_glsl` lists the block's members, `parameters` holds their bytes, std430)
+    struct feature_pass {
+
+        std::static_str                             name = "";              // in the GPU's timing lane and in messages
+        std::static_str                             shared = "";
+        std::static_str                             code = "";
+        std::static_str                             parameters_glsl = "";
+        std::darray<u8>                             parameters = default;
+        std::darray<GLT::render::feature_input>     inputs = default;
+        std::darray<GLT::render::feature_output>    outputs = default;
+        u32                                         groups_x = 1;
+        u32                                         groups_y = 1;
+        u32                                         groups_z = 1;
+    }
+
+
+    // The scene seen along a direction, as distances (frame_builder::view): every opaque and masked surface, no glass, no water,
+    // nothing blended. The view is a square that sees straight ahead (no perspective). Positions are relative to the camera; what
+    // must not swim as the camera moves has its `middle` on a grid of the world (a texel's size along `right` and `up`)
+    struct scene_view {
+
+        std::string                                 name = default;         // the texture's, as feature_texture_desc's
+        std::math::vec3                             middle = default;       // of the box it sees
+        std::math::vec3                             right = std::math::vec3::make(1.0, 0.0, 0.0);   // along the texture's x
+        std::math::vec3                             up = std::math::vec3::make(0.0, 0.0, -1.0);     // against its y (the first row is up)
+        std::math::vec3                             direction = std::math::vec3::make(0.0, -1.0, 0.0);  // where it looks: cross(up, right)
+        f32                                         half_width = 32.0;      // m
+        f32                                         depth = 200.0;          // m, half of it before the middle, half behind it
+        u32                                         texels = 1024;          // a side
+        bool                                        draw = true;            // false: it keeps what it holds
+    }
+
+
+    // A scene view of this frame, for the host
+    struct wanted_view {
+
+        GLT::render::scene_view                     view = default;
+        GLT::render::feature_texture                texture = default;
+    }
+
+
+    // A texture a source says its features will publish: materials name it as they name a texture of the project
+    struct feature_publication {
+
+        std::string                                 name = default;
+        rg::texture_shape                           shape = rg::texture_shape::flat;
+    }
+
+
+    // A texture as a feature published it this frame
+    struct published_choice {
+
+        std::string                                 name = default;
+        GLT::render::feature_texture                texture = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // `value`'s bytes, for a pass's parameters
+    template<type T>
+    std::darray<u8> parameter_bytes(T& value);
+
+    // CONTEXTS ========================================================================================================
+
+    // What a feature's extract gets, on the main thread. `eye` is where the camera is in the world; `first` is true when
+    // the feature is new or the renderer shows another world now
+    view struct feature_extract {
+
+        mut std::ecs::world&                        world;
+        std::math::vec3<f64>                        eye = default;
+        f32                                         delta_time = 0.0;
+        bool                                        first = false;
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // What a feature's prepare declares its frame with: the textures it wants, the passes that fill them in the order they
+    // run, the names materials read them under. Nothing runs yet: the host carries it out afterwards, with the barriers
+    // the passes need between them
+    class frame_builder {
+
+        static GLT::render::frame_builder make(GLT::render::feature_frame frame);
+
+        // The frame, for what a feature decides on the CPU
+        GLT::render::feature_frame& frame();
+
+        // The texture `desc` of this feature. `made` in the frames before with the same description: with what was
+        // written then
+        GLT::render::feature_texture texture(GLT::render::feature_texture_desc desc) mut;
+
+        // Whether `t` is new this frame: nothing was written into it yet (tables that are made once ask this)
+        bool is_new(GLT::render::feature_texture t);
+
+        // The scene as `v` sees it: a texture (r32_float) that holds for each texel how many meters along `direction` the first
+        // surface is from the side the view starts at (`depth` where there is none; what is before that side is 0 or not seen: start far enough). The renderer
+        // draws it in its own way after the features' passes: materials read this frame's, a feature's pass the one drawn
+        // in the frame before
+        GLT::render::feature_texture view(GLT::render::scene_view v) mut;
+
+        // The texture published as `name` by a feature that prepared before this one (sources run by their order)
+        std::option<GLT::render::feature_texture> published(std::str name);
+
+        // Runs `pass` after the passes declared so far
+        void compute(GLT::render::feature_pass pass) mut;
+
+        // Materials that name the texture `name` read `t` from this frame on, also in frames that don't publish it again.
+        // `name` has to be one of the source's publications
+        void publish(std::str name, GLT::render::feature_texture t) mut;
+
+        // For the host: which feature declares now, and the textures (feature's name / its own name) there are from the
+        // frames before; then what was declared
+        void begin_feature(std::str name) mut;
+        void set_known(std::span<GLT::render::feature_texture_desc> known) mut;
+        std::span<GLT::render::feature_texture_desc> textures();
+        std::span<GLT::render::feature_pass> passes();
+        std::span<GLT::render::published_choice> publications();
+        std::span<GLT::render::wanted_view> views();
+    }
+
+    // INTERFACES ======================================================================================================
+
+    // A feature of one renderer. Used by one thread at a time (see the top of this file)
+    interface feature : std::sendable {
+
+        // Main thread, before every frame: copies what prepare needs out of the world
+        void extract(mut GLT::render::feature_extract& ctx) mut;
+
+        // Render thread, every frame: declares the frame's textures and passes
+        void prepare(mut GLT::render::frame_builder& frame) mut;
+    }
+
+    // THE SOURCES =====================================================================================================
+
+    // What a plugin registers: how to make its feature, and what that will publish
+    struct feature_source {
+
+        std::string                                 name = default;         // unique; the plugin's or a part of it
+        i32                                         order = 0;              // lower prepares first; the same: by name
+        std::darray<GLT::render::feature_publication> publishes = default;
+        std::fn_ptr<std::unique_ptr<GLT::render::feature>()> make;
+        std::option<std::shared_ptr<GLT::plugin_use>> library = std::none;  // keeps the code of the features loaded
+        u64                                         serial = 0;             // which registration it is (the registry counts)
+    }
+
+
+    // The sources of the active plugins (GLT::game::services::features; main thread)
+    class feature_registry {
+
+        // Adds `source`, or puts it in the place of the one of its name
+        void add(GLT::render::feature_source source) mut;
+
+        // Takes the source `name` away; its features go before the next frame
+        void remove(std::str name) mut;
+
+        // In the order they prepare
+        std::span<GLT::render::feature_source> sources();
+    }
+
+}

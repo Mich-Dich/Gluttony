@@ -14,6 +14,10 @@ namespace GLT::editor {
 
     // CONSTANTS =======================================================================================================
 
+    // How long the Scene's loading screen waits for the renderer's first image before the engine's start counts as
+    // over without one (seconds): the Scene's note says by then that the renderer draws nothing
+    compile_time f64                                start_wait = 8.0;
+
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
@@ -43,6 +47,21 @@ namespace GLT::editor {
     // target (the renderer was detached), the textures go, the link is dropped and st.scene.detached is set
     void sync_scene(mut GLT::editor::scene_link& link, mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st);
 
+    // Makes the textures the previews of widget and design files asked for (st.interface_images.wanted): the engine's
+    // logo and the content's PNG files, by the name widgets call them. One that can't be read is said once
+    void sync_interface_images(mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st);
+
+
+    // Before a frame of the main window: the loading screen the Scene shows while the engine loads (st.loading). Makes
+    // it from the project's settings in the editor's look (again when the settings, the look or the project's widget
+    // file or design change: a changed file is then shown for loading_preview_seconds) and gives its images their
+    // textures, reads the load, says when the engine's start is over (the Scene shows what the renderer drew, or
+    // nothing will draw it) and when a play session's is (the Scene shows it), and fades the screen out after a load
+    void sync_loading(GLT::editor::scene_link& link, mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st);
+
+    // The Scene changes to another world (a play session, the edited world after it): begins the load `title` with the
+    // step "Session" doing `doing`, which sync_loading() ends once the Scene has drawn the world and nothing comes late
+    void begin_scene_load(mut GLT::editor::state& st, GLT::editor::scene_link& link, std::str title, std::str doing);
 
     // The newest images of the open prefabs' views, as textures of the main window's presenter (and their size)
     void sync_documents(mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st);

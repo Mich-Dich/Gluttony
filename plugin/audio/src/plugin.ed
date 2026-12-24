@@ -2,6 +2,11 @@ import std;
 import engine::plugin_system::i_plugin;
 import engine::audio::sound;
 import engine::game::session;
+import engine::game::spectator;
+import engine::render::scene;
+import engine::render::water;
+import engine::world::space;
+import engine::wind::wind;
 import player;
 
 
@@ -11,7 +16,8 @@ import player;
 // The audio plugin: fills the engine's "audio" target with std::audio. It starts the system's sound output (PipeWire,
 // else ALSA; EDAX_AUDIO chooses) and a mixer when it becomes active. Without a sound card it runs on the null system:
 // everything plays, silently, so a machine without sound still runs the game. Requests to play and stop sounds come
-// as GLT::audio::play_sound and stop_sounds on the engine's router and on every session's.
+// as GLT::audio::play_sound and stop_sounds on the engine's router and on every session's. In a world with a wind
+// (GLT::wind) the wind at the camera is heard while the session runs, as loud as the wind's `sound` says.
 //
 // GLT_AUDIO_VERBOSE=1 prints what it plays and how many voices play every second
 
@@ -129,6 +135,10 @@ namespace audio_plugin {
             match (mut output) {
                 std::some(p) => {
                     p.assets_changed(ctx.services.asset_changes.as_span());
+                    // (as the sessions' last passes had it)
+                    p.hear_wind(wind_speed, wind_volume);
+                    wind_speed = 0.0;
+                    wind_volume = 0.0;
                     match (mut plays) {
                         std::some(inbox) => {
                             while (inbox.next() is std::some(request)) { this.start(mut p, mut ctx.services.assets, move request); }
@@ -164,6 +174,7 @@ namespace audio_plugin {
 
         void on_session_update(mut GLT::api::session_context& ctx) mut override {
 
+            if (ctx.running && ctx.world.has_resource<GLT::wind::state>()) { this.listen_to_wind(mut ctx.world); }
             match (mut output) {
                 std::some(p) => {
                     for (mut audio_plugin::session_requests& session : sessions.as_mut_span()) {
@@ -197,6 +208,35 @@ namespace audio_plugin {
         std::option<std::event::inbox<GLT::audio::play_sound>>          plays = std::none;  // the engine router's
         std::option<std::event::inbox<GLT::audio::stop_sounds>>         stops = std::none;
         std::darray<audio_plugin::session_requests>                     sessions = default;
+
+        f32                                                             wind_speed = 0.0;   // at the camera in the stronger
+        f32                                                             wind_volume = 0.0;  // wind of the sessions this pass
+
+        // The wind at `world`'s camera, unless it is under water, when it is the strongest of the pass
+        void listen_to_wind(mut std::ecs::world& world) mut {
+
+            std::ecs::entity camera = match (GLT::game::active_camera(mut world)) {
+                std::some(e) => e,
+                std::none => return,
+            };
+            std::math::vec3<f64> ear = match (world.find<GLT::render::transform>(camera)) {
+                std::some(t) => GLT::world::frame_of(world, camera).to_world(t.world.c3).at,
+                std::none => return,
+            };
+            if (world.has_resource<GLT::render::water_volumes>()) {
+                GLT::render::water_volumes& waters = world.resource<GLT::render::water_volumes>();
+                match (GLT::render::water_near(waters, ear.x, ear.z)) {
+                    std::some(which) => { if (GLT::render::under_water(waters.volumes[which], ear)) { return; } },
+                    std::none => {},
+                }
+            }
+            GLT::wind::state& wind = world.resource<GLT::wind::state>();
+            f32 speed = std::math::length(GLT::wind::at(wind, ear));
+            if (speed <= wind_speed) { return; }
+            wind_speed = speed;
+            wind_volume = wind.sound;
+        }
+
 
         // Plays `request` on `p`, logging it when verbose
         void start(mut audio_plugin::player& p, mut std::asset::registry& assets, GLT::audio::play_sound request) {

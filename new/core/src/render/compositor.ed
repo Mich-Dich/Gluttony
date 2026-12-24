@@ -1,0 +1,348 @@
+
+import std;
+import platform::window_types;
+import platform::window_system;
+import plugin_system::i_renderer;
+import loading::report;
+import ui::loading_screen;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT {
+
+    // CONSTANTS =======================================================================================================
+
+    // How long the loading thread sleeps after a frame (ms): the display's refresh paces it when the window waits for
+    // it, this keeps it from spinning when it doesn't. And after a frame that wasn't drawn (the window is minimized)
+    private compile_time u64                            loading_frame_pause = 6;
+    private compile_time u64                            hidden_frame_pause = 50;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What a frame is made with: the fonts its texts are drawn with, the loading screen and the textures made for it,
+    // and the list. Moved to the loading thread with the window's presenter while a load runs, and back
+    private struct compositor_tools {
+
+        std::ui::fonts                              faces;
+        GLT::ui::loading_screen                     screen;
+        std::darray<std::ui::texture>               screen_textures = default;
+        std::ui::draw_list                          list = default;
+        bool                                        failed = false;             // a frame couldn't be drawn (logged once)
+    }
+
+    // The window's size in screen units (what a list is laid out in) and in pixels
+    private struct window_sizes {
+
+        std::windowing::size                        units = default;
+        std::windowing::size                        pixels = default;
+    }
+
+    // What the main thread and the loading thread share: whether the loading thread should end, and the window's sizes
+    private struct compositor_view {
+
+        std::atomic<bool>                           stop = std::atomic<bool>::make(false);
+        std::mutex<GLT::window_sizes>               sizes = std::mutex<GLT::window_sizes>::make(GLT::window_sizes{});
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Gives the loading screen's images their textures (those it hasn't asked for before)
+    private void upload_images(mut std::ui::vulkan::presenter<GLT::platform::vulkan>& presenter, mut GLT::compositor_tools& tools) {
+
+        for (GLT::ui::wanted_image& image : tools.screen.take_wanted_images()) {
+            match (presenter.upload(image.pixels)) {
+                std::ok(texture) => {
+                    tools.screen.set_image(image.name.as_str(), texture);
+                    tools.screen_textures.push(texture);
+                },
+                std::error(why) => std::log::warn(f"the loading screen's image [{image.name.as_str()}] can't be uploaded ({why.as_str()})"),
+            }
+        }
+    }
+
+
+    // Draws `tools.list` into the window; false when nothing was drawn (the window is minimized, or drawing failed:
+    // logged the first time)
+    private bool draw_list(mut std::ui::vulkan::presenter<GLT::platform::vulkan>& presenter, mut GLT::compositor_tools& tools,
+        std::ui::color background, GLT::window_sizes sizes) {
+
+        match (presenter.draw(tools.list, tools.faces, background, sizes.units, sizes.pixels)) {
+            std::ok(drawn) => return drawn,
+            std::error(why) => {
+                if (!tools.failed) { std::log::error(f"the main window can't be drawn ({why.as_str()})"); }
+                tools.failed = true;
+                return false;
+            },
+        }
+    }
+
+
+    // The loading thread: draws the loading screen until it is told to stop, then gives back what it drew with
+    private (std::ui::vulkan::presenter<GLT::platform::vulkan>, GLT::compositor_tools) draw_loading(
+        std::ui::vulkan::presenter<GLT::platform::vulkan> window_presenter, GLT::compositor_tools frame_tools,
+        std::shared_ptr<GLT::compositor_view> view) {
+
+        mut std::ui::vulkan::presenter<GLT::platform::vulkan> presenter = move window_presenter;
+        mut GLT::compositor_tools tools = move frame_tools;
+        mut std::time::instant last_frame = std::time::instant::now();
+        while (!(*view).stop.load(std::memory_order::acquire)) {
+            mut GLT::window_sizes sizes = default;
+            {
+                std::mutex_guard<GLT::window_sizes> shared = (*view).sizes.lock();
+                sizes = *shared;
+            }
+            f32 seconds = cast::round<f32>(last_frame.elapsed().as_seconds_f64());
+            last_frame = std::time::instant::now();
+            GLT::upload_images(mut presenter, mut tools);
+            std::ui::vec2 size = std::ui::vec2{ .x = cast::round<f32>(sizes.units.width), .y = cast::round<f32>(sizes.units.height) };
+            GLT::loading::report told = GLT::loading::read();
+            tools.screen.update(told, std::ui::rect{ .width = size.x, .height = size.y }, seconds, 1.0, mut tools.faces);
+            tools.list.begin(size);
+            tools.screen.draw(mut tools.list, mut tools.faces);
+            std::ui::color background = tools.screen.background();
+            bool drawn = GLT::draw_list(mut presenter, mut tools, background, sizes);
+            std::thread::sleep(std::time::duration::milliseconds(if (drawn) { loading_frame_pause } else { hidden_frame_pause }));
+        }
+        return (move presenter, move tools);
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class compositor {
+
+    // CLASS PUBLIC ====================================================================================================
+
+        static std::result<GLT::compositor, std::string> make(GLT::platform::window_system& windows, GLT::platform::window_handle main,
+            std::str described, std::filesystem::path& content) {
+
+            std::windowing::native_handle native = match (windows.native(main)) {
+                std::some(handle) => handle,
+                std::none => return std::error(std::string::from("the main window is closed")),
+            };
+            std::ui::vulkan::presenter_options options = std::ui::vulkan::presenter_options{
+                .application = "gluttony",
+                .vsync = windows.vsync(main),
+                .validation = std::env::variable("GLT_VALIDATION").is_some(),
+            };
+            // the window lives in the engine's window system until after the compositor is gone
+            mut std::ui::vulkan::presenter<GLT::platform::vulkan> presenter = unsafe {
+                std::ui::vulkan::presenter<GLT::platform::vulkan>::make_for_surface(options, native)
+            }?;
+            std::graphics::vulkan::device<GLT::platform::vulkan> device = presenter.device().clone();
+            mut std::shared_ptr<GLT::compositor_view> view = std::shared_ptr<GLT::compositor_view>::make(GLT::compositor_view{});
+            {
+                mut std::mutex_guard<GLT::window_sizes> shared = (*view).sizes.lock();
+                (*shared).units = windows.size(main);
+                (*shared).pixels = windows.framebuffer_size(main);
+            }
+            return std::ok(GLT::compositor{
+                .presenter = std::some(move presenter),
+                .tools = std::some(GLT::compositor_tools{
+                    .faces = std::ui::fonts::make(),
+                    .screen = GLT::ui::loading_screen::make(described, content),
+                }),
+                .view = move view,
+                .device = move device,
+                .window = main,
+            });
+        }
+
+
+        std::shared_ptr<GLT::api::offscreen_target> renderer_target(GLT::platform::window_system& windows) mut {
+
+            std::shared_ptr<GLT::api::offscreen_target> made = GLT::api::offscreen_target::make(device.clone(), windows.framebuffer_size(window));
+            target = std::some(made.clone());
+            return made;
+        }
+
+
+        void present(GLT::platform::window_system& windows, f32 seconds) mut {
+
+            // the window's sizes, for whoever draws and for the renderer
+            GLT::window_sizes sizes = GLT::window_sizes{ .units = windows.size(window), .pixels = windows.framebuffer_size(window) };
+            {
+                mut std::mutex_guard<GLT::window_sizes> shared = (*view).sizes.lock();
+                (*shared).units = sizes.units;
+                (*shared).pixels = sizes.pixels;
+            }
+            std::option<std::shared_ptr<GLT::api::offscreen_target>> images = target.clone();
+            match (images) {
+                std::some(renderer_images) => {
+                    if (sizes.pixels.width > 0 && sizes.pixels.height > 0) { (*renderer_images).request(sizes.pixels); }
+                },
+                std::none => {},
+            }
+
+            // a load: a thread of its own draws its screen, so it moves while this one is busy
+            bool loading = GLT::loading::is_active();
+            if (thread.is_some()) {
+                if (loading) { return; }
+                this.end_loading_thread();
+                fade = 1.0;
+            } else if (loading) {
+                if (presenter.is_none() || tools.is_none()) { return; }
+                (*view).stop.store(false, std::memory_order::release);
+                mut std::option<std::ui::vulkan::presenter<GLT::platform::vulkan>> lent_presenter = std::take(mut presenter);
+                mut std::option<GLT::compositor_tools> lent_tools = std::take(mut tools);
+                std::shared_ptr<GLT::compositor_view> shared_view = view.clone();
+                thread = std::some(std::thread::spawn(std::thread::options{ .name = "loading" },
+                    [mut move lent_presenter, mut move lent_tools, move shared_view]() -> (std::ui::vulkan::presenter<GLT::platform::vulkan>, GLT::compositor_tools) {
+                    return GLT::draw_loading(std::take(mut lent_presenter).expect("the window's presenter"),
+                        std::take(mut lent_tools).expect("the compositor's tools"), shared_view.clone());
+                }));
+                return;
+            }
+            mut std::ui::vulkan::presenter<GLT::platform::vulkan> own_presenter = match (std::take(mut presenter)) {
+                std::some(here) => move here,
+                std::none => return,
+            };
+            mut GLT::compositor_tools own = match (std::take(mut tools)) {
+                std::some(here) => move here,
+                std::none => {
+                    presenter = std::some(move own_presenter);
+                    return;
+                },
+            };
+
+            // the renderer's newest image as the window's picture
+            match (images) {
+                std::some(renderer_images) => {
+                    if ((*renderer_images).is_closed()) {
+                        // its images are freed: nothing of them may reach the next frame
+                        match (std::take(mut picture)) {
+                            std::some(old) => own_presenter.release(old),
+                            std::none => {},
+                        }
+                        generation = 0;
+                        target = std::none;
+                    } else {
+                        match ((*renderer_images).latest()) {
+                            std::some(image) => {
+                                if (image.generation != generation) {
+                                    match (std::take(mut picture)) {
+                                        std::some(old) => own_presenter.release(old),
+                                        std::none => {},
+                                    }
+                                    picture = std::some(own_presenter.add_view(image.view, image.width, image.height));
+                                    generation = image.generation;
+                                }
+                            },
+                            std::none => {},
+                        }
+                    }
+                },
+                std::none => {},
+            }
+
+            std::ui::vec2 size = std::ui::vec2{ .x = cast::round<f32>(sizes.units.width), .y = cast::round<f32>(sizes.units.height) };
+            own.list.begin(size);
+            match (picture) {
+                std::some(scene) => own.list.image(scene, std::ui::rect{ .width = size.x, .height = size.y }, std::ui::rect{ .width = 1.0, .height = 1.0 },
+                    std::ui::color::white(), 0.0),
+                std::none => {},
+            }
+            if (fade > 0.0) {
+                GLT::upload_images(mut own_presenter, mut own);
+                GLT::loading::report told = GLT::loading::read();
+                own.screen.update(told, std::ui::rect{ .width = size.x, .height = size.y }, seconds, fade, mut own.faces);
+                own.screen.draw(mut own.list, mut own.faces);
+                fade = (fade - seconds / loading_fade_seconds).max(0.0);
+            }
+            GLT::draw_list(mut own_presenter, mut own, std::ui::color::black(), sizes);
+            // the renderer may free the images older than the one this frame showed
+            match (target) {
+                std::some(renderer_images) => {
+                    if (generation > 0) { (*renderer_images).shown(generation); }
+                },
+                std::none => {},
+            }
+            presenter = std::some(move own_presenter);
+            tools = std::some(move own);
+        }
+
+
+        bool hosts_renderer() {
+
+            return match (target) {
+                std::some(renderer_images) => !(*renderer_images).is_closed(),
+                std::none => false,
+            };
+        }
+
+
+        bool renderer_draws() {
+
+            return match (target) {
+                std::some(renderer_images) => match ((*renderer_images).latest()) {
+                    std::some(image) => image.frame >= frames_until_drawing,
+                    std::none => false,
+                },
+                std::none => false,
+            };
+        }
+
+
+        std::option<std::ui::vulkan::presenter<GLT::platform::vulkan>> give_window() mut {
+
+            this.end_loading_thread();
+            mut std::option<std::ui::vulkan::presenter<GLT::platform::vulkan>> given = std::take(mut presenter);
+            match (mut given) {
+                std::some(window_presenter) => {
+                    match (std::take(mut tools)) {
+                        std::some(own) => {
+                            for (std::ui::texture texture : own.screen_textures) { window_presenter.release(texture); }
+                        },
+                        std::none => {},
+                    }
+                    match (std::take(mut picture)) {
+                        std::some(old) => window_presenter.release(old),
+                        std::none => {},
+                    }
+                },
+                std::none => {},
+            }
+            return given;
+        }
+
+
+        ~compositor() { this.end_loading_thread(); }
+
+    // CLASS PRIVATE ===================================================================================================
+
+        // the window's presenter and what frames are made with: none while the loading thread has them (or given away)
+        std::option<std::ui::vulkan::presenter<GLT::platform::vulkan>> presenter = std::none;
+        std::option<GLT::compositor_tools>          tools = std::none;
+        // the loading thread, while a load runs
+        std::option<std::thread::handle<(std::ui::vulkan::presenter<GLT::platform::vulkan>, GLT::compositor_tools)>> thread = std::none;
+        std::shared_ptr<GLT::compositor_view>       view;
+        std::graphics::vulkan::device<GLT::platform::vulkan> device;                    // the presenter's, for the renderer's target
+        GLT::platform::window_handle                window = default;
+        std::option<std::shared_ptr<GLT::api::offscreen_target>> target = std::none;    // where the renderer draws
+        std::option<std::ui::texture>               picture = std::none;        // the renderer's newest image
+        u64                                         generation = 0;             // of the picture's image
+        f32                                         fade = 0.0;                 // how opaque the loading screen still is after its load
+
+
+        // Tells the loading thread to end and takes back what it drew with
+        void end_loading_thread() mut {
+
+            (*view).stop.store(true, std::memory_order::release);
+            match (std::take(mut thread)) {
+                std::some(running) => {
+                    (std::ui::vulkan::presenter<GLT::platform::vulkan> window_presenter, GLT::compositor_tools frame_tools) = running.join();
+                    presenter = std::some(move window_presenter);
+                    tools = std::some(move frame_tools);
+                },
+                std::none => {},
+            }
+        }
+    }
+}

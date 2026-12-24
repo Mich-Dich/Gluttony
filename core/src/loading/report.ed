@@ -1,0 +1,284 @@
+
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::loading {
+
+    // CONSTANTS =======================================================================================================
+
+    // The most of the expected time a step that is still running counts as done: a step that takes longer than the
+    // last time stops just before its end instead of running past it
+    private compile_time f64                            most_of_running = 0.95;
+
+    // The most a load that is still running says it is done
+    private compile_time f32                            most_while_active = 0.99;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What is told of the load, what its steps are expected to take, and when it began
+    private struct told_load {
+
+        GLT::loading::report                        told = default;
+        std::darray<GLT::loading::step_time>        expected = default;
+        std::option<std::time::instant>             began = std::none;
+        u32                                         quiet_passes = 0;           // in a row: no late work, not long
+        std::array<f32, 8>                          last_passes = default;      // what its newest passes took (usual_passes of them)
+        usize                                       passes = 0;                 // how many it had
+    }
+
+    // The one load of the program: every thread reports to it
+    private struct board {
+
+        std::mutex<GLT::loading::told_load>         shared = std::mutex<GLT::loading::told_load>::make(GLT::loading::told_load{});
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    private singleton GLT::loading::board               state;
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The seconds since `load` began (0 before it did)
+    private f64 seconds_into(GLT::loading::told_load& load) {
+
+        return match (load.began) {
+            std::some(start) => start.elapsed().as_seconds_f64(),
+            std::none => 0.0,
+        };
+    }
+
+
+    // What the step `name` is expected to take, none when the last load had no such step
+    private std::option<f64> expected_for(GLT::loading::told_load& load, std::str name) {
+
+        for (GLT::loading::step_time& known : load.expected) {
+            if (known.name.as_str() == name) { return std::some(known.seconds); }
+        }
+        return std::none;
+    }
+
+
+    // Finishes the current step of `load` at `now` seconds into it
+    private void finish_current(mut GLT::loading::told_load& load, f64 now) {
+
+        usize count = load.told.steps.length();
+        if (count == 0 || load.told.steps[count - 1].finished) { return; }
+        load.told.steps[count - 1].seconds = now - load.told.steps[count - 1].began;
+        load.told.steps[count - 1].finished = true;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void begin(std::str title) {
+
+        mut std::mutex_guard<GLT::loading::told_load> load = state.shared.lock();
+        u64 version = (*load).told.version + 1;
+        (*load).told = GLT::loading::report{ .active = true, .title = std::string::from(title), .version = version };
+        (*load).expected = std::darray<GLT::loading::step_time>{};
+        (*load).began = std::some(std::time::instant::now());
+        (*load).quiet_passes = 0;
+        (*load).passes = 0;
+        std::log::debug(f"loading [{title}] begins");
+    }
+
+
+    void expect(std::span<GLT::loading::step_time> last) {
+
+        mut std::mutex_guard<GLT::loading::told_load> load = state.shared.lock();
+        (*load).expected = std::darray<GLT::loading::step_time>::from(last);
+        (*load).told.version += 1;
+    }
+
+
+    void end() {
+
+        mut std::mutex_guard<GLT::loading::told_load> load = state.shared.lock();
+        if (!(*load).told.active) { return; }
+        f64 now = GLT::loading::seconds_into(*load);
+        GLT::loading::finish_current(mut *load, now);
+        (*load).told.active = false;
+        (*load).told.seconds = now;
+        (*load).told.share = 1.0;
+        (*load).told.version += 1;
+        std::log::debug(f"loading [{(*load).told.title.as_str()}] took {now:.2} s");
+    }
+
+
+    bool is_active() {
+
+        std::mutex_guard<GLT::loading::told_load> load = state.shared.lock();
+        return (*load).told.active;
+    }
+
+
+    void step(std::str name, std::str detail) {
+
+        mut std::mutex_guard<GLT::loading::told_load> load = state.shared.lock();
+        if (!(*load).told.active) { return; }
+        f64 now = GLT::loading::seconds_into(*load);
+        GLT::loading::finish_current(mut *load, now);
+        (*load).told.steps.push(GLT::loading::step_state{ .name = std::string::from(name), .detail = std::string::from(detail), .began = now });
+        (*load).told.version += 1;
+        std::log::debug(f"loading: {name} · {detail}");
+    }
+
+
+    void detail(std::str text) {
+
+        mut std::mutex_guard<GLT::loading::told_load> load = state.shared.lock();
+        usize count = (*load).told.steps.length();
+        if (!(*load).told.active || count == 0) { return; }
+        (*load).told.steps[count - 1].detail = std::string::from(text);
+        (*load).told.version += 1;
+    }
+
+
+    void progress(u32 done, u32 total, std::str text) {
+
+        mut std::mutex_guard<GLT::loading::told_load> load = state.shared.lock();
+        usize count = (*load).told.steps.length();
+        if (!(*load).told.active || count == 0) { return; }
+        (*load).told.steps[count - 1].done = done;
+        (*load).told.steps[count - 1].total = total;
+        (*load).told.steps[count - 1].detail = std::string::from(text);
+        (*load).told.version += 1;
+    }
+
+
+    void pending(std::str what) {
+
+        mut std::mutex_guard<GLT::loading::told_load> load = state.shared.lock();
+        if (!(*load).told.active) { return; }
+        (*load).quiet_passes = 0;
+        usize count = (*load).told.steps.length();
+        if (count == 0 || (*load).told.steps[count - 1].detail.as_str() == what) { return; }
+        (*load).told.steps[count - 1].detail = std::string::from(what);
+        (*load).told.version += 1;
+        std::log::debug(f"loading: late work: {what}");
+    }
+
+
+    void pass(f32 seconds) {
+
+        mut std::mutex_guard<GLT::loading::told_load> load = state.shared.lock();
+        if (!(*load).told.active) { return; }
+        // what passes usually take: the longer ones of the newest (three at least, or nothing is long yet)
+        usize known = (*load).passes.min(usual_passes);
+        mut std::array<f32, 8> sorted = (*load).last_passes;
+        for (usize placed : 1..known) {
+            mut usize slot = placed;
+            while (slot > 0 && sorted[slot - 1] > sorted[slot]) {
+                f32 smaller = sorted[slot];
+                sorted[slot] = sorted[slot - 1];
+                sorted[slot - 1] = smaller;
+                slot -= 1;
+            }
+        }
+        bool long = known >= 3 && seconds > short_pass && seconds > sorted[(known * 3) / 4] * long_pass_factor;
+        (*load).quiet_passes = if (long) { 0 } else { (*load).quiet_passes + 1 };
+        (*load).last_passes[(*load).passes % usual_passes] = seconds;
+        (*load).passes += 1;
+    }
+
+
+    bool is_settled() {
+
+        std::mutex_guard<GLT::loading::told_load> load = state.shared.lock();
+        if (!(*load).told.active) { return true; }
+        return (*load).quiet_passes >= settle_passes || GLT::loading::seconds_into(*load) > settle_limit;
+    }
+
+
+    GLT::loading::report read() {
+
+        std::mutex_guard<GLT::loading::told_load> load = state.shared.lock();
+        mut GLT::loading::report copied = (*load).told.clone();
+        if (!copied.active) { return copied; }
+        f64 now = GLT::loading::seconds_into(*load);
+        copied.seconds = now;
+        usize count = copied.steps.length();
+        if (count == 0) { return copied; }
+        copied.steps[count - 1].seconds = now - copied.steps[count - 1].began;
+
+        // how far it is: by what the steps took the last time, else by what the current step counts
+        if ((*load).expected.is_empty()) {
+            if (copied.steps[count - 1].total > 0) {
+                copied.share = (cast::round<f32>(copied.steps[count - 1].done) / cast::round<f32>(copied.steps[count - 1].total)).clamp(0.0, 1.0);
+            }
+            return copied;
+        }
+        mut f64 behind = 0.0;
+        mut f64 whole = 0.0;
+        for (GLT::loading::step_time& known : (*load).expected) { whole += known.seconds; }
+        for (GLT::loading::step_state& one : copied.steps) {
+            match (GLT::loading::expected_for(*load, one.name.as_str())) {
+                std::some(usual) => {
+                    // steps of one name share what that name took: each counts for the time it really needed, the
+                    // running one for no more than is left of it
+                    behind += if (one.finished) { one.seconds.min(usual) } else { one.seconds.min(usual * most_of_running) };
+                },
+                std::none => {
+                    // a step the last load didn't have makes the load longer by what it takes
+                    behind += one.seconds;
+                    whole += one.seconds;
+                },
+            }
+        }
+        if (whole > 0.0) { copied.share = cast::round<f32>(behind / whole).clamp(0.0, most_while_active); }
+        return copied;
+    }
+
+
+    std::darray<GLT::loading::step_time> times() {
+
+        std::mutex_guard<GLT::loading::told_load> load = state.shared.lock();
+        f64 now = GLT::loading::seconds_into(*load);
+        mut std::darray<GLT::loading::step_time> taken = default;
+        for (GLT::loading::step_state& one : (*load).told.steps) {
+            f64 seconds = if (one.finished) { one.seconds } else { now - one.began };
+            mut bool added = false;
+            for (usize index : 0..taken.length()) {
+                if (taken[index].name.as_str() == one.name.as_str()) {
+                    taken[index].seconds += seconds;
+                    added = true;
+                }
+            }
+            if (!added) { taken.push(GLT::loading::step_time{ .name = one.name.clone(), .seconds = seconds }); }
+        }
+        return taken;
+    }
+
+
+    std::darray<GLT::loading::step_time> read_times(std::filesystem::path& file) {
+
+        mut std::darray<GLT::loading::step_time> known = default;
+        std::string text = std::filesystem::read_text(file).value_or(std::string{});
+        for (std::str line : text.as_str().split('\n')) {
+            usize split = line.rfind("=").value_or(line.length());
+            if (split >= line.length()) { continue; }
+            mut std::text::scanner number = std::text::scanner::over(line.slice(split + 1, line.length()));
+            match (number.number()) {
+                std::ok(seconds) => known.push(GLT::loading::step_time{ .name = std::string::from(line.slice(0, split).trim()), .seconds = seconds }),
+                std::error(_) => {},
+            }
+        }
+        return known;
+    }
+
+
+    bool write_times(std::filesystem::path& file, std::span<GLT::loading::step_time> taken) {
+
+        mut std::string text = std::string{};
+        for (GLT::loading::step_time& one : taken) { text.push_str(std::format(f"{one.name.as_str()} = {one.seconds:.4}\n").as_str()); }
+        _ = std::filesystem::create_directories(file.parent());
+        return std::filesystem::write_text(file, text.as_str()).is_ok();
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+}

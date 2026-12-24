@@ -1,0 +1,116 @@
+
+import std;
+import util::plugin_use;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Layers: what plugins draw over a world's picture in a window. A game's interface is one (the screens plugin: menus,
+// a HUD). The engine itself knows no widgets of a game: a plugin registers a source in the services
+// (GLT::game::services::layers), and whoever draws a window keeps a layer_host and lets the layers draw between the
+// world's picture and the loading screen: the compositor in a game, the editor's Scene in the editor. A layer is given
+// the world, where its picture is, the pointer and the keys there, the list and the fonts to draw with, and the
+// textures of the images it names (they belong to whoever draws). Always on the main thread.
+//
+// Roadmap: docs/roadmap/ui.md (U2)
+
+namespace GLT::ui {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The textures of the images widgets name, kept by whoever draws a window: those made so far by the name widgets
+    // call them, the names asked for and not made yet, and the names that can't be read (asked once)
+    struct image_store {
+
+        std::hash_map<std::string, std::ui::texture> textures = default;
+        std::darray<std::string>                    wanted = default;
+        std::darray<std::string>                    failed = default;
+
+        // Gives `shown` the textures made for the images its widgets name, and asks for the ones not made yet (whoever
+        // draws makes them before a coming frame)
+        void give(mut std::ui::retained::tree& shown) mut;
+    }
+
+
+    // What a layer gets for one frame of one world's view. Valid during the call only.
+    //   scene           which world this is (a session's number): a layer keeps what it made per world
+    //   area            where the world's picture is in the window (screen units)
+    //   in              the window's pointer and keys this frame; the pointer is far outside while the view hasn't got it
+    //   seconds         since the frame before
+    //   standard        the design a screen wears that names none: the project's, else the engine's
+    //   wants_pointer   set by a layer that needs a pointer that is free (a menu): whoever draws lets go of a pointer it
+    //                   holds for the game (an editor's Play)
+    view struct layer_frame {
+
+        mut std::ecs::world&                        world;
+        u64                                         scene = 0;
+        std::ui::rect                               area = default;
+        std::ui::input&                             in;
+        f32                                         seconds = 0.0;
+        mut std::ui::draw_list&                     list;
+        mut std::ui::fonts&                         faces;
+        mut GLT::ui::image_store&                   images;
+        std::ui::retained::design&                  standard;
+        std::filesystem::path&                      content;
+        bool                                        wants_pointer = false;
+    }
+
+
+    // What draws over a world's picture: made from a source by whoever draws a window, one object per window
+    interface window_layer {
+
+        // Draws over the picture of `frame.world`; what its widgets say (a button clicked) it takes to the world
+        void draw(mut GLT::ui::layer_frame& frame) mut;
+    }
+
+
+    // What a plugin registers: its layers are made with `make`, one for each window that is drawn. Lower `order` draws
+    // first (below). `library` keeps the plugin's code loaded while a layer lives; `serial` is the registry's
+    struct layer_source {
+
+        std::string                                 name = default;
+        i32                                         order = 0;
+        std::fn_ptr<std::unique_ptr<GLT::ui::window_layer>()> make;
+        std::option<std::shared_ptr<GLT::plugin_use>> library = std::none;
+        u64                                         serial = 0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The sources of the active plugins (GLT::game::services::layers; main thread)
+    class layer_registry {
+
+        // Adds `source`, or puts it in the place of the one of its name
+        void add(GLT::ui::layer_source source) mut;
+
+        // Takes the source `name` away; its layers go before the next frame anyone draws
+        void remove(std::str name) mut;
+
+        // In the order they draw
+        std::span<GLT::ui::layer_source> sources();
+    }
+
+
+    // The layers of one window, kept by whoever draws it
+    class layer_host {
+
+        // Lets every layer draw `frame`, lowest order first. Layers whose source is gone or was registered anew are
+        // dropped first, layers of new sources made
+        void draw(GLT::ui::layer_registry& registered, mut GLT::ui::layer_frame& frame) mut;
+
+        // Drops every layer: before the window's fonts or textures go
+        void clear() mut;
+    }
+
+}

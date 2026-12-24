@@ -18,6 +18,13 @@ import std;
 // travel in groups) whose crests get sharp and lean forward where a group is at its highest, throw a lip over and
 // crash. breaker_at says where in that life a point of the surface is; breaker_lean how far the crest leans there
 // (water_height counts it in, so what floats rides the leaning crest; the lip itself is only drawn)
+//
+// A body of water can know the land in it (water_calm, made by the plugin that draws the water): over every part of
+// its square how much of its waves the land leaves, how deep the water is, how far behind the open sea's the waves run
+// there and which way that turns them (waves slow down over shallow ground, so their crests swing round to lie along
+// the shore), and where land stands that throws them back. water_over reads all of it for a point; water_height and
+// the materials use the same numbers, so what floats lies on what is drawn. Where the water gets shallow a breaker
+// train stops breaking by its groups: the ground makes every crest of it break, where the water is too shallow for it
 
 namespace GLT::render {
 
@@ -33,6 +40,22 @@ namespace GLT::render {
     compile_time f64 breaker_shear = 3.0;
     compile_time f64 breaker_lip = 3.0;
     compile_time f64 breaker_curl = 2.6;
+
+    // The depth a breaker train breaks in, per meter of its height there (the wave's height over the level; a wave
+    // stands in water about 1.3 times as deep as it is high from trough to crest), and how many times that depth the
+    // water has to be before the train breaks by its groups alone (from there to `breaker_open` times: both)
+    compile_time f64 breaker_stands = 2.56;
+    compile_time f64 breaker_ashore = 2.5;
+    compile_time f64 breaker_open = 4.0;
+
+    // Waves a wall throws back: none of those shorter than this (m), all of those twice as long (short ones are lost
+    // in the wall's own roughness, and the map of the land is too coarse for them)
+    compile_time f64 thrown_shortest = 8.0;
+
+    // What water_calm's numbers stand for: its lags are in steps of 1 / lag_steps meters, a turn of 128 is none and
+    // 127 more or less is `most_turn`, a wall's 128 is none and 127 more or less is the calm's wall_reach
+    compile_time f64 lag_steps = 32.0;
+    compile_time f64 most_turn = 4.0;
 
     // MACROS ==========================================================================================================
 
@@ -68,6 +91,61 @@ namespace GLT::render {
         f32                                         height = 0.0;           // the train's height here (m): the carrier's and its group's
     }
 
+    // What the land does to a body of water's waves over each part of a square of it. `side` x `side` cells over the
+    // square around `center` (world x, z), rows along z and x fastest. Each cell has the share, 0 to 255 of 255, of
+    // the waves before `second_from` and of those from it on that is left there (less in the shelter of land and where
+    // the water gets shallow; a sea's swell and its wind's waves come from different ways, so the same land shelters
+    // them differently).
+    //
+    // The rest is there when its arrays are (a calm without them only lowers the waves), each as the bytes of the
+    // texture the water's material reads, so the CPU and the GPU work with the same numbers:
+    //  - `depth`, per cell: 255 times the root of depth / `deep`, the depth being what the first waves feel there (the
+    //    still water's own, and more than that before a steep shore and on the land behind it, where the waves have
+    //    not given way yet and run on)
+    //  - `ashore`, per cell: 255 on land, 0 over water. On land a wave is the one at the waterline before it (the
+    //    water there rises and falls with the sea, it does not travel on as waves of its own), and nothing is thrown
+    //    back
+    //  - `lag`, four bytes per cell of `lag_side` x `lag_side` cells over the same square: how far behind the open
+    //    sea's the first waves run there (high byte, low byte: lag_steps per meter) and the second ones
+    //  - `turn`, four bytes per cell of the same cells: the slope of the first waves' lag along x and along z, and of
+    //    the second ones' (128: none, most_turn at 127 more). A wave's vector there is its own plus its length times
+    //    that slope
+    //  - `wall`, four bytes per cell of the `side` x `side` cells: how far along x and along z the shoreline is (128:
+    //    none, `wall_reach` meters at 127 more): from a cell of water the nearest land, from a cell of land the
+    //    nearest water; the share of a wave the land throws back there (0 to 255 of 255); and the depth the second
+    //    waves feel there, as `depth` has the first waves'
+    struct water_calm {
+
+        std::math::vec2<f64>                        center = default;
+        f32                                         half_size = 0.0;        // m
+        u32                                         side = 0;
+        u32                                         second_from = 0;
+        std::darray<u8>                             first = default;
+        std::darray<u8>                             second = default;
+        f32                                         deep = 0.0;             // m
+        std::darray<u8>                             depth = default;
+        std::darray<u8>                             ashore = default;
+        u32                                         lag_side = 0;
+        std::darray<u8>                             lag = default;
+        std::darray<u8>                             turn = default;
+        f32                                         wall_reach = 0.0;       // m
+        std::darray<u8>                             wall = default;
+    }
+
+    // What the land does to a body of water's waves over one point (water_over): the open sea by default
+    struct water_land {
+
+        std::math::vec2<f64>                        at = default;           // the world point it is of (x, z)
+        std::math::vec2                             shares = std::math::vec2::make(1.0, 1.0);   // of the first and of the second waves, 0 to 1
+        f32                                         depth = 1.0e9;          // of the still water (m)
+        std::math::vec2                             lag = default;          // how far behind the open sea's the first and the second waves run (m)
+        std::math::vec2                             first_turn = default;   // the slope of the first waves' lag along x and z
+        std::math::vec2                             second_turn = default;  // and of the second ones'
+        std::math::vec2                             wall = default;         // to the shoreline (m along x and z): from water to the nearest land, from land to the nearest water
+        f32                                         thrown = 0.0;           // the share of a wave the land throws back here (0: none)
+        f32                                         ashore = 0.0;           // how much the point is on land, 0 (water) to 1
+    }
+
     // A body of water: a square of side 2 * half_size centred on `center`, its level at center.y
     struct water_volume {
 
@@ -78,7 +156,18 @@ namespace GLT::render {
         f32                                         caustics = 1.0;         // how bright the caustics on what is under it are
         f32                                         chop = 0.0;             // how far crests lean: a wave's sideways move per meter of height
         std::darray<std::math::vec4>                waves = default;        // n.x, n.z (whole waves per tile), height (m), phase now (rad)
+        // the small waves the light that goes through the surface is focused by (a renderer's caustics), the same
+        // four numbers each, the longest first: many of them, every way, since a few make a ruled pattern of light
+        std::darray<std::math::vec4>                ripples = default;
         std::darray<GLT::render::water_breaker>     breakers = default;     // the trains among them that break
+        std::option<std::shared_ptr<GLT::render::water_calm>> calm = std::none;    // where its waves are lower (none: nowhere)
+        // what moves in it stirs the water: the live texture (material_library::write_texture's name, empty: none)
+        // that has, over the square of `stirred_size` meters around `stirred_center` (world x, z), how the stirred
+        // water rises along x in green and along z in blue (a byte each, 128 level, 127 more a slope of 1), for a
+        // renderer's caustics
+        std::string                                 stirred = default;
+        std::math::vec2<f64>                        stirred_center = default;
+        f32                                         stirred_size = 0.0;
     }
 
     // The surface over a world point: its height relative to the level and its normal
@@ -90,7 +179,10 @@ namespace GLT::render {
 
     // RESOURCES =======================================================================================================
 
-    // The world's bodies of water, set every pass by the plugin that draws them (none: no water)
+    // The world's bodies of water, set every pass by the plugin that draws them (none: no water). A renderer takes
+    // what is in a body of water from the surface that plugin draws: the surface's material is a blended one that
+    // writes depth, and what lies behind that depth is under the water (so it is, wave for wave, what the drawn
+    // surface covers)
     @std::ecs::resource
     struct water_volumes {
 
@@ -109,12 +201,28 @@ namespace GLT::render {
     // things that tilt with the water)
     GLT::render::water_point water_at(GLT::render::water_volume& v, f64 x, f64 z);
 
-    // Where the point of `b`'s train that started at the world point (x, z) is in its group's life; `carrier` is the
-    // train's wave (n.x, n.z, height, phase now)
-    GLT::render::breaker_state breaker_at(GLT::render::water_breaker& b, std::math::vec4 carrier, f64 x, f64 z);
+    // The shares (0 to 1) of `calm`'s first and second waves over the world point (x, z), between its cells' middles;
+    // (1, 1) outside its square
+    std::math::vec2 water_shares(GLT::render::water_calm& calm, f64 x, f64 z);
 
-    // How far `b`'s train moves the point that started at (x, z) along its way (m): the sharper crest and its lean
-    f64 breaker_lean(GLT::render::water_breaker& b, std::math::vec4 carrier, f64 x, f64 z);
+    // All `calm` says of the world point (x, z), between its cells' middles; the open sea outside its square
+    GLT::render::water_land water_over(GLT::render::water_calm& calm, f64 x, f64 z);
+
+    // A wave as `land` turns it around the point it is of: its wave vector there (x, y: rad/m) and what its phase is
+    // ahead by (z, rad), for a wave whose vector in the open sea is (kx, kz); `first`: it is one of the calm's first
+    // waves. Around the point the wave is at x * px + y * pz + z less its phase now
+    std::math::vec3<f64> wave_over(GLT::render::water_land& land, bool first, f64 kx, f64 kz);
+
+    // Where the point of `b`'s train that started at the world point (x, z) is in its life; `carrier` is the train's
+    // wave (n.x, n.z, height, phase now), `land` what water_over says of the point and `first` whether the train is
+    // of the calm's first waves. In deep water the life is its group's; where the water gets shallow the ground's:
+    // every crest breaks where the water is breaker_stands times its height deep
+    GLT::render::breaker_state breaker_at(GLT::render::water_breaker& b, std::math::vec4 carrier, f64 x, f64 z, GLT::render::water_land& land,
+        bool first);
+
+    // How far `b`'s train moves the point that started at (x, z) along its way (m): the sharper crest and its lean,
+    // as far as `land` leaves of the train there
+    f64 breaker_lean(GLT::render::water_breaker& b, std::math::vec4 carrier, f64 x, f64 z, GLT::render::water_land& land, bool first);
 
     // A number from 0 to 1 for the lobe (`group`, `lobe`) of a train with `seed` (which lobes break; the water
     // material's code makes the same one)

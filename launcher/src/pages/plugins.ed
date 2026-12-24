@@ -12,9 +12,9 @@ namespace GLT::launcher::pages {
 
     // CONSTANTS =======================================================================================================
 
-    private compile_time f32 card_width = 380.0;
+    private compile_time f32 card_min_width = 340.0;        // as many cards a row as fit with it, sharing the row's width
     private compile_time f32 card_height = 84.0;
-    private compile_time f32 row_height = 62.0;
+    private compile_time f32 card_gap = 12.0;
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
@@ -32,7 +32,9 @@ namespace GLT::launcher::pages {
         if (p.measure(text, style).x <= width) { return std::string::from(text); }
         mut usize keep = text.length();
         while (keep > 0) {
+            // (whole characters only)
             keep -= 1;
+            while (keep > 0 && (text.byte(keep) & 0xC0) == 0x80) { keep -= 1; }
             std::string shorter = std::format(f"{text.slice(0, keep)}…");
             if (p.measure(shorter.as_str(), style).x <= width) { return shorter; }
         }
@@ -54,102 +56,98 @@ namespace GLT::launcher::pages {
     }
 
 
-    // One plugin of a target as a card: a radio dot, its name and version, its description. True when clicked
-    private bool target_card(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::ui::rect r,
-        GLT::catalog::plugin_entry& p, bool chosen, bool automatic) {
+    // How a plugin's card stands
+    private view struct card_look {
 
-        std::ui::immediate::response resp = s.interact(std::hash(p.name.as_str()), r);
-        mut std::ui::painter painter = s.painter();
-        std::ui::color fill = if (chosen) { t.accent.with_alpha(0.10) } else if (resp.state.hovered) { t.panel } else { t.sunken };
-        std::ui::styled::box(mut painter, r, fill, 6.0);
-        std::ui::styled::outline(mut painter, r, if (chosen) { t.accent } else { t.line }, 6.0, if (chosen) { 1.5 } else { 1.0 });
-        // the radio dot
-        std::ui::vec2 dot = std::ui::vec2{ .x = r.x + 20.0, .y = r.y + 22.0 };
-        painter.list.circle_stroke(dot, 7.0, if (chosen) { t.accent } else { t.muted }, 1.5);
-        if (chosen) { painter.list.circle(dot, 3.5, t.accent); }
-        // name, version, tags
-        std::ui::text_style name_style = std::ui::styled::display(14.0, t.text);
-        f32 x = r.x + 38.0;
-        painter.text(std::ui::vec2{ .x = x, .y = r.y + 13.0 }, p.display_name.as_str(), name_style);
-        mut f32 after = x + painter.measure(p.display_name.as_str(), name_style).x + 8.0;
-        std::string version = std::format(f"v{p.version}");
-        painter.text(std::ui::vec2{ .x = after, .y = r.y + 15.0 }, version.as_str(), std::ui::styled::mono(11.0, t.faint));
-        if (automatic) {
-            f32 w = std::ui::styled::tag_width(mut painter, "AUTO");
-            std::ui::styled::tag(mut painter, std::ui::vec2{ .x = r.right() - w - 12.0, .y = r.y + 12.0 }, "AUTO",
-                std::ui::styled::tone::ok);
-        }
-        // the description, then where it comes from
-        std::ui::text_style about = std::ui::styled::body(12.0, t.muted);
-        std::string line = GLT::launcher::pages::fitted(mut painter, p.description.as_str(), about, r.width - 50.0);
-        painter.text(std::ui::vec2{ .x = x, .y = r.y + 37.0 }, line.as_str(), about);
-        std::string extra = if (p.renderer) { std::format(f"{p.name} · priority {p.renderer_priority}") }
-            else { std::format(f"{p.name}") };
-        painter.text(std::ui::vec2{ .x = x, .y = r.y + 58.0 }, extra.as_str(), std::ui::styled::mono(10.5, t.faint));
-        return resp.clicked;
+        bool                                        one_of = false;         // of a target: a radio dot (else a check box)
+        bool                                        on = false;             // it runs with the project
+        std::str                                    tag = "";               // top right: AUTO, an extension's category
+        std::ui::styled::tone                       tone = std::ui::styled::tone::neutral;
+        std::str                                    needers = "";           // chosen plugins that need it: it stays on
     }
 
 
-    // One extension as a row: a check box, its name, version and category, its description, what it needs and who
-    // needs it. `locked`: chosen plugins need it (it stays on). True when clicked (not while locked)
-    private bool extension_row(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::ui::rect r,
-        GLT::catalog::plugin_entry& p, bool on, std::str needers) {
+    // A plugin as a card: a radio dot or a check box, its name and version, its tag, its description, and what it needs or who
+    // needs it. True when clicked (not while others need it)
+    private bool plugin_card(mut std::ui::immediate::scope& s, std::ui::styled::tokens& t, std::ui::rect r,
+        GLT::catalog::plugin_entry& p, GLT::launcher::pages::card_look look) {
 
-        bool locked = !needers.is_empty();
+        bool locked = !look.needers.is_empty();
         std::ui::immediate::response resp = s.interact(std::hash(p.name.as_str()), r);
         mut std::ui::painter painter = s.painter();
-        if (resp.state.hovered && !locked) { std::ui::styled::box(mut painter, r, t.panel, 6.0); }
-        painter.list.fill(std::ui::rect{ .x = r.x, .y = r.bottom() - 1.0, .width = r.width, .height = 1.0 }, t.line, 0.0);
-        // the box
-        std::ui::rect check = std::ui::rect{ .x = r.x + 12.0, .y = r.y + 14.0, .width = 16.0, .height = 16.0 };
-        std::ui::color edge = if (locked) { t.faint } else if (on) { t.accent } else { t.muted };
-        if (on) { std::ui::styled::box(mut painter, check, if (locked) { t.faint } else { t.accent }, 3.0); }
-        std::ui::styled::outline(mut painter, check, edge, 3.0, 1.5);
-        if (on) {
-            painter.list.line(std::ui::vec2{ .x = check.x + 3.5, .y = check.y + 8.5 },
-                std::ui::vec2{ .x = check.x + 7.0, .y = check.y + 12.0 }, 2.0, t.on_accent);
-            painter.list.line(std::ui::vec2{ .x = check.x + 7.0, .y = check.y + 12.0 },
-                std::ui::vec2{ .x = check.x + 13.0, .y = check.y + 4.5 }, 2.0, t.on_accent);
+        std::ui::color fill = if (look.on) { t.accent.with_alpha(0.10) } else if (resp.state.hovered && !locked) { t.panel } else { t.sunken };
+        std::ui::styled::box(mut painter, r, fill, 6.0);
+        std::ui::styled::outline(mut painter, r, if (look.on) { t.accent } else { t.line }, 6.0, if (look.on) { 1.5 } else { 1.0 });
+        // the dot or the box
+        std::ui::vec2 mark = std::ui::vec2{ .x = r.x + 20.0, .y = r.y + 22.0 };
+        std::ui::color mark_color = if (locked) { t.faint } else if (look.on) { t.accent } else { t.muted };
+        if (look.one_of) {
+            painter.list.circle_stroke(mark, 7.0, mark_color, 1.5);
+            if (look.on) { painter.list.circle(mark, 3.5, mark_color); }
+        } else {
+            std::ui::rect check = std::ui::rect{ .x = mark.x - 7.0, .y = mark.y - 7.0, .width = 14.0, .height = 14.0 };
+            if (look.on) { std::ui::styled::box(mut painter, check, mark_color, 3.0); }
+            std::ui::styled::outline(mut painter, check, mark_color, 3.0, 1.5);
+            if (look.on) {
+                std::ui::vec2 low = std::ui::vec2{ .x = check.x + 6.0, .y = check.y + 10.5 };
+                painter.list.line(std::ui::vec2{ .x = check.x + 3.0, .y = check.y + 7.5 }, low, 2.0, t.on_accent);
+                painter.list.line(low, std::ui::vec2{ .x = check.x + 11.0, .y = check.y + 4.0 }, 2.0, t.on_accent);
+            }
         }
-        // name, version, category
-        f32 x = r.x + 42.0;
-        std::ui::text_style name_style = std::ui::styled::display(14.0, if (on) { t.text } else { t.muted });
-        painter.text(std::ui::vec2{ .x = x, .y = r.y + 11.0 }, p.display_name.as_str(), name_style);
-        mut f32 after = x + painter.measure(p.display_name.as_str(), name_style).x + 8.0;
-        std::string version = std::format(f"v{p.version}");
-        painter.text(std::ui::vec2{ .x = after, .y = r.y + 13.0 }, version.as_str(), std::ui::styled::mono(11.0, t.faint));
-        after += painter.measure(version.as_str(), std::ui::styled::mono(11.0, t.faint)).x + 10.0;
-        if (!p.category.is_empty()) {
-            std::string category = p.category.as_str().to_upper();
-            std::ui::styled::tag(mut painter, std::ui::vec2{ .x = after, .y = r.y + 10.0 }, category.as_str(),
-                std::ui::styled::tone::neutral);
-        }
-        // right: who needs it, what it needs
+        // the tag, then the name and the version in what is left of the line
+        f32 x = r.x + 38.0;
         mut f32 right = r.right() - 12.0;
-        if (locked) {
-            std::string by = std::format(f"NEEDED BY {needers.to_upper()}");
-            f32 w = std::ui::styled::tag_width(mut painter, by.as_str());
-            right -= w;
-            std::ui::styled::tag(mut painter, std::ui::vec2{ .x = right, .y = r.y + 10.0 }, by.as_str(),
-                std::ui::styled::tone::warn);
+        if (!look.tag.is_empty()) {
+            right -= std::ui::styled::tag_width(mut painter, look.tag);
+            std::ui::styled::tag(mut painter, std::ui::vec2{ .x = right, .y = r.y + 12.0 }, look.tag, look.tone);
             right -= 10.0;
         }
-        if (!p.dependencies.is_empty()) {
-            mut std::string needs = std::string::from("needs ");
-            for (usize i : 0..p.dependencies.length()) {
-                if (i > 0) { needs.push_str(", "); }
-                needs.push_str(p.dependencies[i].as_str());
-            }
-            std::ui::text_style style = std::ui::styled::mono(11.0, t.faint);
-            f32 w = painter.measure(needs.as_str(), style).x;
-            painter.text(std::ui::vec2{ .x = r.right() - 12.0 - w, .y = r.y + 36.0 }, needs.as_str(), style);
-        }
-        // the description below the name
+        std::ui::text_style version_style = std::ui::styled::mono(11.0, t.faint);
+        std::string version = std::format(f"v{p.version}");
+        f32 version_width = painter.measure(version.as_str(), version_style).x;
+        std::ui::text_style name_style = std::ui::styled::display(14.0, t.text);
+        std::string name = GLT::launcher::pages::fitted(mut painter, p.display_name.as_str(), name_style, right - x - version_width - 8.0);
+        painter.text(std::ui::vec2{ .x = x, .y = r.y + 13.0 }, name.as_str(), name_style);
+        painter.text(std::ui::vec2{ .x = x + painter.measure(name.as_str(), name_style).x + 8.0, .y = r.y + 15.0 }, version.as_str(), version_style);
+        // the description, then its own name with what it needs, or who needs it
+        f32 width = r.right() - 12.0 - x;
         std::ui::text_style about = std::ui::styled::body(12.0, t.muted);
-        std::string line = GLT::launcher::pages::fitted(mut painter, p.description.as_str(), about, (r.right() - x - 320.0).max(120.0));
-        painter.text(std::ui::vec2{ .x = x, .y = r.y + 35.0 }, line.as_str(), about);
+        std::string line = GLT::launcher::pages::fitted(mut painter, p.description.as_str(), about, width);
+        painter.text(std::ui::vec2{ .x = x, .y = r.y + 37.0 }, line.as_str(), about);
+        mut std::string extra = p.name.clone();
+        if (locked) {
+            extra.push_str(std::format(f" · needed by {look.needers}").as_str());
+        } else {
+            if (p.renderer) { extra.push_str(std::format(f" · priority {p.renderer_priority}").as_str()); }
+            if (!p.dependencies.is_empty()) { extra.push_str(std::format(f" · needs {std::join(p.dependencies.as_span(), ", ").as_str()}").as_str()); }
+        }
+        std::ui::text_style extra_style = std::ui::styled::mono(10.5, if (locked) { t.warn } else { t.faint });
+        std::string shown = GLT::launcher::pages::fitted(mut painter, extra.as_str(), extra_style, width);
+        painter.text(std::ui::vec2{ .x = x, .y = r.y + 58.0 }, shown.as_str(), extra_style);
         return resp.clicked && !locked;
     }
+
+
+    // Room in `s` for `count` cards, as many a row as fit: where each of them goes
+    private std::darray<std::ui::rect> card_places(mut std::ui::immediate::scope& s, usize count) {
+
+        f32 width = s.available_width();
+        usize per_row = cast::truncate<usize>(((width + card_gap) / (card_min_width + card_gap)).floor()).max(1);
+        f32 card = ((width + card_gap) / cast::round<f32>(per_row) - card_gap).floor();
+        usize rows = (count + per_row - 1) / per_row;
+        std::ui::rect area = s.allocate(std::ui::vec2{ .x = width, .y = cast::round<f32>(rows) * (card_height + card_gap) - card_gap });
+        mut std::darray<std::ui::rect> out = default;
+        for (usize k : 0..count) {
+            out.push(std::ui::rect{
+                .x = area.x + cast::round<f32>(k % per_row) * (card + card_gap),
+                .y = area.y + cast::round<f32>(k / per_row) * (card_height + card_gap),
+                .width = card,
+                .height = card_height
+            });
+        }
+        return out;
+    }
+
 
     // Takes `proposal` as the draft's plugins, unless it turns off plugins whose features content uses (as the engine
     // recorded them in the project's cache): then it waits in st.plugins_pending, with what would lose them
@@ -212,6 +210,11 @@ namespace GLT::launcher::pages {
                 return;
             },
         };
+        if (!st.engines[engine].catalog_problem.is_empty()) {
+            // (what the project names stays as it is)
+            std::ui::styled::line(mut s, st.engines[engine].catalog_problem.as_str(), std::ui::styled::mono(12.0, t.warn));
+            return;
+        }
         std::darray<GLT::catalog::plugin_entry> found = st.engines[engine].catalog.clone();
         GLT::catalog::selection chosen = GLT::catalog::resolve(found.as_span(), st.draft.plugins.as_span());
         std::string from = std::format(f"> {found.length()} plugins in {st.engines[engine].label} · {chosen.plugins.length()} run with this project");
@@ -276,24 +279,17 @@ namespace GLT::launcher::pages {
                     if (found[o].name == n) { named = true; }
                 }
             }
-            f32 width = list.available_width();
-            usize per_row = cast::truncate<usize>(((width + 12.0) / (card_width + 12.0)).floor()).max(1);
-            usize rows = (options.length() + per_row - 1) / per_row;
-            std::ui::rect area = list.allocate(std::ui::vec2{
-                .x = width,
-                .y = cast::round<f32>(rows) * (card_height + 12.0) - 12.0
-            });
+            std::darray<std::ui::rect> places = GLT::launcher::pages::card_places(mut list, options.length());
             mut std::option<usize> clicked = std::none;
             for (usize k : 0..options.length()) {
                 GLT::catalog::plugin_entry& p = found[options[k]];
-                std::ui::rect card = std::ui::rect{
-                    .x = area.x + cast::round<f32>(k % per_row) * (card_width + 12.0),
-                    .y = area.y + cast::round<f32>(k / per_row) * (card_height + 12.0),
-                    .width = card_width,
-                    .height = card_height
-                };
                 bool is_chosen = chosen.picked[ti] == p.name;
-                if (GLT::launcher::pages::target_card(mut list, t, card, p, is_chosen, is_chosen && !named)) {
+                if (GLT::launcher::pages::plugin_card(mut list, t, places[k], p, GLT::launcher::pages::card_look{
+                    .one_of = true,
+                    .on = is_chosen,
+                    .tag = if (is_chosen && !named) { "AUTO" } else { "" },
+                    .tone = std::ui::styled::tone::ok
+                })) {
                     clicked = std::some(options[k]);
                 }
             }
@@ -318,20 +314,27 @@ namespace GLT::launcher::pages {
 
         // ---- the extensions: any number ----
         std::ui::styled::section(mut list, "B", "extensions · any number");
-        mut usize extensions = 0;
-        mut std::option<usize> toggled = std::none;
+        mut std::darray<usize> extensions = default;
         for (usize i : 0..found.length()) {
-            if (!found[i].target.is_empty()) { continue; }
-            extensions += 1;
-            bool on = GLT::launcher::pages::names_hold(chosen.plugins.as_span(), found[i].name.as_str());
-            std::string needers = GLT::launcher::pages::needed_by(found.as_span(), chosen.plugins.as_span(), found[i].name.as_str());
-            std::ui::rect r = list.allocate(std::ui::vec2{ .x = list.available_width(), .y = row_height });
-            if (GLT::launcher::pages::extension_row(mut list, t, r, found[i], on, needers.as_str())) {
-                toggled = std::some(i);
-            }
+            if (found[i].target.is_empty()) { extensions.push(i); }
         }
-        if (extensions == 0) {
+        mut std::option<usize> toggled = std::none;
+        if (extensions.is_empty()) {
             std::ui::styled::line(mut list, "no extensions in this engine", std::ui::styled::mono(11.5, t.faint));
+        } else {
+            std::darray<std::ui::rect> places = GLT::launcher::pages::card_places(mut list, extensions.length());
+            for (usize k : 0..extensions.length()) {
+                GLT::catalog::plugin_entry& p = found[extensions[k]];
+                std::string needers = GLT::launcher::pages::needed_by(found.as_span(), chosen.plugins.as_span(), p.name.as_str());
+                std::string category = p.category.as_str().to_upper();
+                if (GLT::launcher::pages::plugin_card(mut list, t, places[k], p, GLT::launcher::pages::card_look{
+                    .on = GLT::launcher::pages::names_hold(chosen.plugins.as_span(), p.name.as_str()),
+                    .tag = category.as_str(),
+                    .needers = needers.as_str()
+                })) {
+                    toggled = std::some(extensions[k]);
+                }
+            }
         }
         match (toggled) {
             std::some(i) => {
@@ -348,13 +351,18 @@ namespace GLT::launcher::pages {
         }
 
         // ---- what the engine will do with it ----
-        bool problems = chosen.notes.any([](std::string& note) { return !note.as_str().contains("picked automatically"); });
+        std::darray<std::string> unreadable = GLT::launcher::unreadable_plugins(st.engines[engine]);
+        bool problems = !unreadable.is_empty() || chosen.notes.any([](std::string& note) { return !note.as_str().contains("picked automatically"); });
         if (problems) {
             std::ui::styled::gap(mut list, 12.0);
             std::ui::styled::section(mut list, "!", "left out");
             for (std::string& note : chosen.notes) {
                 if (note.as_str().contains("picked automatically")) { continue; }
                 std::ui::styled::line(mut list, note.as_str(), std::ui::styled::mono(11.5, t.warn));
+            }
+            for (std::string& file : unreadable) {
+                std::ui::styled::line(mut list, std::format(f"'{file.as_str()}' is in the plugin folder, but the engine can't open it: build the engine and its plugins again").as_str(),
+                    std::ui::styled::mono(11.5, t.warn));
             }
         }
     }

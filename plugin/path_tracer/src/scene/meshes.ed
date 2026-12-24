@@ -74,6 +74,17 @@ namespace path_tracer {
         usize have = cast<usize>(found.field.format.count);
         std::span<u8> bytes = s.bytes.as_span();
         mut std::darray<f32> out = std::darray<f32>::with_capacity(s.count * components);
+        // (floats as they are: nearly every geometry's)
+        if (found.field.format.component == layout::component::float32 && have >= components
+            && s.count * stride <= bytes.length() && offset + components * 4 <= stride) {
+            out.resize(s.count * components, 0.0);
+            std::span<mut f32> filled = out.as_mut_span();
+            for (usize i : 0..s.count) {
+                usize at = i * stride + offset;
+                for (usize c : 0..components) { filled[i * components + c] = std::bit_cast<f32>(path_tracer::u32_at(bytes, at + c * 4)); }
+            }
+            return std::some(move out);
+        }
         for (usize i : 0..s.count) {
             usize at = i * stride + offset;
             for (usize c : 0..components) {
@@ -127,11 +138,26 @@ namespace path_tracer {
     }
 
 
-    // A colour of 4 floats (0 to 1) as unorm8 x 4 bits
-    private u32 pack_color(f32 r, f32 g, f32 b, f32 a) {
+    // A number as a half float's 16 bits (rounded to the nearest; beyond +-65504 that, under 0.00006 zero)
+    private u32 half_bits(f32 value) {
 
-        return cast::saturate<u32>(r.clamp(0.0, 1.0) * 255.0 + 0.5) | (cast::saturate<u32>(g.clamp(0.0, 1.0) * 255.0 + 0.5) << 8)
-            | (cast::saturate<u32>(b.clamp(0.0, 1.0) * 255.0 + 0.5) << 16) | (cast::saturate<u32>(a.clamp(0.0, 1.0) * 255.0 + 0.5) << 24);
+        u32 bits = std::bit_cast<u32>(value);
+        u32 sign = (bits >> 16) & 0x8000;
+        u32 exponent = (bits >> 23) & 0xff;
+        u32 mantissa = bits & 0x7fffff;
+        if (exponent < 113)
+            return sign;
+        if (exponent > 142)
+            return sign | 0x7bff;
+        u32 rounded = (((exponent - 112) << 10) | (mantissa >> 13)) + ((mantissa >> 12) & 1);
+        return sign | rounded.min(0x7bff);
+    }
+
+
+    // Two numbers as the bits of two half floats (the first in the lower half), kept in a float
+    private f32 pack_halves(f32 first, f32 second) {
+
+        return std::bit_cast<f32>(path_tracer::half_bits(first) | (path_tracer::half_bits(second) << 16));
     }
 
 
@@ -166,8 +192,7 @@ namespace path_tracer {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    std::result<path_tracer::gpu_mesh, std::string> make_mesh(vk::device<GLT::platform::vulkan>& g,
-        GLT::render::geometry_data& data, u64 serial) {
+    std::result<path_tracer::mesh_data, std::string> read_mesh(GLT::render::geometry_data& data) {
 
         bool strip = match (data.get_topology()) {
             GLT::render::topology::triangles => false,
@@ -183,7 +208,6 @@ namespace path_tracer {
         std::option<std::darray<f32>> uvs = path_tracer::read_field(data, "uv", 2, 0.0);
         std::option<std::darray<f32>> tangents = path_tracer::read_field(data, "tangent", 4, 1.0);
         std::option<std::darray<f32>> colors = path_tracer::read_field(data, "color", 4, 1.0);
-        u32 white = path_tracer::pack_color(1.0, 1.0, 1.0, 1.0);
         mut std::darray<path_tracer::gpu_vertex> vertices = std::darray<path_tracer::gpu_vertex>::with_capacity(count);
         for (usize i : 0..count) {
             mut path_tracer::gpu_vertex v = path_tracer::gpu_vertex{};
@@ -193,11 +217,12 @@ namespace path_tracer {
                 v.v_color.x = t[i * 2 + 1];
             }
             if (tangents is std::some(t)) { v.tangent = std::math::vec4::make(t[i * 4], t[i * 4 + 1], t[i * 4 + 2], t[i * 4 + 3]); }
-            u32 bits = match (colors) {
-                std::some(c) => path_tracer::pack_color(c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]),
-                std::none => white,
+            (f32 red, f32 green, f32 blue, f32 alpha) = match (colors) {
+                std::some(c) => (c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]),
+                std::none => (1.0, 1.0, 1.0, 1.0),
             };
-            v.v_color.y = std::bit_cast<f32>(bits);
+            v.v_color.y = path_tracer::pack_halves(red, green);
+            v.v_color.z = path_tracer::pack_halves(blue, alpha);
             vertices.push(v);
         }
 
@@ -234,12 +259,37 @@ namespace path_tracer {
             if (cast<usize>(i) >= count) { return std::error(std::format(f"index {i} is past its {count} vertices")); }
         }
 
-        mut vk::buffer<GLT::platform::vulkan> position_buffer = path_tracer::make_buffer(g, positions.length() * 4, "path tracer positions")?;
-        position_buffer.write(0, positions.as_span());
-        mut vk::buffer<GLT::platform::vulkan> vertex_buffer = path_tracer::make_buffer(g, vertices.length() * std::size_of<path_tracer::gpu_vertex>(), "path tracer vertices")?;
-        vertex_buffer.write(0, vertices.as_span());
-        mut vk::buffer<GLT::platform::vulkan> index_buffer = path_tracer::make_buffer(g, listed.length() * 4, "path tracer indices")?;
-        index_buffer.write(0, listed.as_span());
+        mut path_tracer::mesh_data read = path_tracer::mesh_data{ .count = count, .positions = move positions, .vertices = move vertices,
+            .indices = move listed, .parts = move parts };
+        std::option<(std::darray<u32>, u32)> skin_read = path_tracer::read_skin(data);
+        if (skin_read.is_some()) {
+            (std::darray<u32> packed, u32 named) = (move skin_read).expect("a skin");
+            if (packed.length() == count * 6) {
+                read.skin = move packed;
+                read.joint_count = named;
+            }
+        }
+        return std::ok(move read);
+    }
+
+
+    std::result<path_tracer::gpu_mesh, std::string> make_mesh(vk::device<GLT::platform::vulkan>& g,
+        GLT::render::geometry_data& data, u64 serial) {
+
+        path_tracer::mesh_data read = path_tracer::read_mesh(data)?;
+        return path_tracer::upload_mesh(g, read, serial);
+    }
+
+
+    std::result<path_tracer::gpu_mesh, std::string> upload_mesh(vk::device<GLT::platform::vulkan>& g, path_tracer::mesh_data& read,
+        u64 serial) {
+
+        mut vk::buffer<GLT::platform::vulkan> position_buffer = path_tracer::make_buffer(g, read.positions.length() * 4, "path tracer positions")?;
+        position_buffer.write(0, read.positions.as_span());
+        mut vk::buffer<GLT::platform::vulkan> vertex_buffer = path_tracer::make_buffer(g, read.vertices.length() * std::size_of<path_tracer::gpu_vertex>(), "path tracer vertices")?;
+        vertex_buffer.write(0, read.vertices.as_span());
+        mut vk::buffer<GLT::platform::vulkan> index_buffer = path_tracer::make_buffer(g, read.indices.length() * 4, "path tracer indices")?;
+        index_buffer.write(0, read.indices.as_span());
 
         mut path_tracer::gpu_mesh mesh = path_tracer::gpu_mesh{
             .positions = move position_buffer,
@@ -247,23 +297,19 @@ namespace path_tracer {
             .indices = move index_buffer,
             .serial = serial,
         };
-        std::option<(std::darray<u32>, u32)> skin_read = path_tracer::read_skin(data);
-        if (skin_read.is_some()) {
-            (std::darray<u32> packed, u32 named) = (move skin_read).expect("a skin");
-            if (packed.length() == count * 6) {
-                mut vk::buffer<GLT::platform::vulkan> b = path_tracer::make_buffer(g, packed.length() * 4, "path tracer skin")?;
-                b.write(0, packed.as_span());
-                mesh.skin = std::some(move b);
-                mesh.joint_count = named;
-            }
+        if (!read.skin.is_empty()) {
+            mut vk::buffer<GLT::platform::vulkan> b = path_tracer::make_buffer(g, read.skin.length() * 4, "path tracer skin")?;
+            b.write(0, read.skin.as_span());
+            mesh.skin = std::some(move b);
+            mesh.joint_count = read.joint_count;
         }
-        for (GLT::render::submesh& part : parts) {
-            u32 first = part.first_index.min(cast::truncate<u32>(listed.length()));
-            u32 triangles = (part.index_count.min(cast::truncate<u32>(listed.length()) - first)) / 3;
+        for (GLT::render::submesh& part : read.parts) {
+            u32 first = part.first_index.min(cast::truncate<u32>(read.indices.length()));
+            u32 triangles = (part.index_count.min(cast::truncate<u32>(read.indices.length()) - first)) / 3;
             if (triangles == 0) { continue; }
             vk::triangle_geometry geometry = vk::triangle_geometry{
                 .vertices = mesh.positions.address(),
-                .vertex_count = cast::truncate<u32>(count),
+                .vertex_count = cast::truncate<u32>(read.count),
                 .indices = mesh.indices.address() + cast<u64>(first) * 4,
                 .triangle_count = triangles,
                 .opaque = false,
@@ -880,7 +926,7 @@ namespace path_tracer {
         vk::build_barrier(g, command_buffer);
         std::array<f32, 12> identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
         s.structure_instances.push(vk::structure_instance::make(identity, address, 0,
-            cast::truncate<u8>(path_tracer::instance_mask_opaque), 0, 0));
+            cast::truncate<u8>(path_tracer::instance_mask_blended), 0, 0));
         return std::ok();
     }
 

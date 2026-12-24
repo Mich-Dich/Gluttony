@@ -1,0 +1,26 @@
+// How much light from outside gets through the air to a point: for its height and how steeply the light comes
+// (through_place). Drawn again when the haze changes
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(target);
+    float r;
+    float up;
+    through_of_place(vec2(at) / vec2(size - 1), r, up);
+    haze_now haze = haze_now(params.haze.x, params.haze.y);
+    float way = way_out(r, up, TOP_RADIUS);
+    vec3 depth = vec3(0.0);
+    const int STEPS = 40;
+    for (int i = 0; i < STEPS; i++) {
+        float t = way * (float(i) + 0.5) / float(STEPS);
+        float height = sqrt(r * r + t * t + 2.0 * r * t * up) - GROUND_RADIUS;
+        vec3 by_air;
+        float by_haze;
+        vec3 lost;
+        air_at(haze, max(height, 0.0), by_air, by_haze, lost);
+        depth += lost * way / float(STEPS);
+    }
+    imageStore(target, at, vec4(exp(-depth), 1.0));
+}

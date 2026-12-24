@@ -2,6 +2,7 @@
 import std;
 import render::scene;
 import script::script;
+import wind::wind;
 
 
 
@@ -117,6 +118,35 @@ namespace GLT::script {
 
             mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
             c.set_rotation(GLT::script::from_c(e), std::math::quat{ .x = x, .y = y, .z = z, .w = w });
+        }
+
+
+        void glt_wind(std::raw_ptr<mut u8> ctx, GLT::script::c_api_entity e, std::raw_ptr<mut f32> out) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            std::math::vec3 wind = GLT::wind::at_entity(c.world, GLT::script::from_c(e), std::math::vec3::zero());
+            unsafe {
+                std::raw::write(out, wind.x);
+                std::raw::write(out.offset(1), wind.y);
+                std::raw::write(out.offset(2), wind.z);
+            }
+        }
+
+
+        void glt_set_wind(std::raw_ptr<mut u8> ctx, f32 direction, f32 speed) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            mut GLT::wind::settings wanted = GLT::wind::settings_now(mut c.world);
+            wanted.direction = direction;
+            wanted.speed = speed.max(0.0);
+            c.world.set_resource(GLT::wind::forced{ .wind = wanted });
+        }
+
+
+        void glt_release_wind(std::raw_ptr<mut u8> ctx) {
+
+            mut GLT::script::context& c = unsafe { *cast::reinterpret<std::raw_ptr<mut GLT::script::context>>(ctx) };
+            c.world.take_resource<GLT::wind::forced>();
         }
 
 

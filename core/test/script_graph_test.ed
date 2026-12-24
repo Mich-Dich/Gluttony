@@ -1,5 +1,6 @@
 import std;
 import render::follow;
+import wind::wind;
 import script::graph;
 import render::scene;
 import world::space;
@@ -172,6 +173,27 @@ i32 main() {
     run_time check (world.has_resource<GLT::physics::step_hooks>()) else "the physics step hook is added while the game runs";
     GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, false);
     run_time check (!world.resource<GLT::script::graph_files>().hooked) else "and taken away when it stops";
+    // the wind nodes: read where the entity is, set in place of the world's settings (what is empty stays), given back
+    _ = std::filesystem::write_text(folder / "weather.gscript", "variable w {\n    type = vec3<f32>;\n    value = (0, 0, 0);\n}\nvariable way {\n    type = f32;\n    value = 0;\n}\nnode 1 on_start at (0, 0) {\n}\nnode 2 set_wind at (200, 0) {\n    direction = 90;\n}\nnode 3 on_update at (0, 200) {\n}\nnode 4 get_wind at (0, 300) {\n    at = (0, 10, 0);\n}\nnode 5 set_variable at (200, 200) {\n    name = w;\n}\nnode 6 set_variable at (400, 200) {\n    name = way;\n}\nstep 1 -> 2;\nstep 3 -> 5;\nstep 5 -> 6;\nlink 4.0 -> 5.0;\nlink 4.2 -> 6.0;\n");
+    std::darray<std::graph::finding> weather_found = std::graph::check(std::graph::read_document(
+        std::filesystem::read_text(folder / "weather.gscript").expect("written").as_str()).expect("it reads"), script_lib);
+    for (std::graph::finding& f : weather_found) { std::println(f"weather finding at {f.node}: {f.message.as_str()}"); }
+    run_time check (weather_found.is_empty()) else "the wind nodes check";
+    GLT::wind::register_wind(mut world);
+    world.spawn(GLT::wind::settings{ .direction = 0.0, .speed = 8.0, .gustiness = 0.0, .veer = 0.0 });
+    GLT::wind::update(mut world, 0.0);
+    std::ecs::entity vane = world.spawn(GLT::render::transform{}, GLT::script::running_graph("weather.gscript", std::darray<std::graph::setting>{}));
+    world.update();
+    GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
+    run_time check (world.resource<GLT::wind::forced>().wind.direction == 90.0 && world.resource<GLT::wind::forced>().wind.speed == 8.0)
+        else "set_wind: turned, as strong as it was";
+    GLT::wind::update(mut world, 0.016);
+    GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
+    GLT::script::script_graph_state felt = world.resource<GLT::script::graph_files>().runs.get(vane).expect("its run")[0].clone();
+    std::graph::value felt_wind = felt.flow.variables.get(std::string::from("w")).expect("there").clone();
+    run_time check (felt.problem.is_empty() && felt_wind.numbers[0].abs() < 1e-4 && (felt_wind.numbers[2] - 8.0).abs() < 1e-3
+        && (felt.flow.variables.get(std::string::from("way")).expect("there").numbers[0] - 90.0).abs() < 1e-3)
+        else f"get_wind: 8 m/s towards +z ({felt_wind.numbers[0]}, {felt_wind.numbers[2]} {felt.problem.as_str()})";
     // a component node's settings are its component's fields by reflection: types, bounds, units, choices, each empty
     std::graph::node_kind body_kind = script_lib.kind_of(ship_doc, 2).expect("there");
     std::graph::setting_spec mass_spec = body_kind.setting_named("mass").expect("there").clone();

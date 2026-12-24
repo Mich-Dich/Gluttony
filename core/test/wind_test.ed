@@ -1,0 +1,280 @@
+import std;
+import wind::wind;
+import render::scene;
+import render::particles;
+import wind::view;
+
+
+
+// The engine's wind without a window: where it blows and how fast, that it is faster higher up, that its gusts stay
+// within what the settings name, travel with the wind, repeat every world tile and are the same for the same seed and
+// time, that a world's wind follows its settings, and that it carries particles. `edaxc test` in core runs it
+
+// Whether `a` and `b` are within `slack` of each other
+bool near(f32 a, f32 b, f32 slack) { return std::math::abs(a - b) <= slack; }
+
+
+// How far apart two winds are (m/s)
+f32 apart(std::math::vec3 a, std::math::vec3 b) { return std::math::length(a - b); }
+
+
+// What the first emitter's particles do on average after two seconds: how fast they fly
+std::math::vec3 drift_of(GLT::render::particle_emitter em, std::math::mat4x3 place, f32 wind) {
+
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::wind::register_wind(mut world);
+    GLT::render::register_particles(mut world);
+    if (wind > 0.0) { world.spawn(GLT::wind::settings{ .direction = 0.0, .speed = wind, .gustiness = 0.0, .veer = 0.0 }); }
+    std::ecs::entity e = world.spawn(GLT::render::transform{ .world = place }, em);
+    for (usize i : 0..120) {
+        GLT::wind::update(mut world, 1.0 / 60.0);
+        GLT::render::update_particles(mut world, 1.0 / 60.0, 0.0, true);
+    }
+    mut std::math::vec3 sum = std::math::vec3::zero();
+    GLT::render::particle_state& s = world.get<GLT::render::particle_state>(e);
+    for (GLT::render::particle& p : s.particles) { sum = sum + p.velocity; }
+    return sum * (1.0 / cast::round<f32>(cast::truncate<u32>(s.particles.length().max(1))));
+}
+
+
+// Particles in a wind of 10 m/s towards +x, 10 m over the ground
+void carried_particles() {
+
+    std::math::mat4x3 up_there = std::math::mat4x3::translation(std::math::vec3::make(0.0, 10.0, 0.0));
+    GLT::render::particle_emitter smoke = GLT::render::particle_emitter{ .rate = 0.0, .burst = 50, .lifetime = 30.0, .speed = 0.0, .drag = 3.0 };
+    std::math::vec3 carried = drift_of(smoke, up_there, 10.0);
+    run_time check (near(carried.x, 10.0, 0.1) && near(carried.z, 0.0, 0.01)) else f"smoke flies with the wind ({carried.x} m/s)";
+    run_time check (std::math::length(drift_of(smoke, up_there, 0.0)) < 0.0001) else "without a wind it stays";
+    mut GLT::render::particle_emitter heavy = smoke;
+    heavy.drag = 0.0;
+    run_time check (std::math::length(drift_of(heavy, up_there, 10.0)) < 0.0001) else "what nothing slows, no wind carries";
+    mut GLT::render::particle_emitter half = smoke;
+    half.wind = 0.5;
+    run_time check (near(drift_of(half, up_there, 10.0).x, 5.0, 0.1)) else "half of the wind";
+    // (in the emitter's own space, which is turned by 90 degrees and twice as big: the world's +x is its +z or -z)
+    mut GLT::render::particle_emitter own = smoke;
+    own.local_space = true;
+    std::math::mat4x3 turned = std::math::mat4x3::trs(std::math::vec3::make(0.0, 10.0, 0.0), std::math::quat::rotation_y(std::math::deg(90.0)),
+        std::math::vec3::make(2.0, 2.0, 2.0));
+    std::math::vec3 inside = drift_of(own, turned, 10.0);
+    std::math::vec3 outside = std::math::transform_vector(turned, inside);
+    run_time check (near(outside.x, 10.0, 0.1) && near(outside.z, 0.0, 0.01)) else "as fast in the world with local_space";
+}
+
+
+// The lines of the wind's layer in `world`
+usize lines_in(std::ecs::world& world) {
+
+    mut usize count = 0;
+    if (!world.has_resource<GLT::render::debug_draw>()) { return 0; }
+    for (GLT::render::debug_layer& l : world.resource<GLT::render::debug_draw>().layers) {
+        if (l.name.as_str() != GLT::wind::arrows_layer) { continue; }
+        for (GLT::render::debug_batch& b : l.batches) { count += b.lines.length() / 2; }
+    }
+    return count;
+}
+
+
+// The wind's arrows: there while the settings say so and a camera looks, gone when they don't
+void arrows() {
+
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::render::register_components(mut world);
+    GLT::wind::register_wind(mut world);
+    std::ecs::entity root = world.spawn(GLT::wind::settings{ .direction = 0.0, .speed = 10.0 });
+    world.spawn(GLT::render::camera{}, GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(500.0, 5.0, 80.0)) });
+    GLT::wind::update(mut world, 1.0);
+    GLT::wind::draw_arrows(mut world);
+    run_time check (lines_in(world) == 0) else "nothing drawn unasked";
+    world.get_mut<GLT::wind::settings>(root).show = true;
+    GLT::wind::draw_arrows(mut world);
+    run_time check (lines_in(world) == 17 * 17 * 3) else f"17 by 17 arrows ({lines_in(world)} lines)";
+    GLT::render::debug_batch& drawn = world.resource<GLT::render::debug_draw>().layers[0].batches[0];
+    run_time check (drawn.lines[1].at.x > drawn.lines[0].at.x && (drawn.lines[0].at.x - 500.0).abs() < 70.0) else "along the wind, around the camera";
+    world.get_mut<GLT::wind::settings>(root).show = false;
+    GLT::wind::draw_arrows(mut world);
+    run_time check (lines_in(world) == 0) else "and gone again";
+}
+
+
+i32 main() {
+
+    // a steady wind: no gusts, so the wind at a point is the prevailing wind
+    GLT::wind::settings steady = GLT::wind::settings{ .direction = 0.0, .speed = 10.0, .gustiness = 0.0, .veer = 0.0 };
+    GLT::wind::state calm = GLT::wind::state_of(steady, 3.0);
+    std::math::vec3 east = GLT::wind::prevailing(calm, 10.0);
+    run_time check (near(east.x, 10.0, 0.001) && near(east.y, 0.0, 0.0) && near(east.z, 0.0, 0.001))
+        else f"0 degrees blows to +x at its speed ({east.x}, {east.y}, {east.z})";
+    GLT::wind::settings to_z = GLT::wind::settings{ .direction = 90.0, .speed = 10.0, .gustiness = 0.0, .veer = 0.0 };
+    std::math::vec3 south = GLT::wind::prevailing(GLT::wind::state_of(to_z, 0.0), 10.0);
+    run_time check (near(south.x, 0.0, 0.001) && near(south.z, 10.0, 0.001)) else f"90 degrees blows to +z ({south.x}, {south.z})";
+    std::math::vec3 here = GLT::wind::at(calm, std::math::vec3<f64>::make(123.0, 10.0, -45.0));
+    run_time check (apart(here, east) < 0.001) else "without gusts the wind at a point is the prevailing wind";
+
+    // the height: 1 at 10 m, less below, more above, never more than the most, never less than near the ground
+    run_time check (near(GLT::wind::height_share(calm, 10.0), 1.0, 0.0001)) else "the speed is the one at 10 m";
+    mut f32 last = 0.0;
+    mut f64 height = 0.0;
+    while (height < 5000.0) {
+        f32 share = GLT::wind::height_share(calm, height);
+        run_time check (share >= last) else f"the wind is not slower higher up ({share} after {last} at {height} m)";
+        last = share;
+        height += 7.5;
+    }
+    run_time check (last <= 2.0 && last > 1.5) else f"high up it is faster, within the most ({last})";
+    f32 lowest = GLT::wind::height_share(calm, -20.0);
+    run_time check (lowest > 0.3 && lowest < 0.7 && near(lowest, GLT::wind::height_share(calm, 0.5), 0.0001))
+        else f"at and under the ground it is the wind just over it ({lowest})";
+    // (rougher ground slows the wind near it more; a ground higher up moves the profile up)
+    mut GLT::wind::settings town = steady;
+    town.roughness = 0.5;
+    f32 in_town = GLT::wind::height_share(GLT::wind::state_of(town, 0.0), 2.0);
+    f32 on_grass = GLT::wind::height_share(calm, 2.0);
+    run_time check (in_town < on_grass) else f"rough ground slows the wind near it more ({in_town} against {on_grass})";
+    mut GLT::wind::settings plateau = steady;
+    plateau.ground = 300.0;
+    run_time check (near(GLT::wind::height_share(GLT::wind::state_of(plateau, 0.0), 310.0), 1.0, 0.0001)) else "the height counts from the ground";
+
+    // gusts: the speed stays within the share the settings name, its average is the wind's, and it does change
+    GLT::wind::settings gusty = GLT::wind::settings{ .direction = 30.0, .speed = 10.0, .gustiness = 0.4, .veer = 10.0, .gust_size = 120.0, .seed = 7 };
+    GLT::wind::state blowing = GLT::wind::state_of(gusty, 12.0);
+    std::math::vec3 mean = GLT::wind::prevailing(blowing, 10.0);
+    mut f32 slowest = 1.0e9;
+    mut f32 fastest = 0.0;
+    mut f32 total = 0.0;
+    mut f32 widest = 0.0;
+    mut f32 count = 0.0;
+    mut f64 x = -900.0;
+    while (x < 900.0) {
+        mut f64 z = -900.0;
+        while (z < 900.0) {
+            std::math::vec3 w = GLT::wind::at(blowing, std::math::vec3<f64>::make(x, 10.0, z));
+            f32 speed = std::math::length(w);
+            slowest = slowest.min(speed);
+            fastest = fastest.max(speed);
+            total += speed;
+            count += 1.0;
+            // (how far it is turned from the prevailing wind)
+            f32 along = std::math::dot(w, mean) / (speed * std::math::length(mean));
+            widest = widest.max(cast<f32>(std::math::acos(along.clamp(-1.0, 1.0))));
+            run_time check (w.y == 0.0) else "the wind blows level";
+            z += 23.0;
+        }
+        x += 23.0;
+    }
+    run_time check (slowest >= 5.999 && fastest <= 14.001) else f"gusts stay within their share of the speed ({slowest} to {fastest})";
+    run_time check (fastest - slowest > 4.0) else f"and there are gusts ({slowest} to {fastest})";
+    run_time check (near(total / count, 10.0, 0.5)) else f"on average it is the wind's speed ({total / count})";
+    f32 most_turn = 10.0 * std::math::tau / 360.0;
+    run_time check (widest <= most_turn + 0.001 && widest > most_turn * 0.4) else f"gusts turn it within the veer ({widest} of {most_turn} rad)";
+
+    // the gusts repeat every world tile, however far out
+    std::math::vec3<f64> spot = std::math::vec3<f64>::make(311.5, 4.0, -77.25);
+    std::math::vec3 at_spot = GLT::wind::at(blowing, spot);
+    std::math::vec3 a_tile_on = GLT::wind::at(blowing, std::math::vec3<f64>::make(spot.x + 4096.0, spot.y, spot.z - 3.0 * 4096.0));
+    std::math::vec3 far_out = GLT::wind::at(blowing, std::math::vec3<f64>::make(spot.x + 4096.0 * 250000.0, spot.y, spot.z));
+    run_time check (apart(at_spot, a_tile_on) < 0.0001) else "the gusts are the same a tile further";
+    run_time check (apart(at_spot, far_out) < 0.001) else f"and a billion meters out ({apart(at_spot, far_out)})";
+
+    // the same seed and time give the same wind, another seed another
+    GLT::wind::state again = GLT::wind::state_of(gusty, 12.0);
+    run_time check (apart(GLT::wind::at(again, spot), at_spot) == 0.0) else "the same settings and time give the same wind";
+    mut GLT::wind::settings other = gusty;
+    other.seed = 8;
+    mut f32 differs = 0.0;
+    mut f64 along_x = 0.0;
+    while (along_x < 400.0) {
+        std::math::vec3<f64> p = std::math::vec3<f64>::make(along_x, 10.0, 5.0);
+        differs = differs.max(apart(GLT::wind::at(GLT::wind::state_of(other, 12.0), p), GLT::wind::at(blowing, p)));
+        along_x += 13.0;
+    }
+    run_time check (differs > 1.0) else f"another seed gives other gusts ({differs})";
+
+    // many small steps end where one long step does (the gusts' place is a matter of time, not of the steps)
+    mut GLT::wind::state stepped = GLT::wind::make_state(gusty);
+    for (usize i : 0..720) { GLT::wind::advance(mut stepped, gusty, 1.0 / 60.0); }
+    run_time check (apart(GLT::wind::at(stepped, spot), at_spot) < 0.001)
+        else f"720 passes of a 60th of a second are 12 seconds ({apart(GLT::wind::at(stepped, spot), at_spot)})";
+
+    // gusts travel with the wind: half a second on, the gust is where the wind carried it
+    GLT::wind::state later = GLT::wind::state_of(gusty, 12.5);
+    std::math::vec3<f64> carried = std::math::vec3<f64>::make(spot.x + cast<f64>(mean.x) * 0.5, spot.y, spot.z + cast<f64>(mean.z) * 0.5);
+    f32 moved_with = apart(GLT::wind::at(later, carried), at_spot);
+    f32 stayed = apart(GLT::wind::at(later, spot), at_spot);
+    run_time check (moved_with < 0.6) else f"a gust is carried along by the wind ({moved_with})";
+    run_time check (moved_with < stayed) else f"more than it stays in place ({moved_with} against {stayed})";
+
+    // a wind that turns and changes speed keeps its gusts; another gust size makes them anew
+    mut GLT::wind::state turning = GLT::wind::state_of(gusty, 12.0);
+    mut GLT::wind::settings turned = gusty;
+    turned.direction = 75.0;
+    turned.speed = 14.0;
+    GLT::wind::advance(mut turning, turned, 0.0);
+    run_time check (turning.strength[0].turns == blowing.strength[0].turns && turning.turning[5].turns == blowing.turning[5].turns)
+        else "a wind that turns keeps its gusts where they are";
+    run_time check (near(std::math::length(GLT::wind::prevailing(turning, 10.0)), 14.0, 0.001)) else "and blows at its new speed";
+    turned.gust_size = 60.0;
+    GLT::wind::advance(mut turning, turned, 0.0);
+    run_time check (turning.strength[0].length < 70.0 && turning.strength[0].length > 50.0)
+        else f"another gust size makes the waves anew ({turning.strength[0].length} m)";
+    mut f32 shares = 0.0;
+    for (usize i : 0..GLT::wind::gust_waves) {
+        shares += turning.strength[i].share;
+        if (i > 0) {
+            run_time check (turning.strength[i].length < turning.strength[i - 1].length) else "each wave is shorter than the one before";
+        }
+    }
+    run_time check (near(shares, 1.0, 0.0001)) else f"a set's shares add up to 1 ({shares})";
+
+    // many points at once give what one by one gives
+    mut std::darray<std::math::vec3<f64>> places = default;
+    places.push(spot);
+    places.push(std::math::vec3<f64>::make(0.0, 50.0, 0.0));
+    places.push(std::math::vec3<f64>::make(-2000.0, 1.0, 9000.0));
+    mut std::darray<std::math::vec3> winds = default;
+    GLT::wind::at_points(blowing, places.as_span(), mut winds);
+    run_time check (winds.length() == 3) else "a wind for every point";
+    for (usize i : 0..places.length()) {
+        run_time check (apart(winds[i], GLT::wind::at(blowing, places[i])) == 0.0) else "the same as asked one by one";
+    }
+
+    // a world: no wind without settings, the settings' wind with them, none again when they go
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::wind::register_wind(mut world);
+    GLT::wind::update(mut world, 1.0 / 60.0);
+    run_time check (!world.has_resource<GLT::wind::state>()) else "a world without wind settings has no wind";
+    run_time check (std::math::length(GLT::wind::at(world, spot)) == 0.0 && std::math::length(GLT::wind::prevailing(world, 10.0)) == 0.0)
+        else "and its wind is 0";
+    std::ecs::entity root = world.spawn(gusty);
+    for (usize i : 0..720) { GLT::wind::update(mut world, 1.0 / 60.0); }
+    run_time check (world.has_resource<GLT::wind::state>()) else "settings give the world a wind";
+    run_time check (apart(GLT::wind::at(world, spot), at_spot) < 0.001) else "the wind of its settings after 12 seconds";
+    run_time check (apart(GLT::wind::prevailing(world, 10.0), mean) < 0.0001) else "and its prevailing wind";
+    // (a pass of no time leaves the gusts where they are)
+    std::math::vec3 before = GLT::wind::at(world, spot);
+    GLT::wind::update(mut world, 0.0);
+    run_time check (apart(GLT::wind::at(world, spot), before) == 0.0) else "while nothing runs the gusts stand still";
+    // (the settings changed: the next pass blows that way)
+    world.get_mut<GLT::wind::settings>(root).direction = 180.0;
+    GLT::wind::update(mut world, 0.0);
+    run_time check (GLT::wind::prevailing(world, 10.0).x < -9.99) else "changed settings count from the next pass";
+    // (a wind set in their place counts instead, and the settings are left as they are)
+    mut GLT::wind::settings storm = gusty;
+    storm.direction = 0.0;
+    storm.speed = 25.0;
+    world.set_resource(GLT::wind::forced{ .wind = storm });
+    GLT::wind::update(mut world, 0.0);
+    run_time check (near(GLT::wind::prevailing(world, 10.0).x, 25.0, 0.001)) else "a forced wind counts in place of the settings";
+    run_time check (world.get<GLT::wind::settings>(root).direction == 180.0) else "and leaves them alone";
+    world.take_resource<GLT::wind::forced>();
+    GLT::wind::update(mut world, 0.0);
+    run_time check (GLT::wind::prevailing(world, 10.0).x < -9.99) else "taken away, the settings count again";
+    world.destroy(root);
+    GLT::wind::update(mut world, 1.0 / 60.0);
+    run_time check (!world.has_resource<GLT::wind::state>()) else "without its settings the world's wind is gone";
+
+    carried_particles();
+    arrows();
+    std::println("wind: all checks passed");
+    return 0;
+}

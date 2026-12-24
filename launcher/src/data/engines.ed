@@ -50,6 +50,35 @@ namespace GLT::launcher {
         return out;
     }
 
+    // Unix seconds of the last change of `file` (0: it isn't there)
+    private i64 changed_at(std::filesystem::path& file) {
+
+        return std::filesystem::info(file).value_or(default).modified.seconds;
+    }
+
+
+    // Asks the engine `executable` for its plugins (`engine --list-plugins <file>`); what went wrong otherwise
+    private std::result<std::darray<GLT::catalog::plugin_entry>, std::string> ask_for_plugins(std::filesystem::path& executable) {
+
+        std::filesystem::path list = std::filesystem::temp_dir() / std::format(f"gluttony_plugins_{std::hash(executable.as_str())}").as_str();
+        _ = std::filesystem::remove(list);
+        std::process::completed answer = match (std::process::command::make(executable.as_str())
+            .arg("--list-plugins").arg(list.as_str()).run()) {
+            std::ok(done) => move done,
+            std::error(e) => return std::error(std::format(f"the engine can't be started ({std::meta::name_of(e)})")),
+        };
+        if (!answer.status.success()) {
+            std::log::warn(f"[{executable.as_str()}] doesn't list its plugins: {answer.stderr.as_str().trim()}");
+            if (answer.status.exited && answer.stderr.as_str().contains("list-plugins")) {
+                return std::error(std::string::from("this engine is older than the launcher and can't list its plugins: build it again"));
+            }
+            return std::error(std::string::from("the engine stopped before it had listed its plugins (the launcher's log has its message)"));
+        }
+        std::result<std::darray<GLT::catalog::plugin_entry>, std::string> read = GLT::catalog::read_list(list);
+        _ = std::filesystem::remove(list);
+        return read;
+    }
+
     // The engine in `dir` when there is one with an executable
     private std::option<usize> found_engine(std::span<GLT::launcher::engine_install> engines,
         std::option<std::filesystem::absolute_path>& dir) {
@@ -85,7 +114,15 @@ namespace GLT::launcher {
             std::string::from(folder.file_name())
         };
         bool found = std::filesystem::is_file(folder / "engine");
-        std::log::trace(f"engine [{label}] in [{dir.as_str()}]: executable [{found}]");
+        mut std::darray<GLT::catalog::plugin_entry> catalog = default;
+        mut std::string problem = default;
+        if (found) {
+            match (GLT::launcher::ask_for_plugins(folder / "engine")) {
+                std::ok(list) => { catalog = move list; },
+                std::error(why) => { problem = move why; },
+            }
+        }
+        std::log::trace(f"engine [{label}] in [{dir.as_str()}]: executable [{found}], [{catalog.length()}] plugins {problem.as_str()}");
         return GLT::launcher::engine_install{
             .dir = dir.clone(),
             .label = move label,
@@ -93,8 +130,36 @@ namespace GLT::launcher {
             .repository = move repository,
             .found = found,
             .plugins = read_plugins(folder / "plugin"),
-            .catalog = GLT::catalog::scan(folder / "plugin"),
+            .modified = GLT::launcher::changed_at(folder / "engine"),
+            .catalog = move catalog,
+            .catalog_problem = move problem,
         };
+    }
+
+
+    bool refresh_engine(mut GLT::launcher::engine_install& engine) {
+
+        std::filesystem::path folder = std::filesystem::path::from(engine.dir.as_str());
+        std::darray<GLT::launcher::plugin_file> now = read_plugins(folder / "plugin");
+        mut bool same = GLT::launcher::changed_at(folder / "engine") == engine.modified && now.length() == engine.plugins.length();
+        for (usize i : 0..now.length()) { same = same && now[i] == engine.plugins[i]; }
+        if (same) { return false; }
+        std::log::debug(f"engine [{engine.label}] changed: read again");
+        engine = GLT::launcher::read_engine(engine.dir.clone(), engine.source_build, engine.repository.clone());
+        return true;
+    }
+
+
+    std::darray<std::string> unreadable_plugins(GLT::launcher::engine_install& engine) {
+
+        mut std::darray<std::string> out = default;
+        if (!engine.catalog_problem.is_empty()) { return out; }
+        for (GLT::launcher::plugin_file& file : engine.plugins) {
+            if (!engine.catalog.any([&file](GLT::catalog::plugin_entry& p) { return p.path.stem() == file.name.as_str(); })) {
+                out.push(file.name.clone());
+            }
+        }
+        return out;
     }
 
 

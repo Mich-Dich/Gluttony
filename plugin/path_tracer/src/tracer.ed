@@ -3,11 +3,14 @@ import std;
 import engine::plugin_system::i_renderer;
 import engine::platform::window_types;
 import engine::render::scene;
+import engine::render::feature;
 import engine::render::material;
 import engine::render::shapes;
 import engine::render::particles;
+import engine::render::feature_host;
 import engine::render::water;
 import engine::world::space;
+import engine::wind::wind;
 import engine::animation::animator;
 import frame::state;
 import frame::passes;
@@ -25,6 +28,9 @@ namespace shaders = std::graphics::shaders;
 namespace path_tracer {
 
     // CONSTANTS =======================================================================================================
+
+    // Hosted, a geometry of this many vertices or more is read on the mesh thread
+    private compile_time usize read_beside_from = 8192;
 
     // The material previews' samples per pixel: tracing stops there until the preview changes
     private compile_time u32 preview_sample_limit = 256;
@@ -194,6 +200,17 @@ namespace path_tracer {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
+    std::option<std::string> ray_tracing_problem(vk::gpu_info& info) {
+
+        if (!info.ray_tracing)
+            return std::some(std::format(f"{info.name.as_str()} has no ray tracing (VK_KHR_ray_tracing_pipeline)"));
+        if (info.ray_tracing_emulated && std::env::variable("GLT_EMULATED_RAY_TRACING").is_none())
+            return std::some(std::format(f"{info.name.as_str()} has no ray tracing hardware (its driver only emulates it)"));
+        if (!info.buffer_device_address || !info.descriptor_indexing)
+            return std::some(std::format(f"{info.name.as_str()} has no buffer device addresses or descriptor indexing"));
+        return std::none;
+    }
+
     // CLASS IMPLEMENTATION ============================================================================================
 
     class tracer {
@@ -218,12 +235,8 @@ namespace path_tracer {
                 }?,
             };
             vk::gpu_info& gpu_info = made.info();
-            if (!gpu_info.ray_tracing) {
-                return std::error(std::format(f"{gpu_info.name.as_str()} has no hardware ray tracing (VK_KHR_ray_tracing_pipeline)"));
-            }
-            if (!gpu_info.buffer_device_address || !gpu_info.descriptor_indexing) {
-                return std::error(std::string::from("the GPU has no buffer device addresses or descriptor indexing"));
-            }
+            if (path_tracer::ray_tracing_problem(gpu_info) is std::some(problem))
+                return std::error(problem.clone());
             match (ctx.offscreen) {
                 std::some(t) => {
                     (*t).offer_views(path_tracer::view_names.as_span());
@@ -246,14 +259,19 @@ namespace path_tracer {
         std::result<void, std::string> attach_hosted(vk::device<GLT::platform::vulkan> g) mut {
 
             vk::gpu_info& gpu_info = g.info();
-            if (!gpu_info.ray_tracing) {
-                return std::error(std::format(f"{gpu_info.name.as_str()} has no hardware ray tracing (VK_KHR_ray_tracing_pipeline)"));
-            }
-            if (!gpu_info.buffer_device_address || !gpu_info.descriptor_indexing) {
-                return std::error(std::string::from("the GPU has no buffer device addresses or descriptor indexing"));
-            }
+            if (path_tracer::ray_tracing_problem(gpu_info) is std::some(problem))
+                return std::error(problem.clone());
             hosted = true;
             return prepare(move g);
+        }
+
+
+        void set_published(std::darray<GLT::render::published_texture> textures) mut {
+
+            match (mut state) {
+                std::some(s) => { s.published = move textures; },
+                std::none => {},
+            }
         }
 
 
@@ -284,7 +302,10 @@ namespace path_tracer {
             mut vk::frame sized = f;
             sized.width = request.width.max(1);
             sized.height = request.height.max(1);
-            sync_meshes(g, mut s);
+            {
+                std::trace::zone traced = std::trace::begin("tracer: meshes");
+                sync_meshes(g, mut s);
+            }
             std::result<usize, std::string> recorded = record(g, mut s, mut frame_graph, sized);
             std::result<void, std::string> result = match (move recorded) {
                 std::ok(_) => {
@@ -363,6 +384,8 @@ namespace path_tracer {
                 std::math::vec3::make(cast::round<f32>(eye_now.x - eye_world.x), cast::round<f32>(eye_now.y - eye_world.y),
                     cast::round<f32>(eye_now.z - eye_world.z))
             };
+            // (first: the names the render features publish have to be known when materials are resolved)
+            if (!hosted) { features.extract(mut ctx.world, mut ctx.services.features, mut ctx.services.materials, space.eye().at, ctx.delta_time, ctx.first); }
             resolve_materials(mut ctx, where.as_span());
 
             // the lights; the sun is the first directional one
@@ -387,6 +410,7 @@ namespace path_tracer {
             eye_world = space.eye().at;
             // under the surface of the nearest body of water, the camera's paths start in it; its level and caustics for
             // the caustics map
+            wind = GLT::wind::shader_field_of(ctx.world, eye_world);
             camera_medium = std::none;
             water_near_eye = std::none;
             if (ctx.world.has_resource<GLT::render::water_volumes>()) {
@@ -403,10 +427,7 @@ namespace path_tracer {
                 }
             }
 
-            mut std::option<GLT::render::environment> surroundings = std::none;
-            ctx.world.each([mut &surroundings](std::ecs::entity e, GLT::render::environment& env) {
-                if (surroundings.is_none()) { surroundings = std::some(env.clone()); }
-            });
+            mut std::option<GLT::render::environment> surroundings = GLT::render::environment_now(mut ctx.world);
             // the background (sky = material), resolved now; drawn into its cube in record
             background_material = match (surroundings) {
                 std::some(env) => if (env.sky == GLT::render::sky_kind::material) {
@@ -532,6 +553,12 @@ namespace path_tracer {
         bool                                                    reset = false;                  // drop every mesh first
         bool                                                    restart = false;                // the history starts again (restart_history)
         std::darray<path_tracer::upload>                        geometry_uploads = default;
+        // the mesh thread (made when it first has something to read), and which of its reads each entity waits for
+        std::option<std::thread_pool>                           reader = std::none;
+        std::option<std::channel_sender<path_tracer::mesh_read>> to_renderer = std::none;
+        std::option<std::channel_receiver<path_tracer::mesh_read>> from_reader = std::none;
+        std::hash_map<std::ecs::entity, u64>                    reading = default;
+        u64                                                     reads = 0;
         std::darray<std::ecs::entity>                           removals = default;
         std::darray<path_tracer::placement>                     placements = default;
         std::darray<path_tracer::gpu_light>                     lights = default;
@@ -546,7 +573,9 @@ namespace path_tracer {
         GLT::render::camera                                     view_camera = default;
         std::math::mat4x3                                       camera_world = default;
         GLT::render::post_process                               camera_post = default;          // the active camera's post_process (or the defaults)
+        GLT::render::feature_host                               features = GLT::render::feature_host::make();   // what plugins add
         std::math::vec3<f64>                                    eye_world = default;            // where the camera is in the world
+        GLT::wind::shader_field                                 wind = default;                 // the world's wind, seen from the camera
         std::option<path_tracer::medium>                        camera_medium = std::none;      // the water the camera is under
         std::option<path_tracer::water_level>                   water_near_eye = std::none;     // the nearest body of water's
         std::option<std::math::vec3<f64>>                       caustics_seen = std::none;      // last frame's map: its corner (x, z) and the level (y)
@@ -812,7 +841,7 @@ namespace path_tracer {
             // data by address; metering and finishing read the images
             mut vk::bindless<GLT::platform::vulkan> table = vk::bindless<GLT::platform::vulkan>::make(made,
                 vk::bindless_options{ .sampled_images = 4096, .storage_images = 16, .samplers = 16 })?;
-            std::array<vk::set_binding, 8> trace_bindings = [
+            std::array<vk::set_binding, 9> trace_bindings = [
                 vk::set_binding{ .binding = 0, .kind = vk::VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, .stages = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR },
                 vk::set_binding{ .binding = 1, .kind = vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR },
                 vk::set_binding{ .binding = 2, .kind = vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR },
@@ -821,6 +850,7 @@ namespace path_tracer {
                 vk::set_binding{ .binding = 5, .kind = vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR },
                 vk::set_binding{ .binding = 6, .kind = vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR },
                 vk::set_binding{ .binding = 7, .kind = vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR },
+                vk::set_binding{ .binding = 8, .kind = vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR },
             ];
             vk::set_layout<GLT::platform::vulkan> trace_set = vk::set_layout<GLT::platform::vulkan>::make(made, trace_bindings.as_span())?;
             std::array<u64, 2> trace_sets = [table.layout(), trace_set.handle()];
@@ -1118,12 +1148,15 @@ namespace path_tracer {
         // The meshes the main thread found new, changed or gone since the last frame
         void sync_meshes(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s) mut {
 
+            bool shown_anew = reset;
             if (reset) {
+                reading = std::hash_map<std::ecs::entity, u64>::with_capacity(16);
                 s.meshes = std::hash_map<std::ecs::entity, path_tracer::gpu_mesh>::with_capacity(64);
                 s.unbuilt.clear();
                 reset = false;
             }
             for (std::ecs::entity e : removals) {
+                reading.remove(e);
                 s.meshes.remove(e);
                 mut usize i = 0;
                 while (i < s.unbuilt.length()) {
@@ -1132,24 +1165,42 @@ namespace path_tracer {
             }
             removals.clear();
             mut u64 made_triangles = 0;
-            for (path_tracer::upload& u : geometry_uploads) {
-                s.mesh_serial += 1;
-                match (path_tracer::make_mesh(g, *u.data, s.mesh_serial)) {
-                    std::ok(mesh) => {
-                        made_triangles += mesh.triangles;
-                        s.meshes.insert(u.entity, move mesh);
-                        if (!s.unbuilt.contains(u.entity)) { s.unbuilt.push(u.entity); }
-                    },
-                    std::error(why) => {
-                        s.meshes.remove(u.entity);
-                        mut bool told = false;
-                        for (std::ecs::entity w : warned) { if (w == u.entity) { told = true; } }
-                        if (!told) {
-                            std::log::info(f"path tracer: {u.entity} isn't traced: {why.as_str()}");
-                            warned.push(u.entity);
+            // what the mesh thread has read since the last frame, unless its entity is gone or got another geometry
+            mut std::darray<path_tracer::mesh_read> arrived = default;
+            match (mut from_reader) {
+                std::some(r) => {
+                    while (true) {
+                        match (r.try_receive()) {
+                            std::ok(one) => arrived.push(move one),
+                            std::error(_) => break,
                         }
-                    },
+                    }
+                },
+                std::none => {},
+            }
+            for (path_tracer::mesh_read& one : arrived) {
+                bool wanted = match (reading.get(one.entity)) {
+                    std::some(number) => number == one.number,
+                    std::none => false,
+                };
+                if (!wanted) { continue; }
+                reading.remove(one.entity);
+                s.mesh_serial += 1;
+                made_triangles += keep_mesh(mut s, one.entity, match (one.data) {
+                    std::ok(data) => path_tracer::upload_mesh(g, data, s.mesh_serial),
+                    std::error(why) => std::error(why.clone()),
+                });
+            }
+            for (path_tracer::upload& u : geometry_uploads) {
+                // a big one beside another renderer's frames (a terrain tile that streams in) is read on the mesh thread:
+                // until it is there, the rays meet what the entity had
+                if (hosted && !shown_anew && (*u.data).get_element_count() >= path_tracer::read_beside_from) {
+                    read_beside(u);
+                    continue;
                 }
+                reading.remove(u.entity);
+                s.mesh_serial += 1;
+                made_triangles += keep_mesh(mut s, u.entity, path_tracer::make_mesh(g, *u.data, s.mesh_serial));
             }
             // many at once (a world shown anew, a lot of meshes changed in one frame): their structures are all built
             // in this frame, which shows as a long one
@@ -1157,6 +1208,61 @@ namespace path_tracer {
                 std::log::info(f"path tracer: {geometry_uploads.length()} meshes with {made_triangles} triangles made for the rays in one frame");
             }
             geometry_uploads.clear();
+        }
+
+
+        // `made` as the mesh of `e` from now on, its structures to be built; its triangles. Without one `e` isn't traced
+        // (the log says why, once)
+        u64 keep_mesh(mut path_tracer::render_state& s, std::ecs::entity e, std::result<path_tracer::gpu_mesh, std::string> made) mut {
+
+            match (move made) {
+                std::ok(mesh) => {
+                    u64 triangles = mesh.triangles;
+                    s.meshes.insert(e, move mesh);
+                    if (!s.unbuilt.contains(e)) { s.unbuilt.push(e); }
+                    return triangles;
+                },
+                std::error(why) => {
+                    s.meshes.remove(e);
+                    mut bool told = false;
+                    for (std::ecs::entity w : warned) { if (w == e) { told = true; } }
+                    if (!told) {
+                        std::log::info(f"path tracer: {e} isn't traced: {why.as_str()}");
+                        warned.push(e);
+                    }
+                    return 0;
+                },
+            }
+        }
+
+
+        // Has the mesh thread read the geometry of `u` (made when the first one comes)
+        void read_beside(path_tracer::upload& u) mut {
+
+            if (reader.is_none()) {
+                reader = std::some(std::thread_pool::make(std::thread_pool::options{ .threads = 1, .name = "ray meshes" }));
+                std::channel<path_tracer::mesh_read> channel = std::channel<path_tracer::mesh_read>::unbounded();
+                to_renderer = std::some(channel.sender());
+                from_reader = std::some(channel.receiver());
+            }
+            reads += 1;
+            u64 number = reads;
+            std::ecs::entity e = u.entity;
+            reading.insert(e, number);
+            std::shared_ptr<GLT::render::geometry_data> data = u.data.clone();
+            std::channel_sender<path_tracer::mesh_read> to = match (to_renderer) {
+                std::some(sender) => sender.clone(),
+                std::none => return,
+            };
+            match (mut reader) {
+                std::some(pool) => {
+                    pool.spawn([move data, move to, e, number]() {
+                        std::trace::zone traced = std::trace::begin("tracer: read mesh");
+                        _ = to.send(path_tracer::mesh_read{ .entity = e, .number = number, .data = path_tracer::read_mesh(*data) });
+                    }).detach();
+                },
+                std::none => {},
+            }
         }
 
 
@@ -1308,6 +1414,25 @@ namespace path_tracer {
             s.frame_seconds = frame_delta.clamp(0.0, 0.25);
             usize finish = if (hosted) { 0 } else { path_tracer::finish_for(g, mut s, f.format)? };
 
+            // the render features (hosted: the host's, set_published)
+            if (!hosted) { path_tracer::ready_spares(g, mut s, f.commands)?; }
+            if (!hosted && !features.is_empty()) {
+                f32 near = view_camera.near.max(0.001);
+                mut std::math::mat4 projection = std::math::perspective(view_camera.vertical_fov,
+                    cast::round<f32>(f.width.max(1)) / cast::round<f32>(f.height.max(1)), near, view_camera.far.max(near * 2.0));
+                projection.c1.y = -projection.c1.y;                     // Vulkan's clip space has y down
+                mut std::math::mat4x3 rotation = camera_world;
+                rotation.c3 = std::math::vec3::make(0.0, 0.0, 0.0);
+                std::option<(std::math::vec3, std::math::vec3)> sun = if (sun_light >= 0) {
+                    path_tracer::gpu_light& l = lights[cast::truncate<usize>(cast<i64>(sun_light))];
+                    std::some((-std::math::vec3::make(l.direction_kind.x, l.direction_kind.y, l.direction_kind.z),
+                        std::math::vec3::make(l.color_intensity.x, l.color_intensity.y, l.color_intensity.z)))
+                } else { std::none };
+                features.record(g, f.commands, f.slot, GLT::render::feature_frame_of(rotation, projection, eye_world, sun, f.width, f.height, elapsed,
+                    frame_delta, frames_drawn))?;
+            }
+            if (!hosted) { s.published = features.published(); }
+
             // a new sky
             match (std::take(mut new_sky)) {
                 std::some(sky) => {
@@ -1354,9 +1479,10 @@ namespace path_tracer {
                             .fallback = fb.clone(),
                             .frame = frames_drawn,
                         };
+                        std::trace::zone traced = std::trace::begin("tracer: instances");
                         mut std::result<void, std::string> done = path_tracer::prepare_instances(g, mut s, mut ictx, placements.as_span());
                         if (done.is_ok()) { done = path_tracer::prepare_background(g, mut s, mut ictx, background_material.clone(), background_size); }
-                        if (s.background_pending) { restart = true; }   // a new background: the image starts again
+                        if (s.background_pending && !s.sky_lights) { restart = true; }   // a new background: the image starts again (a sky goes on)
                         match (s.preview.clone()) {
                             std::some(job) => {
                                 if (done.is_ok()) {
@@ -1378,10 +1504,13 @@ namespace path_tracer {
             texture_uploads = std::some(move uploads);
             (move prepared)?;
             path_tracer::drop_idle_textures(mut s, frames_drawn);
-            path_tracer::record_deforms(g, mut s, f.commands, s.slots[at].globals.address())?;
-            path_tracer::record_emissions(g, mut s, f.commands, s.slots[at].globals.address(), frames_drawn)?;
-            path_tracer::record_particles(g, mut s, f.commands, particle_list.as_span())?;
-            path_tracer::record_scene(g, mut s, f.commands)?;
+            {
+                std::trace::zone traced = std::trace::begin("tracer: moved meshes and scene");
+                path_tracer::record_deforms(g, mut s, f.commands, s.slots[at].globals.address())?;
+                path_tracer::record_emissions(g, mut s, f.commands, s.slots[at].globals.address(), frames_drawn)?;
+                path_tracer::record_particles(g, mut s, f.commands, particle_list.as_span())?;
+                path_tracer::record_scene(g, mut s, f.commands)?;
+            }
             match (preview_instance) {
                 std::some(instance) => {
                     path_tracer::record_shape_builds(g, mut s, f.commands)?;
@@ -1391,9 +1520,15 @@ namespace path_tracer {
                 std::none => { s.preview = std::none; },
             }
 
-            write_frame(g, mut s, path_tracer::traced_pixels(f.width.max(1), settings.render_scale),
-                path_tracer::traced_pixels(f.height.max(1), settings.render_scale))?;
-            if (!hosted) { frame_graph.begin_frame(); }
+            {
+                std::trace::zone traced = std::trace::begin("tracer: frame data");
+                write_frame(g, mut s, path_tracer::traced_pixels(f.width.max(1), settings.render_scale),
+                    path_tracer::traced_pixels(f.height.max(1), settings.render_scale))?;
+            }
+            if (!hosted) {
+                path_tracer::record_scene_views(g, mut s, f.commands, mut features);
+                frame_graph.begin_frame();
+            }
             return std::ok(finish);
         }
 
@@ -1552,9 +1687,11 @@ namespace path_tracer {
             GLT::render::environment env = environment.clone().value_or(GLT::render::environment{});
             bool cube_sky = (env.sky == GLT::render::sky_kind::provided && sky_provided)
                 || (env.sky == GLT::render::sky_kind::material && s.background_active && environment.is_some());
-            std::math::vec3 above = if (environment.is_some()) { env.ambient_above * env.ambient_intensity }
+            // (a sky material is all the light there is around)
+            bool own_light = cube_sky && env.sky == GLT::render::sky_kind::material && s.sky_lights;
+            std::math::vec3 above = if (own_light) { std::math::vec3::zero() } else if (environment.is_some()) { env.ambient_above * env.ambient_intensity }
                 else { std::math::vec3::make(0.03, 0.035, 0.045) };
-            std::math::vec3 below = if (environment.is_some()) { env.ambient_below * env.ambient_intensity }
+            std::math::vec3 below = if (own_light) { std::math::vec3::zero() } else if (environment.is_some()) { env.ambient_below * env.ambient_intensity }
                 else { std::math::vec3::make(0.03, 0.035, 0.045) };
             std::math::radians half_sun = std::math::deg(env.sun_size * 0.5);
             std::math::vec4 clear = view_camera.clear_color;
@@ -1573,7 +1710,7 @@ namespace path_tracer {
                 .camera_world = std::math::vec4::make(cast::round<f32>(in_tile.x), cast::round<f32>(in_tile.y), cast::round<f32>(in_tile.z), 0.0),
                 .camera_tile = std::math::vec4::make(cast::round<f32>(tile.x), cast::round<f32>(tile.y), cast::round<f32>(tile.z), 0.0),
                 .ambient_above = std::math::vec4::make(above.x, above.y, above.z, if (cube_sky) { 1.0 } else { 0.0 }),
-                .ambient_below = std::math::vec4::make(below.x, below.y, below.z, 0.0),
+                .ambient_below = std::math::vec4::make(below.x, below.y, below.z, if (own_light) { env.fog_sky.clamp(0.0, 1.0) } else { 0.0 }),
                 .sky_color = if (cube_sky) { std::math::vec4::make(0.0, 0.0, 0.0, 1.0) } else { clear },
                 .sun = std::math::vec4::make(std::math::cos(half_sun), env.sun_brightness, cast::round<f32>(sun_light),
                     std::math::tan(half_sun)),
@@ -1609,8 +1746,8 @@ namespace path_tracer {
 
             // The history starts again when what things look like changed (materials, surroundings, settings, the view,
             // the size). It follows the surfaces when only where things are changed: a pixel whose surface moved keeps
-            // `history_frames` (an older one lags), one whose surface stood still many more while the camera or the
-            // lights move, everything up to the limit while nothing does; then tracing stops
+            // `history_frames` (an older one lags), one whose surface stood still many more while the camera, the
+            // lights or a sky material move, everything up to the limit while nothing does; then tracing stops
             mut path_tracer::frame_data looks = data;
             looks.fog.x = env.fog_height;           // (where it is, not where it is from the camera)
             looks.camera_to_world = default;
@@ -1635,6 +1772,7 @@ namespace path_tracer {
             restart = false;
             bool camera_moved = camera_now != camera_seen;
             bool lights_moved = lights_hash != lights_seen;
+            bool sky_moved = s.sky_lights && s.sky_time != elapsed;     // (may have changed: its code reads the time)
             bool things_moved = s.motion_hash != places_seen || !s.deform_jobs.is_empty() || !particle_list.is_empty();
             look = look_now;
             camera_seen = camera_now;
@@ -1642,12 +1780,23 @@ namespace path_tracer {
             places_seen = s.motion_hash;
             u32 frame_limit = (limit / samples).max(1);
             u32 short_history = settings.history_frames.clamp(1, 128);
-            u32 still_cap = if (lights_moved) { short_history } else if (camera_moved) { (short_history * 4).min(frame_limit) } else { frame_limit };
+            u32 still_cap = if (lights_moved) { short_history } else if (camera_moved || sky_moved) { (short_history * 4).min(frame_limit) } else { frame_limit };
             history_length = if (starts) { 0 } else { history_length.min(still_cap) };
-            s.trace = starts || camera_moved || lights_moved || things_moved || history_length < frame_limit;
+            s.trace = starts || camera_moved || lights_moved || sky_moved || things_moved || history_length < frame_limit;
             data.accumulated = history_length;
             data.frame = traced_frames;
             data.time = elapsed;
+            s.sky_time = elapsed;
+            s.sky_camera_world = data.camera_world;
+            s.sky_camera_tile = data.camera_tile;
+            s.sky_to_sun = default;
+            s.sky_sunlight = default;
+            if (sun_light >= 0) {
+                path_tracer::gpu_light& l = lights[cast::truncate<usize>(cast<i64>(sun_light))];
+                s.sky_to_sun = std::math::vec4::make(-l.direction_kind.x, -l.direction_kind.y, -l.direction_kind.z, 1.0);
+                s.sky_sunlight = std::math::vec4::make(l.color_intensity.x, l.color_intensity.y, l.color_intensity.z, 0.0);
+            }
+            data.wind = wind;           // (as the time: what moves with it doesn't start the image again)
             data.eye_motion = std::math::vec4::make(eye_moved.x, eye_moved.y, eye_moved.z, 0.0);
             s.view_projection = projection * std::math::affine_inverse(rotation.to_mat4());
             s.history = path_tracer::history_settings{
@@ -1736,6 +1885,7 @@ namespace path_tracer {
             // and last frame's map relative to this frame's camera
             match (water_near_eye) {
                 std::some(water) => {
+                    data.water_level = cast::round<f32>(water.level - eye_world.y);
                     if (settings.caustics && sun_light >= 0 && water.caustics > 0.0) {
                         if (s.caustic_maps.length() != 2) {
                             for (u32 i : 0..2) {
@@ -1758,7 +1908,8 @@ namespace path_tracer {
                         f32 rays_side = path_tracer::caustics_extent * path_tracer::caustics_spread;
                         f64 middle_x = corner.x + extent * 0.5 - cast<f64>(bent.x / sink * 5.0);
                         f64 middle_z = corner.z + extent * 0.5 - cast<f64>(bent.z / sink * 5.0);
-                        f32 per_side = cast::round<f32>(path_tracer::caustics_photons) / rays_side * cast::round<f32>(cell);
+                        u32 photons = cast::truncate<u32>(cast::round<f32>(path_tracer::caustics_photons) * lighting.caustics_detail.clamp(0.25, 1.0) + 0.5);
+                        f32 per_side = cast::round<f32>(photons) / rays_side * cast::round<f32>(cell);
                         data.caustics_area = std::math::vec4::make(cast::round<f32>(corner.x - eye_world.x), cast::round<f32>(corner.z - eye_world.z),
                             path_tracer::caustics_extent, cast::round<f32>(water.level - eye_world.y));
                         data.caustics_rays = std::math::vec4::make(cast::round<f32>(middle_x - eye_world.x) - rays_side * 0.5,
@@ -1766,7 +1917,7 @@ namespace path_tracer {
                         usize now = cast<usize>(s.parity % 2);
                         data.caustics = s.caustic_maps[now].address();
                         data.caustics_size = path_tracer::caustics_texels;
-                        data.caustics_photons = path_tracer::caustics_photons;
+                        data.caustics_photons = photons;
                         data.caustics_strength = water.caustics;
                         match (caustics_seen) {
                             std::some(seen) => {

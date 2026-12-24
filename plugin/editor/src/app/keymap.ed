@@ -65,6 +65,7 @@ namespace GLT::editor {
         list.push(GLT::editor::action::undo);
         list.push(GLT::editor::action::redo);
         list.push(GLT::editor::action::toggle_recording);
+        list.push(GLT::editor::action::catch_spikes);
         list.push(GLT::editor::action::save_world);
         list.push(GLT::editor::action::play);
         list.push(GLT::editor::action::pause);
@@ -95,6 +96,7 @@ namespace GLT::editor {
             GLT::editor::action::undo => "Undo",
             GLT::editor::action::redo => "Redo",
             GLT::editor::action::toggle_recording => "Record trace",
+            GLT::editor::action::catch_spikes => "Catch spikes",
             GLT::editor::action::save_world => "Save world",
             GLT::editor::action::play => "Play / Stop",
             GLT::editor::action::pause => "Pause",
@@ -124,6 +126,7 @@ namespace GLT::editor {
             GLT::editor::action::undo => "Takes back the last edit of the edited world (any panel's, the gizmo's, ...), or the Mesh editor's when it is focused",
             GLT::editor::action::redo => "Does the last edit taken back again",
             GLT::editor::action::toggle_recording => "Starts or stops recording what the engine does (the Profiler window shows it)",
+            GLT::editor::action::catch_spikes => "Starts or stops catching the frames that take too long, into a file at once (the Profiler window shows them)",
             GLT::editor::action::save_world => "Writes the world file and every region whose entities changed (the world plugin saves)",
             GLT::editor::action::play => "Plays a copy of the edited world in the View, or stops it (the edited world stays as it was)",
             GLT::editor::action::pause => "Pauses the played world or lets it go on",
@@ -243,6 +246,7 @@ namespace GLT::editor {
                         .shift = true
                     },
                     GLT::editor::action::toggle_recording => GLT::editor::key_chord(std::windowing::key::f9, false),
+                    GLT::editor::action::catch_spikes => GLT::editor::chord{ .key = std::windowing::key::f9, .shift = true },
                     GLT::editor::action::save_world => GLT::editor::key_chord(std::windowing::key::s, true),
                     GLT::editor::action::play => GLT::editor::key_chord(std::windowing::key::f5, false),
                     GLT::editor::action::pause => GLT::editor::key_chord(std::windowing::key::f6, false),

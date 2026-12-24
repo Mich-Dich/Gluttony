@@ -18,6 +18,8 @@ import animation::graph;
 import animation::ik;
 import procmesh::component;
 import script::graph;
+import wind::wind;
+import wind::force;
 
 
 
@@ -56,6 +58,8 @@ namespace GLT::game {
         GLT::render::register_follow(mut world);
         GLT::procmesh::register_components(mut world);
         GLT::render::register_particles(mut world);
+        GLT::wind::register_wind(mut world);
+        GLT::wind::register_force(mut world);
         GLT::animation::register_components(mut world);
         GLT::animation::register_graph_components(mut world);
         GLT::animation::register_ik_components(mut world);

@@ -1,0 +1,161 @@
+import std;
+import engine::render::scene;
+import engine::render::material;
+import engine::prefab::prefab;
+import engine::world::naming;
+import engine::world::space;
+import weather;
+
+
+
+namespace sky {
+
+    // CONSTANTS =======================================================================================================
+
+    // The quads of each kind of fall_shown when it falls hardest
+    private compile_time std::array<u32, 4> shown_counts = [24000, 30000, 900, 5000];
+
+    // TYPES ===========================================================================================================
+
+    // A corner of a drop's quad. The materials place it: the position only gives the mesh its bounds
+    private struct fall_vertex {
+
+        std::math::vec3                             position = default;
+        std::math::vec3                             normal = std::math::vec3::make(0.0, 1.0, 0.0);
+        std::math::vec4                             color = default;        // four random numbers, the drop's own
+        std::math::vec2                             uv = default;           // which corner
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // `count` quads, each with random numbers of its own
+    private std::shared_ptr<GLT::render::geometry_data> drops_mesh(u32 count) {
+
+        mut std::darray<sky::fall_vertex> vertices = default;
+        mut std::darray<u32> indices = default;
+        vertices.reserve(cast<usize>(count) * 4);
+        indices.reserve(cast<usize>(count) * 6);
+        mut u32 state = 0x9e3779b9;
+        for (u32 n : 0..count) {
+            mut std::array<f32, 4> random = [0.0, 0.0, 0.0, 0.0];
+            for (usize i : 0..4) {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                random[i] = cast::round<f32>(state >> 8) / 16777216.0;
+            }
+            // (the last number says from which share on the drop is there: the mesh's own order, so every share is spread evenly)
+            std::math::vec4 own = std::math::vec4::make(random[0], random[1], random[2], (cast::round<f32>(n) + 0.5) / cast::round<f32>(count));
+            u32 first = cast::truncate<u32>(vertices.length());
+            for (u32 corner : 0..4) {
+                f32 x = if ((corner & 1) != 0) { 1.0 } else { 0.0 };
+                f32 y = if ((corner & 2) != 0) { 1.0 } else { 0.0 };
+                vertices.push(sky::fall_vertex{
+                    .position = (std::math::vec3::make(own.x, own.y, own.z) - std::math::vec3::splat(0.5)) * cast::round<f32>(sky::fall_repeats)
+                        + std::math::vec3::make(x, y, 0.0),
+                    .color = own,
+                    .uv = std::math::vec2::make(x, y)
+                });
+            }
+            indices.push(first); indices.push(first + 1); indices.push(first + 3);
+            indices.push(first); indices.push(first + 3); indices.push(first + 2);
+        }
+        return GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, vertices.as_span(), indices.as_span());
+    }
+
+
+    // The entity that shows falling things of `kind`; made or removed as it is `wanted`, at `eye`
+    private void keep_shown(mut std::ecs::world& world, u32 kind, bool wanted, std::math::vec3 eye) {
+
+        mut std::option<std::ecs::entity> found = std::none;
+        world.each([mut &found, kind](std::ecs::entity e, sky::fall_shown& s) {
+            if (s.kind == kind) { found = std::some(e); }
+        });
+        match (found) {
+            std::some(e) => {
+                if (!wanted) {
+                    world.destroy(e);
+                    return;
+                }
+                world.get_mut<GLT::render::transform>(e).world = std::math::mat4x3::translation(eye);
+                // (a copied world has the entity without its mesh)
+                if (world.find<GLT::render::geometry>(e).is_none()) {
+                    world.add(e, GLT::render::geometry{ .data = sky::drops_mesh(sky::shown_counts[cast<usize>(kind)]) });
+                }
+            },
+            std::none => {
+                if (!wanted) { return; }
+                std::array<std::static_str, 4> names = ["Rain", "Snow", "Rain far off", "Rain splashes"];
+                world.spawn(
+                    GLT::render::transform{ .world = std::math::mat4x3::translation(eye) },
+                    GLT::world::name{ .text = std::string::from(names[cast<usize>(kind)]) },
+                    sky::fall_shown{ .kind = kind },
+                    GLT::prefab::made_at_run_time{},
+                    GLT::prefab::backdrop{},
+                    GLT::render::geometry{ .data = sky::drops_mesh(sky::shown_counts[cast<usize>(kind)]) },
+                    GLT::render::material{
+                        .asset = std::string::from(if (kind == 3) { sky::splash_name } else { sky::falling_name }),
+                        .overrides = std::darray<GLT::render::parameter_override>::from([
+                            GLT::render::parameter_override{ .name = std::string::from("kind"), .value = GLT::render::parameter_value::number(cast::round<f32>(kind)) }])
+                    });
+            },
+        }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void fall_on(mut sky::falling& f, sky::conditions& w, std::math::vec3 wind, f64 seconds) {
+
+        f.rain = w.rain.max(0.0);
+        f.snow = w.snow.max(0.0);
+        // drizzle falls at 3 m/s, a cloudburst's drops at 9 (they are larger), snow at about 1
+        f32 drops = 3.0 + 6.0 * std::math::pow((f.rain / 35.0).clamp(0.0, 1.0), 0.35);
+        f32 flakes = 1.1;
+        f32 amount = (f.rain + f.snow).max(1.0e-3);
+        mut f32 falling_at = (drops * f.rain + flakes * f.snow) / amount;
+        if (f.rain + f.snow < sky::least_fall) { falling_at = drops; }
+        // the wind near the ground takes them along, at most to 60 degrees from upright (a cover seen flatter says little)
+        mut std::math::vec3 slope = std::math::vec3::make(wind.x, 0.0, wind.z) * (0.75 / falling_at);
+        f32 steep = std::math::length(slope);
+        if (steep > 1.73) { slope = slope * (1.73 / steep); }
+        std::math::vec3 way = std::math::vec3::make(slope.x, -1.0, slope.z);
+        f32 longer = std::math::length(way);
+        f.direction = way / longer;
+        for (usize i : 0..4) { f.drops[i].speed = drops * longer * (0.76 + 0.16 * cast::round<f32>(i)); }
+        for (usize i : 0..2) { f.flakes[i].speed = flakes * longer * (0.8 + 0.4 * cast::round<f32>(i)); }
+        std::math::vec3<f64> repeats = std::math::vec3<f64>::splat(sky::fall_repeats);
+        std::math::vec3<f64> along = f.direction.to<f64>();
+        for (mut sky::fall_layer& l : f.drops) {
+            l.gone = l.gone + along * (cast<f64>(l.speed) * seconds);
+            l.gone = l.gone - std::math::floor(l.gone / repeats) * repeats;
+        }
+        for (mut sky::fall_layer& l : f.flakes) {
+            l.gone = l.gone + along * (cast<f64>(l.speed) * seconds);
+            l.gone = l.gone - std::math::floor(l.gone / repeats) * repeats;
+        }
+        f.clock += seconds;
+        if (f.clock >= 4096.0) { f.clock -= 4096.0; }
+    }
+
+
+    void show_fall(mut std::ecs::world& world, sky::falling& f) {
+
+        std::option<std::ecs::entity> camera = GLT::render::view_camera(mut world);
+        std::math::vec3 eye = match (camera) {
+            std::some(e) => match (world.find<GLT::render::transform>(e)) {
+                std::some(t) => GLT::world::frame_of(world, e).to_world(t.world.c3).at.to<f32>(),
+                std::none => std::math::vec3::zero(),
+            },
+            std::none => std::math::vec3::zero(),
+        };
+        bool seen = camera.is_some();
+        sky::keep_shown(mut world, 0, seen && f.rain >= sky::least_fall, eye);
+        sky::keep_shown(mut world, 1, seen && f.snow >= sky::least_fall, eye);
+        sky::keep_shown(mut world, 2, seen && f.rain >= 1.0, eye);
+        sky::keep_shown(mut world, 3, seen && f.rain >= sky::least_fall, eye);
+    }
+
+
+    bool falls(sky::falling& f) { return f.rain >= sky::least_fall || f.snow >= sky::least_fall; }
+
+}

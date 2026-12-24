@@ -5,7 +5,8 @@
 // ones do, so smooth areas blur and edges in the light stay. Each step filters the variance too (by the squared
 // weights), so the next step trusts the filtered light more. Steps 1, 2, 4, 8 cover 61 pixels.
 // The last step (`last`) puts the image together: the filtered light (the history itself, over the albedo, once it
-// holds `fade_to` frames: a converged image needs no blur) times the albedo, plus what the first surface sends itself.
+// holds `fade_to` frames: a converged image needs no blur) times the albedo (and how much of the surface shows between
+// the specks before it: rain, snow), plus what the first surface and the specks send themselves.
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -89,5 +90,5 @@ void main() {
     vec4 a = imageLoad(albedo, at);
     vec3 light = mix(filtered, raw.rgb / max(a.rgb, vec3(1e-3)), smoothstep(pc.fade_from, pc.fade_to, raw.a));
     vec3 own = imageLoad(emitted, at).rgb;
-    imageStore(lit, at, vec4((a.a > 0.0 ? light * a.rgb : vec3(0.0)) + own, raw.a));
+    imageStore(lit, at, vec4((a.a > 0.0 ? light * a.rgb * a.a : vec3(0.0)) + own, raw.a));
 }

@@ -3,6 +3,8 @@ import std;
 import engine::platform::window_types;
 import engine::render::scene;
 import engine::render::material;
+import engine::render::feature_host;
+import engine::wind::wind;
 import engine::plugin_system::i_renderer;
 
 
@@ -92,9 +94,16 @@ namespace forward_plus {
     compile_time u32                                                shadow_culling = 1;
 
     compile_time u32                                                traced_caustics_flag = 4;                               // frame_globals.traced_flags: the traced sun holds the caustics (TRACED_CAUSTICS)
-    compile_time u64                                                shadow_globals_stride = 1024;                           // a shadow view's frame_globals in the slot's buffer (at least its size)                                    // instance_constants.depth of a shadow view's culling                                      // the bloom chain's mip levels (fewer on small images)
+    compile_time u64                                                shadow_globals_stride = 2304;                           // a shadow view's frame_globals in the slot's buffer (at least its size)                                    // instance_constants.depth of a shadow view's culling                                      // the bloom chain's mip levels (fewer on small images)
+
+    compile_time usize                                              water_ripples = 64;                                    // frame_globals.water_ripples: the water's ripples (for its caustics)
 
     compile_time usize                                              water_waves = 16;                                      // frame_globals.water_waves: the largest waves of the water nearest the camera
+
+    compile_time u32                                                sky_cube_size = 64;                                    // the cube a sky material's light is taken from, texels a side
+    compile_time u32                                                sky_blurred_size = 32;                                 // its blurred copy, and how many mips that has (the last as rough as it gets)
+    compile_time u32                                                sky_blurred_mips = 5;
+    compile_time u32                                                sky_around_size = 8;
 
     compile_time u64                                                exposure_bytes = 1040;                                 // shader/post.glsl's exposure_data
 
@@ -102,7 +111,7 @@ namespace forward_plus {
 
     // TYPES ===========================================================================================================
 
-    // The frame's data as the shaders read it (shader/common.glsl, frame_data): 880 bytes, laid out as std430
+    // The frame's data as the shaders read it (shader/common.glsl, frame_data): 2144 bytes, laid out as std430
     @std::layout{ .no_implicit_padding = true }
     @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
     struct frame_globals {
@@ -132,7 +141,7 @@ namespace forward_plus {
         u32                                                         shadow_count = 0;
         std::padding<12>                                            shadow_pad = default;       // the vec4s below start at 400 (std430: 16 bytes apart)
         std::math::vec4                                             ambient_below = default;    // the ambient light from below (`ambient`: from above)
-        std::math::vec4                                             sky = default;              // x: 1 when the sky cube is drawn (0: the clear colour)
+        std::math::vec4                                             sky = default;              // x: 1 when a sky is drawn (0: the clear colour), y: 1 when it lights the world (a sky material), z: how strongly, w: how much of the fog's colour is its light
         std::math::vec4                                             camera_world = default;
         std::math::vec4                                             camera_tile = default; 
         std::math::vec4                                             sun = default;              // cos of the disc's half size, its brightness, its light (-1: none)
@@ -143,14 +152,30 @@ namespace forward_plus {
         std::math::vec4                                             water_area = default;       // its square's center relative to the camera (x, z), half its side
         std::math::vec4                                             water_absorption = default; // rgb per meter
         std::math::vec4                                             water_scatter = default;    // rgb: the colour of deep water
-        std::math::vec4                                             water_shape = default;      // the crests' lean (chop), how many water_waves, the sum of their heights
+        std::math::vec4                                             water_shape = default;      // the crests' lean (chop), how many water_waves, the sum of their heights,
+                                                                                                // how many water_ripples
         std::array<std::math::vec4, forward_plus::water_waves>      water_waves = default;      // n.x, n.z (radians per meter), height (m), phase at the camera (rad)
+        std::array<std::math::vec4, forward_plus::water_ripples>    water_ripples = default;    // the same of its ripples
+        std::math::vec4                                             water_stirred = default;    // the stirred water's square: its center relative to the camera (x, z),
+                                                                                                // its side (m), 1 when there is any
         u64                                                         traced = 0;                 // the path tracer's lighting texels, traced_width x traced_height (path_tracer::lighting_request)
         u32                                                         traced_flags = 0;           // path_tracer::lighting_* it holds (0: none)
         u32                                                         traced_width = 0;           // its texels across (the drawn width, or a share of it: traced_resolution)
         f32                                                         traced_reach = 0.0;         // with traced caustics: how far from the camera (x or z, m) they reach
         u32                                                         traced_height = 0;          // its texels down
-        std::padding<8>                                             end_pad = default;          // std430 rounds the block up to its vec4s: 16 bytes
+        u32                                                         water_stirred_image = 0;    // the stirred water's texture in the table, and its sampler
+        u32                                                         water_stirred_sampling = 0;
+        GLT::wind::shader_field                                     wind = default;             // the world's wind (the contract's wind_at)
+    }
+
+
+    // A scene view a render feature asked for (GLT::render::scene_view), drawn this frame
+    struct drawn_view {
+
+        rg::texture                                                 target;                     // the feature's image: distances in meters
+        u32                                                         texels = 1;
+        f32                                                         range = 1.0;                // the meters it sees
+        u32                                                         view = 0;                   // its place in render_state::shadows
     }
 
 
@@ -384,19 +409,29 @@ namespace forward_plus {
 
         rg::texture                                                 atlas = default;
         rg::texture                                                 occlusion = default;
+        rg::texture                                                 front = default;            // the depth of the nearest blended surface that writes depth (far: none)
         std::option<rg::texture>                                    background = std::none;     // the background's cube, when it is the sky
+        std::option<rg::texture>                                    sky_blurred = std::none;    // a sky material's light, blurred by roughness (its mips)
+        std::option<rg::texture>                                    sky_around = std::none;     // and what a dull surface facing each way gets of it
     }
 
 
-    // The push constants of the background's drawing into its cube (core's GLT::render::background_bake_main): the
-    // parameter block's address and the texels along a face's side. 16 bytes
-    @std::layout{ .no_implicit_padding = true }
-    @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
-    struct background_constants {
+    // The push constants of shader/sky_light.comp: 16 bytes
+    struct sky_light_constants {
 
-        u64                                                         block = 0;
-        u32                                                         size = 0;
-        std::padding<4>                                             pad = default;
+        u32                                                         size = 1;
+        f32                                                         roughness = 0.0;
+        f32                                                         source_size = 1.0;
+        u32                                                         samples = 1;
+    }
+
+
+    // The push constants of the sky's drawing (shader/sky.frag): the frame and a sky material's parameter block
+    struct sky_constants {
+
+        u64                                                         frame = 0;
+        u64                                                         material = 0;
+        std::array<u64, 2>                                          unused = default;           // (the draws' layout has 32 bytes)
     }
 
 
@@ -482,6 +517,9 @@ namespace forward_plus {
         std::option<vk::pipeline<GLT::platform::vulkan>>            shadow_clipped = std::none;
         // a blended material that writes depth (depth_write): its depth first, then `forward` where it is nearest
         std::option<vk::pipeline<GLT::platform::vulkan>>            blended_depth = std::none;
+        // the same depth into an image of its own, before anything is shaded (lighting_inputs.front): a water's
+        // surface is such a material, and what the forward pass draws behind it is in the water
+        std::option<vk::pipeline<GLT::platform::vulkan>>            front = std::none;
     }
 
 
@@ -568,6 +606,16 @@ namespace forward_plus {
         std::option<usize>                                          tangent_stream = std::none;
         std::option<usize>                                          joints_stream = std::none;
         std::option<usize>                                          weights_stream = std::none;
+    }
+
+
+    // A texture a render feature published, in the table: the host keeps the image, this which one the index is of
+    struct feature_image {
+
+        std::string                                 name = default;
+        u64                                         view = 0;
+        u64                                         generation = 0;
+        u32                                         index = 0;
     }
 
 
@@ -691,6 +739,7 @@ namespace forward_plus {
 
         u64                                                         pool = 0;
         bool                                                        pending = false;
+        u64                                                         recorded_ns = 0;            // the trace's clock when its frame was recorded
     }
 
 
@@ -797,6 +846,9 @@ namespace forward_plus {
         vk::pipeline<GLT::platform::vulkan>                         adapt;
         vk::pipeline<GLT::platform::vulkan>                         bloom_down;
         vk::pipeline<GLT::platform::vulkan>                         bloom_up;
+        vk::pipeline<GLT::platform::vulkan>                         sky_light;              // shader/sky_light.comp
+        vk::pipeline<GLT::platform::vulkan>                         scene_view;             // shader/scene_view.comp
+        u64                                                         sky_vertex = 0;         // shader/sky.vert, for the sky materials' pipelines
         vk::pipeline<GLT::platform::vulkan>                         ssao;                               // the ambient occlusion and its blur
         vk::pipeline<GLT::platform::vulkan>                         ssao_blur;
         vk::sampler<GLT::platform::vulkan>                          nearest;                            // texel reads (depth: no filtering)
@@ -818,13 +870,23 @@ namespace forward_plus {
         u64                                                         background_key = 0;                 // what the cube holds (0: nothing yet)
         usize                                                       background_pipeline = 0;            // the pipeline that draws it
         bool                                                        background_pending = false;         // to be drawn in this frame
+        // a sky material (domain = sky): its cube is drawn every frame, small, for the light it sends; the sky itself is
+        // drawn with the material's own code (a pipeline per variant)
+        bool                                                        sky_lights = false;
+        std::math::vec4                                             sky_to_sun = default;               // the first directional light, as sky_input has it
+        std::math::vec4                                             sky_sunlight = default;
+        std::hash_map<u64, forward_plus::variant_state>             sky_variant_of = std::hash_map<u64, forward_plus::variant_state>::with_capacity(4);
+        std::darray<vk::pipeline<GLT::platform::vulkan>>            sky_pipelines = default;
+        usize                                                       sky_pipeline = 0;
         bool                                                        background_active = false;          // the cube is the sky this frame
         vk::sampler<GLT::platform::vulkan>                          shadow_sampler;
         bool                                                        depth_clamp = false;                // the GPU clamps depth (shadow pipelines)
         std::option<vk::pipeline<GLT::platform::vulkan>>            sky = std::none;                    // the sky behind the surfaces (shader/sky.frag)
         std::option<vk::pipeline<GLT::platform::vulkan>>            particles = std::none;              // the particles after what is blended (shader/particle.vert/.frag)
         u32                                                         shadow_count = 0;                   // this frame's shadow views (each a phase of the culling)
-        std::darray<forward_plus::shadow_view>                      shadows = default;                  // this frame's shadow views
+        std::darray<forward_plus::shadow_view>                      shadows = default;                  // this frame's shadow views, then the features' scene views
+        u32                                                         atlas_count = 0;                    // how many of them are the atlas's
+        std::darray<forward_plus::drawn_view>                       scene_views = default;
         bool                                                        indirect_count = false;             // vkCmdDrawIndexedIndirectCount
         bool                                                        multi_draw = false;                 // several commands per indirect call
         // two-phase occlusion culling (with indirect counts): what was seen last frame is drawn first, a depth
@@ -854,6 +916,9 @@ namespace forward_plus {
         std::hash_map<std::ecs::entity, forward_plus::gpu_mesh>     meshes =
             std::hash_map<std::ecs::entity, forward_plus::gpu_mesh>::with_capacity(64);
         std::darray<forward_plus::gpu_mesh>                         shapes = default;                   // the previews' sphere, cube and plane
+        // what the render features published this frame, and the table's entries of it
+        std::darray<GLT::render::published_texture> published = default;
+        std::darray<forward_plus::feature_image>              feature_images = default;
         std::hash_map<u64, forward_plus::gpu_texture>               textures =
             std::hash_map<u64, forward_plus::gpu_texture>::with_capacity(32);
         std::darray<forward_plus::frame_slot>                       slots = default;

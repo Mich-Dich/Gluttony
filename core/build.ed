@@ -8,22 +8,14 @@ namespace build {
     compile_time void build(mut std::build::graph& graph) {
 
         graph.output_dir("../build/{name}/{mode}");
-        // the engine itself: a shared library, so that the program and the plugins share its code and its state
-        std::build::target core = graph.add_shared_library(std::build::edax_target{
-            .name = "core",
-            .root = "src/core.ed",
-            .modules = "src"
-        });
-        graph.output_dir(core, "../build/engine/{mode}");   // next to the program
-        graph.export_modules(core, "engine", "src");        // what other projects import as `engine::...`; plugins link `core`
-
-        // the program: starts it, runs it, stops it
-        std::build::target engine = graph.add_executable(std::build::edax_target{
+        // the engine: one program (its modules: src/core.ed). Its plugins link it, so they call its code and share its
+        // state, the one copy in the program that loads them
+        std::build::target engine = graph.add_plugin_host(std::build::edax_target{
             .name = "engine",
             .root = "src/entry_point.ed",
             .modules = "src"
         });
-        graph.link(engine, core);
+        graph.export_modules(engine, "engine", "src");      // what other projects import as `engine::...`; plugins link `engine`
 
         // what C and C++ scripts of a game plugin link: include/gluttony/script.h and script.hpp, and the list their
         // classes register in as the library is loaded (the game's code/build.ed links it)
@@ -34,7 +26,6 @@ namespace build {
 
         // Add all plugins in the plugins dir
         std::trace::build_options tracing = std::trace::read_options(mut graph);
-        tracing.apply(mut graph, core);
         tracing.apply(mut graph, engine);
         std::filesystem::relative_path plugins = std::filesystem::path::relative("../plugin");
         for (std::filesystem::walk_entry<std::filesystem::relative_path> entry : std::filesystem::walk(plugins,
@@ -181,6 +172,37 @@ namespace build {
         graph.add_test(std::build::edax_target{
             .name = "catalog_test",
             .root = "test/catalog_test.ed",
+            .modules = "src"
+        });
+
+        // render features on a software device without a window: the sources, a feature's textures and passes, what it
+        // publishes
+        graph.add_test(std::build::edax_target{
+            .name = "feature_test",
+            .root = "test/feature_test.ed",
+            .modules = "src"
+        });
+
+        // the engine's wind (its profile over the ground, its gusts, a world's wind from its settings) without a window
+        graph.add_test(std::build::edax_target{
+            .name = "wind_test",
+            .root = "test/wind_test.ed",
+            .modules = "src"
+        });
+
+        // the wind's push on bodies (what a collider shows the wind, the drag, the points a long body is pushed at, the
+        // rest rule) on a stand-in simulation
+        graph.add_test(std::build::edax_target{
+            .name = "wind_force_test",
+            .root = "test/wind_force_test.ed",
+            .modules = "src"
+        });
+
+        // what the engine says it is setting up (steps, how far, what they took the last time) and the loading screen
+        // that shows it (the engine's, a project's own widget file), without a window
+        graph.add_test(std::build::edax_target{
+            .name = "loading_test",
+            .root = "test/loading_test.ed",
             .modules = "src"
         });
     }

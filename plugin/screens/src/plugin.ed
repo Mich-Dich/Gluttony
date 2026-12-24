@@ -1,0 +1,128 @@
+import std;
+import engine::application;
+import engine::game::clock;
+import engine::game::session;
+import engine::input::definition;
+import engine::input::runtime;
+import engine::inspect::registry;
+import engine::plugin_system::i_plugin;
+import engine::ui::layer;
+import layer;
+import screen;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The screens plugin: a game's interface over its picture (menus, a HUD), made of widget files. It registers the
+// Screen component (screens::screen: screen.edh says what a game does with it) and a layer that whoever draws a window
+// lets draw (layer.edh). Every pass it carries out for each session's world what the screens ask: shown and hidden by
+// their input actions, the keys taken from the game while a menu is shown, the game paused, what the widgets said
+// handed to the game. A game that asks to end ("game.quit") ends: the engine quits when it is the game itself, the
+// played session ends when a tool plays it.
+//
+// GLT_SCREENS_DEMO=<hud widget file>[,<menu widget file>] gives every world that simulates and has no screen yet a HUD
+// and a menu that Escape or P shows and hides (exclusive, pausing): to look at widget files in a running game
+// before a world has Screen components
+
+namespace screens_plugin {
+
+    // CONSTANTS =======================================================================================================
+
+    @std::plugin_export
+    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+        .name = "screens",
+        .display_name = "Screens",
+        .description = "A game's interface over its picture: menus and a HUD made of widget files, shown by the Screen component",
+        .category = "interface",
+        .version = std::version{ .major = 0, .minor = 1 },
+        .load_phase = GLT::api::phase::application_init,
+        .ticks = true,
+        .dependencies = [],
+    };
+
+    // The demo's input action and its mapping context (GLT_SCREENS_DEMO)
+    private compile_time std::static_str                demo_action = "screens:demo/menu";
+    private compile_time std::static_str                demo_context = "screens:demo";
+    private compile_time i32                            demo_priority = 1000;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // The demo's screens in `world`: the first file of `wanted` as a HUD, the second as a menu the demo's action shows
+    private void add_demo(mut std::ecs::world& world, std::str wanted) {
+
+        mut usize number = 0;
+        for (std::str file : wanted.split(',')) {
+            if (file.trim().is_empty()) { continue; }
+            std::ecs::entity on = world.spawn();
+            if (number == 0) {
+                world.add(on, screens::screen{ .widget = std::string::from(file.trim()) });
+            } else {
+                world.add(on, screens::screen{
+                    .widget = std::string::from(file.trim()),
+                    .shown = false,
+                    .order = 10,
+                    .input = screens::input_share::exclusive,
+                    .pauses = true,
+                    .toggle = std::string::from(demo_action),
+                });
+            }
+            number += 1;
+        }
+        world.resource_mut<GLT::input::players>().add_context(0, demo_context, demo_priority);
+        std::log::info(f"screens: the demo's screens [{wanted}]: Escape or P shows the menu");
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    @std::plugin_entry
+    class screens_entry : GLT::api::module {
+
+        static screens_entry make() { return screens_entry{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            GLT::inspect::register_component<screens::screen>(mut ctx.services.inspectors);
+            ctx.services.layers.add(screens::layer_source(ctx.library.clone()));
+            demo = std::env::variable("GLT_SCREENS_DEMO");
+            if (demo.is_some()) {
+                ctx.services.input.add_action(demo_action, GLT::input::parse_action("input_action { value = digital; }").expect("the demo's action reads"));
+                ctx.services.input.add_context(demo_context,
+                    GLT::input::parse_mapping(std::format(f"map {{ key = escape; action = \"{demo_action}\"; }}\nmap {{ key = p; action = \"{demo_action}\"; }}").as_str())
+                        .expect("the demo's mapping reads"));
+            }
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { ctx.services.layers.remove(screens::layer_name); }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override { }
+
+
+        void on_session_start(mut GLT::api::session_context& ctx) mut override { screens::register_screens(mut ctx.world); }
+
+
+        void on_session_update(mut GLT::api::session_context& ctx) mut override {
+
+            if (demo is std::some(wanted)) {
+                bool simulates = ctx.world.has_resource<GLT::game::session_clock>() && ctx.world.resource<GLT::game::session_clock>().simulating;
+                if (simulates && ctx.world.count_with<screens::screen>() == 0) { screens_plugin::add_demo(mut ctx.world, wanted.as_str()); }
+            }
+            if (screens::update(mut ctx.world, ctx.pass_time)) {
+                _ = ctx.engine_events.poster().post(GLT::game::session_end_asked{ .session = ctx.session, .reason = std::string::from("a screen's game.quit") });
+            }
+        }
+
+        std::option<std::string>                    demo = std::none;       // GLT_SCREENS_DEMO
+
+    }
+
+}

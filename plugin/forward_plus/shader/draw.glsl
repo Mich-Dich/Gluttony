@@ -41,11 +41,38 @@ layout(push_constant, std430) uniform draw_constants {
     info_list infos;
 } pc;
 
+// The contract's wind_at
+vec3 wind_at(vec3 world_position) {
+    return wind_over(pc.frame.wind, world_position);
+}
+
+// The contract's sky_light: a sky material's light, where it is bound (common.glsl)
+#ifdef SKY_LIGHT_BOUND
+const float SKY_BLURRED_MIPS = 5.0;     // forward_plus::sky_blurred_mips
+
+bool sky_light(vec3 direction, float roughness, out vec3 light) {
+    light = vec3(0.0);
+    if (pc.frame.sky.y < 0.5) {
+        return false;
+    }
+    light = textureLod(sky_blurred, direction, clamp(roughness, 0.0, 1.0) * (SKY_BLURRED_MIPS - 1.0)).rgb * pc.frame.sky.z;
+    return true;
+}
+#else
+bool sky_light(vec3 direction, float roughness, out vec3 light) {
+    light = vec3(0.0);
+    return false;
+}
+#endif
+
 // The contract's traced_reflection_share: the path tracer's texels for the glass or water around this fragment (after
 // the opaque texels in frame.traced; a texel's distance is the glass' or water's, positive where its reflection met a
-// surface, negative where it met none). Over the texels up to two away whose surface is the fragment's (their distance
-// the fragment's, the slope of the surface let in), nearer ones weighing more: the share whose reflection met a surface,
-// and those surfaces' light
+// surface, negative where it met none). Over the texels up to two away whose surface is the fragment's, nearer ones
+// weighing more: the share whose reflection met a surface, and those surfaces' light. A texel's surface is the
+// fragment's when the two lie within a hundredth of their distance (and 3 cm) of each other across the surface, the
+// slope of the surface let in. Across it, not along the view: a view that grazes the water goes many meters further
+// for a wave a few centimeters lower, so along the view the same surface would count as another one at a low angle
+// whenever the two renderers' waves differ a little
 float traced_reflection_share(surface_input i, out vec3 light) {
     light = vec3(0.0);
 #ifdef STAGE_FRAGMENT
@@ -60,7 +87,7 @@ float traced_reflection_share(surface_input i, out vec3 light) {
     vec2 p = gl_FragCoord.xy * share - 0.5;
     ivec2 middle = ivec2(floor(p + 0.5));
     float per_texel = fwidth(distance) / min(share.x, share.y);
-    float slack = 0.01 * distance + 0.03;
+    float slack = (0.01 * distance + 0.03) / clamp(abs(dot(i.world_normal, i.view_direction)), 0.05, 1.0);
     uint plane = size.x * size.y;
     float surface = 0.0;
     float met = 0.0;

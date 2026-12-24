@@ -29,7 +29,7 @@ compile_time std::str pool =
 
 // Wavy water (the normal only: the surface stays flat): for the path tracer plain water, for forward_plus a light veil
 compile_time std::str sea =
-    "material {\n    blend = translucent;\n}\n\nparameters {\n}\n\n"
+    "material {\n    blend = translucent;\n    depth_write = true;\n}\n\nparameters {\n}\n\n"
     "vec2 slope_at(float x, float z) {\n    float a = 0.25 * cos(0.45 * x + 0.2 * z);\n    float b = 0.12 * cos(0.9 * z - 0.4 * x);\n"
     "    float r1 = 0.02 * cos(6.0 * x + 4.0 * z);\n    float r2 = 0.02 * cos(-5.0 * x + 7.0 * z);\n"
     "    return vec2(0.45 * a - 0.4 * b + 6.0 * r1 - 5.0 * r2, 0.2 * a + 0.9 * b + 4.0 * r1 + 7.0 * r2);\n}\n\n"
@@ -39,6 +39,25 @@ compile_time std::str sea =
     "    o.normal = normalize(vec3(dot(n, t), dot(n, b), dot(n, g)));\n"
     "#ifdef PATH_TRACED\n    o.base_color = vec3(1.0);\n    o.roughness = 0.05;\n    o.transmission = 1.0;\n    o.ior = 1.333;\n"
     "#else\n    o.base_color = vec3(0.0);\n    o.specular = 0.0;\n    o.emissive = vec3(0.0);\n    o.opacity = 0.1;\n#endif\n}\n";
+
+// Water that its mesh's colour lifts (the red channel, in meters: far more than a colour's 0 to 1): for the path tracer
+// plain water, for forward_plus magenta where most of what the path tracer traced for it met a surface, green elsewhere
+compile_time std::str lifted =
+    "material {\n    blend = translucent;\n    depth_write = true;\n}\n\nparameters {\n}\n\n"
+    "void vertex(inout vertex_data v) {\n    v.world_position.y += v.color.x;\n}\n\n"
+    "void surface(surface_input i, inout surface_output o) {\n#ifdef PATH_TRACED\n    o.base_color = vec3(1.0);\n    o.roughness = 0.0;\n"
+    "    o.transmission = 1.0;\n    o.ior = 1.333;\n#else\n    vec3 traced;\n    o.base_color = vec3(0.0);\n    o.specular = 0.0;\n"
+    "    o.emissive = traced_reflection_share(i, traced) > 0.5 ? vec3(1.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);\n    o.opacity = 1.0;\n#endif\n}\n";
+
+// A vertex of the lifted water's mesh
+struct lifted_vertex {
+
+    std::math::vec3                             position = default;
+    std::math::vec3                             normal = std::math::vec3::make(0.0, 1.0, 0.0);
+    std::math::vec4                             tangent = std::math::vec4::make(1.0, 0.0, 0.0, 1.0);
+    std::math::vec4                             color = default;
+    std::math::vec2                             uv = default;
+}
 
 compile_time u32 width = 128;
 compile_time u32 height = 80;
@@ -187,7 +206,7 @@ std::exit_code main() {
     world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(1.2, 1.0) },
         GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(1.8, 0.02, 2.2)) },
         GLT::render::material{ .asset = std::string::from("test:pool") });
-    world.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 },
+    std::ecs::entity sun = world.spawn(GLT::render::light{ .kind = GLT::render::light_kind::directional, .intensity = 3.0 },
         looking(std::math::vec3::make(0.5, 10.0, 0.5), std::math::vec3::make(0.0, 0.0, 0.0)));
     std::ecs::entity eye = world.spawn(GLT::render::camera{ .clear_color = std::math::vec4::make(0.2, 0.3, 0.6, 1.0) },
         looking(std::math::vec3::make(0.0, 3.0, 6.5), std::math::vec3::make(0.0, 0.6, 0.0)),
@@ -290,7 +309,8 @@ std::exit_code main() {
     run_time check (differ / cast::round<f32>(width * height) < 3.0) else "turned off, the image is the plain one again";
 
     // sand 3 m under wavy water, 200 m away, the camera looking down at it: the traced sun's light on the sand varies with
-    // the traced caustics (the body of water's) far more than with forward_plus's own pattern
+    // the traced caustics (the body of water's) far more than with forward_plus's own, which come from the small
+    // waves the body of water names (its surface writes depth: that is how the sand is known to be under it)
     services.materials.add_material("test:sea", GLT::render::parse_material(sea).expect("the sea material reads"));
     world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(12.0, 1.0) },
         GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(200.0, -3.0, 0.0)) },
@@ -301,7 +321,9 @@ std::exit_code main() {
         GLT::render::material{ .asset = std::string::from("test:sea") });
     mut GLT::render::water_volumes bodies = GLT::render::water_volumes{};
     bodies.volumes.push(GLT::render::water_volume{ .center = std::math::vec3<f64>::make(200.0, 0.0, 0.0), .half_size = 12.0,
-        .absorption = std::math::vec3::make(0.05, 0.02, 0.02), .scatter = std::math::vec3::make(0.0, 0.0, 0.0), .caustics = 1.0 });
+        .absorption = std::math::vec3::make(0.05, 0.02, 0.02), .scatter = std::math::vec3::make(0.0, 0.0, 0.0), .caustics = 1.0,
+        .ripples = std::darray<std::math::vec4>::from([std::math::vec4::make(3000.0, 1500.0, 0.012, 0.3), std::math::vec4::make(-2000.0, 3500.0, 0.012, 1.9),
+            std::math::vec4::make(4500.0, -800.0, 0.01, 4.1)]) });
     world.set_resource(move bodies);
     world.get_mut<GLT::render::transform>(eye) = looking(std::math::vec3::make(200.0, 2.0, 2.0), std::math::vec3::make(200.0, -3.0, -0.5));
     std::image::rgba8 own = frames_with(gpu, mut renderer, mut world, mut services, target, mut frame,
@@ -313,6 +335,78 @@ std::exit_code main() {
     std::println(f"the sand under the waves: brightness spread {own_spread} with forward+'s caustics, {focused_spread} with the traced ones");
     run_time check (own_spread > 4.0) else "with the traced caustics off, forward_plus's own caustics stay";
     run_time check (focused_spread > own_spread * 2.0 + 2.0) else "the waves' caustics light the sand unevenly";
+
+    // a pond 4 m deep 400 m away with a slab floating on it, the sun 45 degrees up along +x, the camera looking down. In
+    // the water the sun's light goes down steeper than it came, so the slab's shadow lies 2.5 m from under it on the
+    // sand (where the water's pattern of light has what floats), not the 4 m a straight line to the sun makes: the
+    // sand at 397.6 is in it, the sand at 395.5 is not. With the shadow maps and with the traced shadows
+    world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(24.0, 1.0) },
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(400.0, -4.0, 0.0)) },
+        GLT::render::material{ .asset = std::string::from("engine:standard"),
+            .overrides = std::darray<GLT::render::parameter_override>::from([set("roughness", GLT::render::parameter_value::number(0.9))]) });
+    world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::plane(24.0, 1.0) },
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(400.0, 0.0, 0.0)) },
+        GLT::render::material{ .asset = std::string::from("test:sea") });
+    world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(1.0, 0.1, 1.0)) },
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(400.0, 0.12, 0.0)) },
+        GLT::render::material{ .asset = std::string::from("engine:standard"),
+            .overrides = std::darray<GLT::render::parameter_override>::from([set("roughness", GLT::render::parameter_value::number(0.8))]) });
+    world.resource_mut<GLT::render::water_volumes>().volumes.push(GLT::render::water_volume{
+        .center = std::math::vec3<f64>::make(400.0, 0.0, 0.0), .half_size = 12.0,
+        .absorption = std::math::vec3::make(0.05, 0.02, 0.02), .scatter = std::math::vec3::make(0.0, 0.0, 0.0), .caustics = 0.0 });
+    world.get_mut<GLT::render::transform>(sun) = looking(std::math::vec3::make(410.0, 10.0, 0.0), std::math::vec3::make(400.0, 0.0, 0.0));
+    world.get_mut<GLT::render::transform>(eye) = looking(std::math::vec3::make(397.0, 8.0, 0.3), std::math::vec3::make(397.0, -4.0, 0.0));
+    std::array<(forward_plus::render_settings, std::str), 2> shadow_kinds = [
+        (forward_plus::render_settings{}, "pond_shadow_maps"),
+        (forward_plus::render_settings{ .shadows = false, .traced_shadows = true, .traced_caustics = false }, "pond_traced")];
+    for ((forward_plus::render_settings kind, std::str name) : shadow_kinds) {
+        std::image::rgba8 pond = frames_with(gpu, mut renderer, mut world, mut services, target, mut frame, kind, 3, name);
+        mut f32 bent_way = 0.0;
+        mut f32 straight_way = 0.0;
+        for (u32 y : 37..43) {
+            for (u32 x : 0..3) {
+                std::math::vec3 where_bent = rgb(pond, 66 + x, y);
+                std::math::vec3 where_straight = rgb(pond, 54 + x, y);
+                bent_way += (where_bent.x + where_bent.y + where_bent.z) / 54.0;
+                straight_way += (where_straight.x + where_straight.y + where_straight.z) / 54.0;
+            }
+        }
+        std::println(f"{name}: the sand where the bent light is kept off {bent_way}, where a straight line to the sun is {straight_way}");
+        run_time check (bent_way < straight_way * 0.75) else "a floating thing's shadow lies on the sea floor where the water bends the sun's light to";
+    }
+
+    // water whose vertices its material lifts by a number in the mesh's colour (2.5 m: a colour's 0 to 1 would keep 1 m
+    // of it), a wall behind it, the camera low over it. Both renderers have to move the mesh the same, or what the path
+    // tracer traced for its water lies somewhere else than the water that is drawn and the reflection is gone, more so
+    // the lower the view (the ocean's rings keep their sizes in their colours)
+    services.materials.add_material("test:lifted", GLT::render::parse_material(lifted).expect("the lifted water's material reads"));
+    std::array<lifted_vertex, 4> corners = [
+        lifted_vertex{ .position = std::math::vec3::make(-3.0, 0.0, -3.0), .color = std::math::vec4::make(2.5, 0.0, 0.0, 1.0) },
+        lifted_vertex{ .position = std::math::vec3::make(3.0, 0.0, -3.0), .color = std::math::vec4::make(2.5, 0.0, 0.0, 1.0) },
+        lifted_vertex{ .position = std::math::vec3::make(-3.0, 0.0, 3.0), .color = std::math::vec4::make(2.5, 0.0, 0.0, 1.0) },
+        lifted_vertex{ .position = std::math::vec3::make(3.0, 0.0, 3.0), .color = std::math::vec4::make(2.5, 0.0, 0.0, 1.0) }];
+    std::array<u32, 6> corner_order = [0, 2, 1, 1, 2, 3];
+    world.spawn(GLT::render::geometry{ .data = GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, corners.as_span(), corner_order.as_span()) },
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(600.0, 0.0, 0.0)) },
+        GLT::render::material{ .asset = std::string::from("test:lifted") });
+    world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(4.0, 2.0, 0.2)) },
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(600.0, 4.5, -4.0)) },
+        GLT::render::material{ .asset = std::string::from("engine:standard"),
+            .overrides = std::darray<GLT::render::parameter_override>::from([set("roughness", GLT::render::parameter_value::number(0.8))]) });
+    world.get_mut<GLT::render::transform>(eye) = looking(std::math::vec3::make(600.0, 3.6, 7.0), std::math::vec3::make(600.0, 2.5, 0.0));
+    std::image::rgba8 lifted_water = frames_with(gpu, mut renderer, mut world, mut services, target, mut frame,
+        forward_plus::render_settings{ .shadows = false, .traced_reflections = true }, 3, "lifted");
+    mut u32 reflecting = 0;
+    mut u32 without = 0;
+    for (u32 y : 0..height) {
+        for (u32 x : 0..width) {
+            std::math::vec3 seen = rgb(lifted_water, x, y);
+            if (seen.x > 200.0 && seen.z > 200.0 && seen.y < 80.0) { reflecting += 1; }
+            if (seen.y > 200.0 && seen.x < 80.0 && seen.z < 80.0) { without += 1; }
+        }
+    }
+    std::println(f"water lifted by its mesh's colour: {reflecting} pixels show the wall's reflection, {without} none");
+    run_time check (reflecting > 150) else "water that its mesh's colour lifts reflects what the path tracer traced for it";
     renderer.detach();
     run_time check (gpu.validation_messages() == 0) else "no validation message";
     std::println("forward+ traced lighting: every check passed");

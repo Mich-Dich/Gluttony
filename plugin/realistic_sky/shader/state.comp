@@ -1,0 +1,37 @@
+// What the materials have to know, as texels (state.glsl names them); in the sixth the light that a closed deck of clouds gets
+// from above: the open sky's, and the sun's and the moon's on its top
+
+layout(local_size_x = 1, local_size_y = 1) in;
+
+void main() {
+    int at = int(gl_GlobalInvocationID.x);
+    vec4 value = vec4(0.0);
+    switch (at) {
+        case 0: value = params.sun; break;
+        case 1: value = params.moon; break;
+        case 2: value = vec4(params.pole.xyz, params.haze.z); break;
+        case 3: value = vec4(params.zero.xyz, params.pole.w); break;
+        case 4: value = params.clouds; break;
+        case 5: {
+            float r = GROUND_RADIUS + params.haze.z;
+            vec3 sum = vec3(0.0);
+            const int COUNT = 128;
+            vec2 size = vec2(textureSize(seen, 0));
+            for (int i = 0; i < COUNT; i++) {
+                float x = (float(i) + 0.5) / float(COUNT);
+                float around = float(i) * 2.399963;
+                vec3 d = vec3(sqrt(x) * cos(around), sqrt(1.0 - x), sqrt(x) * sin(around));
+                vec2 place = sky_place(r, d);
+                sum += textureLod(seen, vec2(place.x, texel_middles(place, size).y), 0.0).rgb;
+            }
+            vec3 light = sum / float(COUNT);
+            light += light_to(through, r, params.sun.y) * params.sun.w * max(params.sun.y, 0.0) / PI * params.star.rgb;
+            light += light_to(through, r, params.moon.y) * params.moon.w * max(params.moon.y, 0.0) / PI * params.star.rgb;
+            value = vec4(light, 1.0);
+            break;
+        }
+        case 21: value = params.star; break;
+        default: value = params.fall[at - 6]; break;
+    }
+    imageStore(target, ivec2(at, 0), value);
+}

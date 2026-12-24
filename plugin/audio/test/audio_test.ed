@@ -6,7 +6,7 @@ import player;
 
 // The audio plugin's player without a sound card: sound assets in a registry played on an offline mixer (heard in the
 // rendered samples), decoded once and kept, streamed when the asset says so, stopped by name and all at once, a
-// reloaded asset decoded again, a missing one refused; and the null system the plugin falls back to. `edaxc test` in
+// reloaded asset decoded again, a missing one refused; the wind heard as loud as it blows; and the null system the plugin falls back to. `edaxc test` in
 // plugin/audio runs it
 
 // A mono sound asset of `seconds` of a sine at `amplitude`, 48 kHz, stored as `options` say
@@ -17,6 +17,15 @@ GLT::audio::sound_asset tone(f32 seconds, f32 amplitude, GLT::audio::sound_optio
     for (usize i : 0..frames) { b.samples[i] = amplitude * (cast::round<f32>(i) * 0.0575).sin(); }
     std::darray<u8> wav = std::audio::encode_wav(std::audio::sound{ .audio = move b }, std::audio::wav_encoding::float32);
     return GLT::audio::make_sound(wav.as_span(), options).expect("made");
+}
+
+
+// The root of the mean of the samples squared
+f32 loudness(std::span<f32> samples) {
+
+    mut f64 sum = 0.0;
+    for (f32 s : samples) { sum += cast<f64>(s) * cast<f64>(s); }
+    return cast::round<f32>(std::math::sqrt(sum / cast::round<f64>(cast::truncate<u32>(samples.length()))));
 }
 
 
@@ -85,6 +94,32 @@ i32 main() {
         run_time check (p.play(mut assets, GLT::audio::play_sound{ .sound = std::string::from("sound/beep.gsound") })) else "plays the new one";
         p.update();
         run_time check ((std::audio::peak(out.render(4800).as_span()) - 0.125).abs() < 0.02) else "the reloaded samples";
+
+        // the wind: louder the harder it blows, gone in a calm, back after everything was stopped
+        out.render(48000);
+        p.hear_wind(8.0, 1.0);
+        p.update();
+        out.render(48000);
+        f32 breeze = loudness(out.render(48000).as_span());
+        p.hear_wind(28.0, 1.0);
+        p.update();
+        out.render(48000);
+        f32 gale = loudness(out.render(48000).as_span());
+        std::println(f"wind: 8 m/s is {breeze} loud, 28 m/s {gale}");
+        run_time check (breeze > 0.002 && gale > breeze * 2.0 && gale < 0.5) else "a gale is louder than a breeze";
+        p.stop(GLT::audio::stop_sounds{ .seconds = 0.0 });
+        p.update();
+        out.render(2400);
+        run_time check (loudness(out.render(2400).as_span()) < 0.0001) else "stopped with everything";
+        p.hear_wind(28.0, 1.0);
+        p.update();
+        out.render(48000);
+        run_time check (loudness(out.render(48000).as_span()) > breeze) else "and heard again the pass after";
+        p.hear_wind(0.4, 1.0);
+        p.update();
+        out.render(72000);
+        run_time check (loudness(out.render(4800).as_span()) < 0.0001) else "a calm is silent";
+        run_time check (p.playing() == 0) else "the wind is not one of the game's voices";
 
         // a sound that isn't there
         run_time check (!p.play(mut assets, GLT::audio::play_sound{ .sound = std::string::from("sound/none.gsound") })) else "refused";

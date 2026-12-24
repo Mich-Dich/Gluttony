@@ -1,0 +1,228 @@
+
+import std;
+import engine::game::clock;
+import engine::ui::assets;
+import engine::ui::layer;
+import engine::util::plugin_use;
+import screen;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace screens {
+
+    // CONSTANTS =======================================================================================================
+
+    // Seconds between two looks at the files of the shown screens (a changed file is read again)
+    private compile_time f32                            files_interval = 1.0;
+
+    // Where the pointer is for a screen that doesn't get it
+    private compile_time f32                            nowhere = -100000.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A shown screen as a layer keeps it: the entity it is on, the files it was made from and when they last changed,
+    // its widgets, its own design (none: the standard one), which of the world's values it has (screens::values'
+    // count of changes), and whether it is still wanted this frame
+    private struct kept_screen {
+
+        std::ecs::entity                            on = default;
+        std::string                                 widget = default;
+        std::string                                 design = default;
+        i64                                         widget_changed = 0;
+        i64                                         design_changed = 0;
+        std::ui::retained::tree                     widgets = std::ui::retained::tree::make();
+        std::option<std::ui::retained::design>      own_design = std::none;
+        u64                                         values_seen = 0;
+        bool                                        wanted = false;
+    }
+
+
+    // A screen to draw this frame
+    private struct wanted_screen {
+
+        std::ecs::entity                            on = default;
+        screens::screen                             described = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // When the file `named` of `content` last changed (unix nanoseconds; 0 when it isn't there or isn't named)
+    private i64 changed_at(std::filesystem::path& content, std::str named) {
+
+        if (named.is_empty()) { return 0; }
+        return match (std::filesystem::info(content / named)) {
+            std::ok(found) => found.modified.unix_nanoseconds(),
+            std::error(_) => 0,
+        };
+    }
+
+
+    // A screen made from its files; a widget file that can't be used gives a screen that says so (the game's maker
+    // sees why), a design that can't be used the standard one
+    private screens::kept_screen read_screen(std::ecs::entity on, screens::screen& described, std::filesystem::path& content) {
+
+        mut screens::kept_screen made = screens::kept_screen{ .on = on, .widget = described.widget.clone(), .design = described.design.clone() };
+        made.widget_changed = screens::changed_at(content, described.widget.as_str());
+        made.design_changed = screens::changed_at(content, described.design.as_str());
+        match (GLT::ui::read_widget_file(described.widget.as_str(), content)) {
+            std::ok(read) => { made.widgets = move read; },
+            std::error(why) => {
+                std::log::warn(f"screens: the widget file [{described.widget.as_str()}] can't be used ({why.as_str()})");
+                made.widgets.add(std::ui::retained::widget_id{}, std::ui::retained::widget{
+                    .look = std::string::from("panel"),
+                    .text = std::format(f"{described.widget.as_str()}: {why.as_str()}"),
+                    .anchor = std::ui::rect{ .x = 0.02, .y = 0.02, .width = 0.0, .height = 0.0 },
+                });
+            },
+        }
+        if (!described.design.is_empty()) {
+            match (std::filesystem::read_text(content / described.design.as_str())) {
+                std::ok(text) => match (std::ui::retained::design::parse(text.as_str())) {
+                    std::ok(read) => { made.own_design = std::some(move read); },
+                    std::error(problem) => std::log::warn(f"screens: the design [{described.design.as_str()}] can't be used ({problem}): the project's is worn"),
+                },
+                std::error(why) => std::log::warn(f"screens: the design [{described.design.as_str()}] can't be read ({why}): the project's is worn"),
+            }
+        }
+        return made;
+    }
+
+
+    // One screen's frame: its values and images, its widgets laid out in the view and following `in`, what they say
+    // handed to the world, and the widgets drawn, in its own design or the frame's standard one
+    private void draw_screen(mut screens::kept_screen& shown, mut GLT::ui::layer_frame& frame, std::ui::input& in) {
+
+        {
+            screens::values& known = frame.world.resource<screens::values>();
+            if (known.changes != shown.values_seen || shown.values_seen == 0) {
+                for (screens::value& one : known.list) {
+                    if (one.is_number) { shown.widgets.set_number(one.name.as_str(), one.number); }
+                    else { shown.widgets.set_text(one.name.as_str(), one.text.as_str()); }
+                }
+                shown.values_seen = known.changes;
+            }
+        }
+        frame.images.give(mut shown.widgets);
+        match (shown.own_design) {
+            std::some(own) => shown.widgets.update(in, frame.area, mut frame.faces, own),
+            std::none => shown.widgets.update(in, frame.area, mut frame.faces, frame.standard),
+        }
+        for (std::ui::retained::event& happened : shown.widgets.take_events()) {
+            if (happened.kind != std::ui::retained::event_kind::clicked || happened.action.is_empty()) { continue; }
+            frame.world.resource_mut<screens::spoken>().coming.push(screens::said{
+                .action = happened.action.clone(),
+                .widget = happened.name.clone(),
+                .screen = shown.on,
+            });
+        }
+        match (shown.own_design) {
+            std::some(own) => shown.widgets.draw(mut frame.list, mut frame.faces, own),
+            std::none => shown.widgets.draw(mut frame.list, mut frame.faces, frame.standard),
+        }
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+    private class layer : GLT::ui::window_layer {
+
+        void draw(mut GLT::ui::layer_frame& frame) mut override {
+
+            if (!frame.world.has_resource<screens::values>() || !frame.world.has_resource<screens::spoken>()
+                || !frame.world.has_resource<GLT::game::session_clock>()) { return; }
+            if (!frame.world.resource<GLT::game::session_clock>().simulating) {
+                kept.clear();
+                return;
+            }
+            // a window shows one world at a time: another world's screens go
+            if (frame.scene != scene) {
+                kept.clear();
+                scene = frame.scene;
+            }
+
+            // the screens to show, lowest order first
+            mut std::darray<screens::wanted_screen> wanted = default;
+            frame.world.each([mut &wanted](std::ecs::entity e, screens::screen& s) {
+                if (!s.shown || s.widget.is_empty()) { return; }
+                mut usize at = wanted.length();
+                while (at > 0 && wanted[at - 1].described.order > s.order) { at -= 1; }
+                wanted.insert(at, screens::wanted_screen{ .on = e, .described = s.clone() });
+            });
+
+            // what is kept and no longer shown, or made from other files than it names now, or from files that changed
+            since_files_seen += frame.seconds;
+            bool look_at_files = since_files_seen >= files_interval;
+            if (look_at_files) { since_files_seen = 0.0; }
+            for (mut screens::kept_screen& old : kept.as_mut_span()) { old.wanted = false; }
+            for (screens::wanted_screen& one : wanted) {
+                for (mut screens::kept_screen& old : kept.as_mut_span()) {
+                    if (old.on != one.on) { continue; }
+                    bool same_files = old.widget == one.described.widget && old.design == one.described.design;
+                    bool files_as_read = !look_at_files || (screens::changed_at(frame.content, old.widget.as_str()) == old.widget_changed
+                        && screens::changed_at(frame.content, old.design.as_str()) == old.design_changed);
+                    old.wanted = same_files && files_as_read;
+                }
+            }
+            kept.retain([](screens::kept_screen& old) { return old.wanted; });
+
+            // the topmost exclusive screen has the keys, and nothing below it follows the pointer
+            mut usize has_keys = wanted.length();
+            for (usize listed : 0..wanted.length()) {
+                if (wanted[listed].described.input == screens::input_share::exclusive) { has_keys = listed; }
+            }
+
+            frame.list.push_clip(frame.area);
+            for (usize listed : 0..wanted.length()) {
+                screens::wanted_screen& one = wanted[listed];
+                mut usize at = kept.length();
+                for (usize known : 0..kept.length()) {
+                    if (kept[known].on == one.on) { at = known; }
+                }
+                if (at == kept.length()) { kept.push(screens::read_screen(one.on, one.described, frame.content)); }
+
+                mut std::ui::input in = std::ui::input{ .dt = frame.seconds, .cursor = std::ui::vec2{ .x = nowhere, .y = nowhere } };
+                bool follows_pointer = one.described.input != screens::input_share::none && (has_keys == wanted.length() || listed >= has_keys);
+                if (follows_pointer) {
+                    in.cursor = frame.in.cursor;
+                    in.mouse_down = frame.in.mouse_down;
+                    in.mouse_pressed = frame.in.mouse_pressed;
+                    in.mouse_released = frame.in.mouse_released;
+                }
+                if (listed == has_keys) { in.keys = frame.in.keys.clone(); }
+
+                screens::draw_screen(mut kept[at], mut frame, in);
+            }
+            frame.list.pop_clip();
+            if (has_keys < wanted.length()) { frame.wants_pointer = true; }
+        }
+
+        std::darray<screens::kept_screen>           kept = default;         // the shown screens of the world drawn last
+        u64                                         scene = 0;              // which world that was
+        f32                                         since_files_seen = 0.0; // seconds since the files were looked at
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::ui::layer_source layer_source(std::option<std::shared_ptr<GLT::plugin_use>> library) {
+
+        return GLT::ui::layer_source{
+            .name = std::string::from(screens::layer_name),
+            .make = screens::make_layer,
+            .library = move library,
+        };
+    }
+
+
+    std::unique_ptr<GLT::ui::window_layer> make_layer() {
+
+        return std::unique_ptr<screens::layer>::make(screens::layer{});
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+}

@@ -6,6 +6,16 @@ from under the surface. One draw per square, detailed
 where the camera is, the same surface on the CPU for whatever floats on it. An extension (no target); it runs
 wherever it was built.
 
+## The world's wind
+
+In a world with a wind (`GLT::wind::settings` on the World entity, or weather that sets `GLT::wind::forced`) an ocean's
+waves are that wind's, taken 10 m over the water without its gusts, unless its `follow_wind` is off. When the wind
+turns the sea follows wave by wave (`src/follow.edh`): a standing wave can't be turned (its crests would swing round
+the middle of the world tile), so a wave that runs the wrong way sinks, gets its new way while it is flat and rises
+again, a quarter of the waves at a time. A wind that jumps by 90 degrees has turned the sea after about 15 seconds. A
+wind that only changes its strength makes the waves higher or lower where they are. What the land leaves of the
+changed sea is worked out on the engine's workers meanwhile. The swell comes from far away: it keeps its own way.
+
 ## Using it
 
 Put a `water::ocean` ("Ocean" in the Inspector) on an entity with a transform:
@@ -21,8 +31,9 @@ The square is centred on the entity, at its height (the water level); the entity
 |---|---|
 | | `preset`: a ready-made sea (below); picking one sets the waves and the look |
 | Area | `size` (the square's side), `detail` (the cells at a camera near the water, rounded to a power of 2), `resolution` (how far out the mesh shows the waves: cells across a ring, 128 by default; a wave starts to rise a sixteenth of this many of its lengths from the camera, so 128 shows a 10 m wave from 80 m, 256 from 160 m, for four times the triangles) |
-| Waves | `wind_speed`, `wind_direction`, `fetch` (how far the wind blew over water), `depth` (shallow water slows long waves), `choppiness` (how sharp the crests are), `swell_height` / `swell_length` / `swell_direction` (long rolling waves from far away), `breaking` (how many of the wave groups break, 0: none) and `breaker_height` (how high the breaking waves stand, crest to trough; they are about nine times as long), `speed` (time), `seed` |
+| Waves | `follow_wind` (in a world with a wind, `GLT::wind`, that wind makes the waves and the next two wait), `wind_speed`, `wind_direction`, `fetch` (how far the wind blew over water), `depth` (shallow water slows long waves), `choppiness` (how sharp the crests are), `swell_height` / `swell_length` / `swell_direction` (long rolling waves from far away), `breaking` (how many of the wave groups break, 0: none) and `breaker_height` (how high the breaking waves stand, crest to trough; they are about nine times as long), `run_up` (how far the waves carry on where the water gets too shallow for them and over the land: 1 as the plugin has it, 2 twice as far, 0 and they give way with the water's own depth, so the waterline stays where the still water has it), `speed` (time), `seed` |
 | Look | `water_color` (deep water), `absorption` (light taken per meter, per channel: red first, so shallow water is turquoise), `glow_color` / `glow` (light through crests with the sun behind them), `sky_horizon` / `sky_zenith` (what it reflects), `roughness`, `foam` (how much), `foam_start` (how steep a crest gets before it foams), `foam_size` (the patches' and streaks' size), `caustics` |
+| Splashes | What bodies do to this water (the stirred water, below). `stirred` (off: they leave it alone, and that part costs nothing), `splashing` (how much water a hit throws up, 0: none), `splash_from` (how fast a body has to meet the water before any is thrown up, 1.8 m/s; lower and a boat throws spray at every wave), `splash_force` (how hard it is thrown: how high and far it flies), `drop_size` (the drops and the mist), `wall_splashing` (the spray the sea itself throws up at walls, rocks and steep shores), `body_waves` (how high a wake and the ring around a splash are), `body_foam` (how much white water bodies leave). A body's own `water::stir::stirring` scales its waves and its spray once more |
 
 The colours have a colour picker (a click on the swatch). The material on the ocean's entity shows the same colours
 and amounts: changing them there changes the ocean (the plugin copies an edit on the material back into the ocean).
@@ -75,8 +86,8 @@ water behind it.
   wave stands there, so a lagoon's ripples leave a quay alone and a swell's crest does not.
   - **A collider that code moves needs a rigid body with `motion = kinematic`** (the physics wants that too).
     Without one it counts as standing: it makes no waves, and the walls are put up again every time it moves.
-  - The sea's own waves (the ocean's, not the stirred water's) still go through a quay as before: only what is
-    stirred is turned back and sheltered.
+  - The sea's own waves are sheltered by the same land through the ocean's shore map (next point); they are not
+    thrown back by it, only the stirred water's are.
 - **When nothing shows:** the log says at debug level where the water is and what is in it (`water: the stirred water
   around (x, z) has [n] bodies in it ([m] pieces), [k] stand in it ([c] cells of shore)`). No such line: no ocean
   under the view. 0 bodies: the colliders near it are of a kind that does not take part, or too far from that point.
@@ -84,9 +95,18 @@ water behind it.
 - **`water::stir::stirring`** ("Stirring" in the Inspector), only where the default is not wanted: `enabled` (off:
   the body leaves the water alone), `waves` (how high its waves are, 1 as its shape makes them) and `spray` (how
   much water it throws up, 0 for none).
-- **The spray** is one entity the plugin makes when the first water is thrown up ("Ocean spray": a
-  `GLT::render::particle_emitter` whose particles the plugin adds; marked `made_at_run_time`, so no file keeps it).
-  Change the emitter's values on it to change how the drops look.
+- **The spray** is two entities the plugin makes when the first water is thrown up, each a
+  `GLT::render::particle_emitter` whose particles the plugin adds (marked `made_at_run_time`, so no file keeps
+  them). Both are white water in the air, whiter than the foam on the sea: "Ocean spray drops" are many small bits
+  of it that cover what is behind them, drawn as short streaks along their flight; "Ocean spray" is the haze among
+  them, dense where it starts and gone in about a second. A splash throws both, more the harder it is. Change an
+  emitter's values to change its look.
+- **Spray and colliders:** the water a body lands on can't come up through it. It leaves at the body's rim (the
+  nearest open water around each place the body hit), up and away from the body: a crown around a crate, sheets
+  along a hull's sides. And the spray's emitters have `collide` on, so with a physics plugin what has a collider
+  stops the drops: they glance off a hull or a quay and run down it, and a boat that falls onto its own spray, or
+  drives into it, pushes it out of its way instead of letting it through. Without a physics plugin the spray flies
+  as before.
 - It needs no physics plugin: how fast a body moves is taken from where its collider was a pass ago.
 - What it costs: nothing while nothing moves in the water. With something in it, about 1.7 ms a pass in a debug
   build on the cloud's slow core (0.1 ms the bodies, with a boat of 400 plates; 0.9 ms the waves; 0.7 ms the
@@ -96,7 +116,62 @@ water behind it.
   grid's surroundings only), 0.2 ms for the shore. The sea is looked at at 64 cells of the shore a pass.
 - **Not yet:** it ends 32 m from the point it lies around (so about 50 m before the camera and 12 m behind it), and
   one speed carries all its waves (2.6 m/s: a wake's angle goes by the boat's speed alone). A wall stands where
-  the still water level is: the sea's waves do not move the waterline of a beach in it.
+  the still water level is. The sea's own waves run on over land (below); the stirred water does not follow them
+  there: a boat's wake stops at the still waterline, and the sea's wash against a wall (the pile of water, the
+  foam, the spray) is as strong as the land there is a wall: all of it at a quay or steep ground, none where the
+  ground rises gently and the sea runs up it.
+
+**The sea knows the land** (the shore map, `src/shore`): nothing has to be set up. What stands still in an ocean's
+square (the terrain, rocks, quays: the colliders the stirred water takes as walls) is baked into a map of the whole
+square, and the sea's own waves follow it everywhere, also far from the camera:
+
+- **Shelter:** behind land the waves are lower, as much as the land takes of the sea that runs there: a harbour
+  behind its mole is calm, the lee of an island is quieter than its weather side, and the shelter fills in again
+  further on. The swell and the wind's waves have their own shelter each (they come from different ways).
+- **Shallow water:** a wave can't be higher than the water under it lets it be, so the waves give way as the water
+  gets shallow. But not at once: a wave gives way only as fast as it runs (of the depth it needs, a third per wave
+  length at most), so over a flat beach it is low when it gets to the waterline, and before a shore that rises
+  steeply it arrives nearly whole. Long waves carry on further than short ones: a swell reaches a steep shore, the
+  wind's short chop gives way within a few meters.
+- **The waves run on over the land:** the waterline is no fixed line. What is left of the waves at the shore runs
+  on over the land, less of it the further, and the drawn surface simply goes on with it: where a crest is higher
+  than the ground there is water on the ground, white as it tumbles up and back, and in the trough before it the
+  sea floor lies open. A swell of 2 m reaches about 1.4 m up a shore of 1 in 4; a low sandbank or a quay lower than
+  the crests is washed over; before a cliff the waves stand whole right up to the rock. They stop at land higher
+  than their crests, so nothing comes up again behind a ridge. `run_up` scales how far they carry on.
+- **Surf:** where the waves give way they break: white water that runs in to the land in lines, as much as the
+  shelter leaves of the sea there. From far away it is the white band around an island's weather side.
+- **The waves turn towards the shore:** over shallow ground a wave runs slower, so a crest that comes in askew swings
+  round until it lies along the beach, its waves closer together, and past an island the crests bend in around it
+  and come round its ends. Long waves feel the ground sooner than short ones (a swell of 70 m from about 30 m of
+  water, the wind's short waves only close in).
+- **Land throws waves back:** a quay, a mole or a cliff (land that stands steeply in the water) throws the sea's
+  waves back: in front of it the water stands higher and the crests cross. A beach throws none back, the waves break
+  on it. It reaches 40 m out from the wall and fades.
+- **The breakers break on the beach:** the trains of breaking waves (`breaking`, `breaker_height`) break by their
+  groups in deep water as before. Where the water gets too shallow for them the ground takes over: every crest of a
+  train steepens as it comes in, throws its lip where the water is about 1.3 times as deep as the wave is high and
+  runs out as white water. The higher waves of a group break further out.
+- **Everything agrees:** the drawn surface, `water::sample`, core's `GLT::render::water_height` (so what floats, a
+  boat's propeller, particles on the water) and the stirred water's wash against walls all read the same map; and
+  what the renderer colours as under water is what the drawn surface covers (Forward+ takes it from the surface's
+  own depth), so there is no water's light on sand the sea has drawn back from. A boat
+  in the harbour lies calmer than one outside.
+- **Baked, not simulated:** the map is the land's alone. It is made when what stands in the ocean changes (half a
+  second after the last change, so a terrain that is still being made or something dragged in the editor does not
+  bake every pass) and never while a game runs with a terrain that stays. Only an ocean's first shore is baked in the
+  pass; every later one, as when a region comes or goes, on the engine's workers (`water: bake shore` in a trace, about
+  0.6 s for 1024 cells a side), and the ocean keeps the shore it has until the new one is there. The sea's part changes freely: when the
+  wind or the swell turns or grows, only what the map means for the new sea is worked out (some milliseconds).
+- The map has cells of 2 m for an ocean up to 2048 m across (1024 cells a side at most: a bigger ocean has bigger
+  cells). What is thinner than a cell is still found if it is a box, a hull or another solid; a wall made of
+  triangles thinner than a cell can be missed.
+- The log says at debug level when a shore is baked, from how many standing bodies and how long it took.
+- **Not yet:** the swell itself throws no lip (it gives way and leaves surf; only the breakers' trains break), a wave
+  thrown back is not thrown back a second time between two walls, and a breaker's lip only shows close to the camera
+  (it needs cells a quarter of a meter across in the shallows). The water on the land is the wave's own surface at
+  that moment: it has no momentum (no bore that runs on after the crest has passed, no backwash that meets the next
+  wave), and the sand does not stay dark where it was wet.
 
 **Bodies float by themselves** (`src/buoyancy`): every dynamic body in an ocean is carried by the water, from its
 collider's shape and its mass. No sensors, no areas, no script.
@@ -123,6 +198,10 @@ water level, the normal and the water's velocity at a world point. `water::sea_o
 `seconds` is the session's `water::clock` times the ocean's `speed`.
 
 ## How it works
+
+**Rain** (`environment.rain`, mm/h; the sky plugin's weather sets it): `rain_rings()` in the material draws the drops' rings near
+the camera, three grids of cells with one drop after another in each, and the ripples get lower the harder it rains. Further off the
+rings are only roughness. A roof over the water doesn't keep them off yet, and `water::sample` leaves them out.
 
 **The mesh** (`src/clipmap`): rings of cells around the camera, each ring's cells twice as big as the ring inside it
 (a geometry clipmap, 9 rings of 128 × 128 cells for a 2 km square: 0.25 m cells at the camera, 64 m at the edge). It
@@ -209,8 +288,10 @@ Each pass:
    the lowest underside and the highest top, so plates are a hull; what is wholly under water is closed over by the
    sea). Where a body went further under since the last pass, the water it took the place of is added to the grid;
    where it came out, the water is taken away. That is all a wave needs: the heap runs off to all sides. Where a body
-   met the water faster than 1.8 m/s (all of its speed up and down, a quarter of its speed along the water: a bow
-   cuts, an underside slams) the water turns white and some of it is thrown up (`splashes`), and the water a body
+   met the water faster than the ocean's `splash_from` (1.8 m/s; all of its speed up and down, a quarter of its speed along the water: a bow
+   cuts, an underside slams) the water turns white and some of it is thrown up (`splashes`: each starts at the
+   nearest cell around that place which no body holds down, up to 24 cells away, and flies away from the body; where
+   there is none, nothing is thrown), and the water a body
    leaves behind at more than 1.5 m/s is left white, more so the faster it went. A body that moves along the water
    piles more of it up than its depth alone (the water has no time to get out of its way): up to twice as much, at
    7 m/s and faster.
@@ -232,6 +313,80 @@ Each pass:
 
 The splashes become particles of the spray entity. The drawn wake of `water::wake` (above) gives way inside the grid
 when its boat is one of the bodies.
+
+**The shore map** (`src/shore`, `shore_at()` in the material): baked from a raster of what stands in the ocean's
+square (`water::stir::make_raster` and the `stand_...` functions the stirred water's walls use, here over the whole
+square).
+
+1. `bake`: per cell the depth of the still water over the ground (0 on land), the distance to the nearest land, and
+   for each of eight ways (every 45°) how much of a sea that runs that way arrives. For a way the square is gone
+   through line by line as the sea runs; five ways of the sea's spread (30° to each side) are followed separately,
+   each casting a straight shadow behind land, and what arrives is their sum: deep shelter close behind an island
+   that fills in as the shadows part. A bank under less than 0.6 m of water lets less through the shallower it is.
+2. `calm_of`, when the sea is another: the swell's and the wind's ways (`water::towards`, from the waves themselves)
+   pick their shares between the map's two nearest ways; a little is always left (0.04 of the swell, 0.12 of the
+   wind's waves); and the depth takes its part: the share depth / (2.6 × `water::sea::usual`), since a wave breaks
+   when it is 0.78 of the depth high. The result is a `GLT::render::water_calm`, which the sea and the renderer's
+   volume carry: `water::sample` and core's `water_at` look the two shares up over the point asked for and scale
+   each wave by its group's.
+3. `picture`: the same as a texture for the material (the shelter of both groups, the depth, the distance), a live
+   texture of its own per ocean. The material scales the waves while it loads them (`load_waves`), in `vertex()` and
+   in `surface()`, the ripples with the wind's share, and draws the surf from the depth, the distance and the shelter.
+4. **The waves' lag** (what turns them). `bake` also follows a sea's crests in from the square's edges, over a grid
+   of every other cell: a cell is reached from its neighbours as late as the water over it makes a wave slow (its
+   speed goes with tanh((k depth)^0.75)^(2/3), at most 2.5 times slower than in the open), land is not crossed, and
+   of the ways round land the quickest counts. What a cell is later than the open sea's crests is its lag (in
+   meters). The map keeps it for the eight ways and for a wave of 12 m and one of 72 m. `calm_of` reads the swell's
+   and the other waves' lag between those (by their ways and by how long they are together, `water::length_of`) and
+   takes its slope. A wave's phase there is its own plus its wave number times the lag, and its wave vector its own
+   plus its wave number times the slope: it turns towards the shallows and gets shorter. In the open the lag is
+   exactly 0, so nothing changes there.
+5. **Walls.** `bake` finds for every cell the nearest land and how steeply the ground falls off in front of it (the
+   depth a cell out): from 0.3 m of depth a meter out land throws waves back, at 1.2 m and more 0.7 of a wave. Less
+   further out (none beyond 40 m), and none where two walls' halves meet. A wave thrown back is the wave of that
+   place seen in the wall's mirror: its phase the place's plus twice its wave vector along the way to the wall. It
+   lifts the surface only; waves under 8 m are not thrown back, those over 16 m fully.
+6. **The breakers.** `GLT::render::breaker_at` (core) and the material's `breaker_at` take the land: the depth a
+   train breaks in is 2.56 times its height there; from 4 times that depth inwards the ground's part grows, under
+   2.5 times it is all the ground's: the place in a crest's life is then the depth's (steep from 2.2 times the
+   breaking depth, the lip over at it, crashed and gone at 0.3 of it), every crest breaks and along all of it.
+7. **Running on.** `calm_of` does not take a cell's waves down by the water's own depth but by the depth the waves
+   feel there (`felt_depth`): the water's own, or what the cells around feel less what a wave gives up on its way
+   from them, whichever is more. A wave gives up 0.36 of the depth it needs (2.6 times its usual height) per wave
+   length it runs, three times as fast over land, so the number is followed from cell to cell over the square
+   (forwards and backwards, twice) for the swell's length and for the other waves' length. Land higher than the
+   highest crests reach with what is left keeps its number (so the waves are whole right up to a cliff) but passes
+   nothing on. Land within 96 m of water has the shelter of the nearest water that is at least 0.6 m deep, and the
+   lag of the nearest water, so the waves' numbers go on over the land. And the water on the land moves with the
+   sea at its waterline: a cell of land has, where a cell of water has the way to the nearest land, the way to the
+   nearest water (`water:wall`'s first two bytes are the way to the shoreline from either side), and a wave's phase
+   over land is taken at that waterline (`GLT::render::wave_over`, the material's `land.steady`). Without that the
+   waves travelled on over the land as waves: stripes of water on a beach with dry sand between them and the sea.
+   So the water on a beach is one sheet that comes up from the sea and goes back into it. The cells' depth in `water:shore` is the
+   depth the swell feels (the water's own where that is more), the fourth byte of `water:wall` the depth the other
+   waves feel: the material and the CPU take the waves down by those. Ground that only just reaches the surface
+   (up to 5 cm over it) counts as land in the map; it used to count as 32 m of water, which put the open sea's
+   waves at full height into single cells along a waterline. The material draws white water where the sea is on
+   or close to land, as much as there is left of the waves there.
+8. One struct carries all of it to the CPU's surfaces: `GLT::render::water_calm` holds the shares and, as the very
+   bytes of the material's textures, the depth, the lag (two bytes a number, `water:lag`: the material reads the
+   four cells around a place and puts the numbers together itself, since a byte read between cells comes back
+   rounded to a byte on some GPUs), its slope (`water:turn`) and the walls (`water:wall`). `GLT::render::water_over(calm, x, z)` reads them for a point as the material's
+   `land_at` does, `GLT::render::wave_over` turns one wave by it. `water::sample`, core's `water_at` and the
+   breakers' lean use those, so what floats lies on the turned, thrown-back, breaking sea that is drawn.
+9. Forward+ does not work the surface out a second time for what it draws from above the water: the water's
+   surface is drawn into a depth image first, and what lies behind it is in the water (its README: **water surface
+   depth**). So the sand a wave runs over is coloured as under water exactly where the drawn water covers it, and
+   the sea floor a trough lays open is dry. The caustics on what is under the water come from the sea's own small
+   waves (`water::sea::lenses`, 64 of them from 24 m down to 8 cm, every way around the wind, in
+   `GLT::render::water_volume::ripples`) and from the stirred water's texture (`water_volume::stirred`), so they
+   change with the wind and a hull's wake shows in them.
+
+Cost on the cloud's core: the bake of 1024 × 1024 cells takes about 0.6 s once (most of it the lag of sixteen seas);
+what the land means for a sea and its textures some milliseconds when the sea changes; a pass costs seven texture
+reads per vertex and per pixel (the shore, four for the lag, its slope, the walls), a second sine and cosine per
+wave within 40 m of a wall, and one lookup per `water::sample`. What stands in the ocean is looked for every
+fifteenth pass.
 
 **The surface** (`shader/water.material`): the normal per pixel from the waves and ripples (what is too small to see
 roughens the surface instead); the wind's gusts roughen the water in patches that drift with it, with calmer, glossier
@@ -255,8 +410,10 @@ glows; what is behind it the renderer draws.
 **The water** (the renderer, from `GLT::render::water_volumes`): whatever is under the surface is coloured by how much
 water the light went through: on its way down from the sun and the sky (absorbed, red first) and on its way to the
 camera (absorbed, and the water's own colour where it is thick), so a sandbank 1.5 m down is turquoise and the floor
-12 m down is deep blue, and the waves' caustics play on it: a fine sharp net just under the surface, wider and
-softer the deeper it is, gone by about 30 m (small ripples focus in shallow water, long waves far down). Where the view goes down into the water and meets nothing,
+12 m down is deep blue, and the waves' caustics play on it: the light the sea's own small waves and a hull's wake
+focus at that moment, a fine quick net just under the surface, wider and softer the deeper it is, fading out below
+about 30 m (small ripples focus in shallow water, long waves far down), calm and regular under a breeze, restless
+under a strong wind. Where the view goes down into the water and meets nothing,
 it shows deep water. Under the surface (the camera's height against the waves at its place, on the CPU) the whole view
 is seen through water instead of the air's fog, and the sky through the surface above.
 
@@ -270,10 +427,11 @@ water come from the path tracer's caustics map (rays from the sun through this s
 **With forward_plus's traced reflections** (Game settings, Ray tracing): the surface seen from above reflects what the
 path tracer traced for it where that is a surface (`traced_reflection_share`: the boat, the coast, a buoy, mixed in by
 the share of the reflections around a pixel that met them); the sky and
-the waves beyond stay `sky_horizon` and `sky_zenith`, and the sun's glint the material's own.
+the waves beyond stay `sky_horizon` and `sky_zenith`, and the sun's glint the material's own. Under a sky material (the
+realistic_sky plugin's) the water mirrors that sky instead, and its own colour and its foam are as bright as the light over it.
 
-**Not yet** (forward_plus): refraction (the renderer can't hand a material the scene behind it), reflections of the real sky and of
-what stands around without the traced reflections (no reflection probes), the waterline across the lens when the camera is half under, god rays,
+**Not yet** (forward_plus): refraction (the renderer can't hand a material the scene behind it), reflections of a background
+material (a sky material is mirrored) and of what stands around without the traced reflections (no reflection probes), the waterline across the lens when the camera is half under, god rays,
 spray thrown off a breaker's lip, breakers that know the sea floor (they break anywhere, not only where it gets
 shallow), more than one drawn wake at a time (the stirred water has every boat's near the camera), wakes that move
 what floats.
@@ -307,13 +465,14 @@ Its modules are exported as `water`: game code that makes oceans imports them (`
 | `src/wake.edh/.ed` | `water::wake`, a wake's trail and wash (`water::advance`), the material's values for it |
 | `src/buoyancy.edh/.ed` | What floats: a body's columns (`profile_of`), the water's push on it (`push_of`: lift, damping, drag); `water::buoyancy::floating` |
 | `src/stir.edh/.ed` | The stirred water: the grid (`water::stir::layer`), bodies as it sees them (`solid`, a hull's faces), `press`, `churn`, its walls (`clear_standing`, `stand_solids`, `stand_ground`, `stand_triangles`, `wall_up`) and the sea against them (`wash`), `advance`, its texture (`picture`) and the material's values; `water::stir::stirring` |
+| `src/shore.edh/.ed` | The ocean's shore: the map of what the land does to the sea (`bake`: depth, distance to land, shelter from eight ways, the waves' lag for eight ways and two lengths, the land that throws waves back), what that means for a sea (`calm_of`: the shares, the lag and its slope, the depth, the walls), the material's shore texture (`picture`) |
 | `src/clipmap.edh/.ed` | The rings' mesh, and the shader's choice of cells on the CPU (for the test) |
 | `shader/water.material` | The material: `vertex()` places the rings and moves them (waves, breakers, wake, stirred water), `surface()` shades |
-| `test/water_test.ed` | Without a window: the waves a wind makes (the same lengths for every wind), the swell, depth, the CPU surface, one ring over every point of the square, the material's values, presets and edits on the material, the renderer's surface, the breakers (trains, which lobes break, the lean), a wake's trail and wash, the stirred water (where a line goes through each shape, a hull's faces, a crate dropped in, plates as a hull, a driven hull's bow wave, trough and white water, a propeller's churn, the texture), floating (a body's columns, how deep it lies, slamming in, a tipped raft, a hull's drag along and across, a dropped cube with and without the stirred water under it), walls (a quay: calm behind it, the wave piled up before it; a beach as a height field, turned too; a block of triangles, the same as a bridge and on its side; an open sheet of ground; the sea washing against a wall), and that the material's code compiles |
+| `test/water_test.ed` | Without a window: the waves a wind makes (the same lengths for every wind), the swell, depth, the CPU surface, one ring over every point of the square, the material's values, presets and edits on the material, the renderer's surface, the breakers (trains, which lobes break, the lean), a wake's trail and wash, the stirred water (where a line goes through each shape, a hull's faces, a crate dropped in, plates as a hull, a driven hull's bow wave, trough and white water, a propeller's churn, the texture), floating (a body's columns, how deep it lies, slamming in, a tipped raft, a hull's drag along and across, a dropped cube with and without the stirred water under it), the shore map (an island's shelter from every way and how it fills in, a beach's depth, the shares for a swell and a wind from different ways, the surface behind the island on the plugin's and on core's side, the texture), walls (a quay: calm behind it, the wave piled up before it; a beach as a height field, turned too; a block of triangles, the same as a bridge and on its side; an open sheet of ground; the sea washing against a wall), and that the material's code compiles |
 
 In the engine: `core/src/render/water.edh` (the volumes, `water_height`, and the breakers' life: `breaker_at`,
 `breaker_lean`), and in forward_plus `shader/common.glsl`
-(`water_path`, `through_water`, `water_caustics`), `forward.frag` and `sky.frag`.
+(`water_path`, `through_water`), `forward.frag` (the water surface's depth, `water_caustics`) and `sky.frag`.
 
 `edaxc test` runs the test (with `GLT_ENGINE_CORE` set as above). `GLT_WATER_DEMO=1` gives a session without a camera
 a camera, a sun, a sandy floor 12 m down with a sandbank and rocks, and an ocean; `GLT_WATER_DEMO_VIEW=0..7` picks the
@@ -328,7 +487,16 @@ run along -z past the origin (a boat that has gone at `speed` for six seconds, i
 and a hull drives in a circle at that speed in m/s (both are kinematic colliders the demo moves, so it needs no
 physics plugin; view 6 looks at them), around a quay (a box), a rock (a mesh collider) and a sandbank (a height
 field) that stand in the water: `GLT_WATER_DEMO=1 GLT_WATER_DEMO_VIEW=6 GLT_WATER_DEMO_STIR=7`, from above with
-`GLT_WATER_DEMO_EYE="5 16 2" GLT_WATER_DEMO_TARGET="4 0 -14"`.
+`GLT_WATER_DEMO_EYE="5 16 2" GLT_WATER_DEMO_TARGET="4 0 -14"`. `GLT_WATER_DEMO_SLOW=<share>` lets the session's time
+run that much slower (0.04: a second takes 25), so a machine that needs half a second for a frame still takes small
+steps: the crate's splash frame by frame with `GLT_WATER_DEMO_STIR=7 GLT_WATER_DEMO_SLOW=0.04
+GLT_WATER_DEMO_EYE="11 2.6 -3.5" GLT_WATER_DEMO_TARGET="5 0.9 -9"`. `GLT_WATER_DEMO_SHORE=1` puts an island with a flat
+beach (a height field, 180 m across at the waterline, on a shelf that falls off to deep water 380 m out) 260 m along
+-z and a mole across the sea's way 220 m before it, for the shore map: from high above with
+`GLT_WATER_DEMO_EYE="-260 330 -700" GLT_WATER_DEMO_TARGET="0 0 -240"` (the crests bending in around the island), the
+beach from close by with `GLT_WATER_DEMO_EYE="-30 14 -420" GLT_WATER_DEMO_TARGET="-10 0 -365"`, the mole with
+`GLT_WATER_DEMO_EYE="-150 60 -600" GLT_WATER_DEMO_TARGET="-40 0 -500"`. `GLT_WATER_DEMO_WIND="speed direction turn"` gives the
+world a wind with its arrows drawn, which blows `turn` degrees further after ten seconds, to watch the sea follow it.
 
 ## Floating things on it
 

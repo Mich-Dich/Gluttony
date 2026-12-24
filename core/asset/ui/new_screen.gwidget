@@ -1,0 +1,33 @@
+// A screen of the game's interface. Widgets are listed in the order they are drawn, a parent before its children.
+// The engine's loading screen (core/asset/ui/loading.gwidget) shows most of what a widget can say; all of it is in
+// Edax's docs/design/stdlib/ui/retained.md
+widget screen {
+    width = fill;
+    height = fill;
+}
+widget panel {
+    in = screen;
+    look = "card";
+    flow = column;
+    gap = 12;
+    width = 360px;
+    align_x = center;
+    align_y = center;
+    text = "A new screen";
+    text_role = title;
+}
+widget hint {
+    in = panel;
+    text = "Change this file to make it yours.";
+    text_color = text_muted;
+    wrap = true;
+    width = fill;
+}
+widget close {
+    in = panel;
+    kind = button;
+    look = "button.primary";
+    text = "Close";
+    action = "close";
+    align_x = end;
+}

@@ -76,7 +76,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer fr
     uint shadow_pad_1;
     uint shadow_pad_2;
     vec4 ambient_below;         // the ambient light from below (`ambient`: from above)
-    vec4 sky;                   // x: 1 when the sky cube is drawn (0: the clear colour)
+    vec4 sky;                   // x: 1 when a sky is drawn (0: the clear colour), y: 1 when it lights the world (a sky
+                                // material: its light in place of `ambient` and `ambient_below`), z: how strongly, w: how much of the fog's colour is its light
     vec4 camera_world;          // xyz: where the camera is in its tile of the world (the materials' camera_world)
     vec4 camera_tile;           // xyz: which tile (WORLD_TILE meters on each axis)
     vec4 sun;                   // cos of the disc's half size, its brightness, its light (-1: none)
@@ -87,14 +88,20 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer fr
     vec4 water_absorption;      // rgb per meter
     vec4 water_scatter;         // rgb: the colour of deep water
     vec4 water_shape;           // the crests' lean (chop), how many water_waves, the sum of their heights (m: the most
-                                // they lift the surface above the level)
+                                // they lift the surface above the level), how many water_ripples
     vec4 water_waves[16];       // n.x, n.z (radians per meter), height (m), phase at the camera (rad)
+    vec4 water_ripples[64];     // the same of the small waves that focus the light (the caustics), the longest first
+    vec4 water_stirred;         // the stirred water's square: its center relative to the camera (x, z), its side (m),
+                                // 1 when there is any
     traced_list traced;         // the path tracer's lighting of this frame's pixels (TRACED_* in traced_flags), then
                                 // with TRACED_REFLECTIONS one more each for the glass and water in front
     uint traced_flags;          // 0: none
     uint traced_width;          // its texels across (the image's pixels, or fewer: traced at a share of the resolution)
     float traced_reach;         // with traced caustics: how far from the camera (x or z, m) they reach
     uint traced_height;         // its texels down
+    uint water_stirred_image;   // the stirred water's texture (how it rises along x in green and along z in blue, 128 a
+    uint water_stirred_sampling; // level, 127 more a slope of 1) in the bindless table, and its sampler
+    wind_field wind;            // the world's wind (the contract's wind_at)
 };
 
 // The traced texels of a fragment at `at` (gl_FragCoord.xy), `distance` from the camera: `count` of them (1 when every
@@ -203,6 +210,13 @@ bool traced_at(frame_data f, vec2 at, float distance, float slope, out vec3 sun,
 // Its density is fog_color.w at the fog's height and falls off exponentially above it (fog.y per meter; 0: the same
 // everywhere), integrated along the ray from fog.z meters on (Quilez's closed form). Looking towards the first
 // directional light it glows with that light (fog.w). fog.x is the fog's height relative to the camera
+// With a sky material f.sky.w of that colour is the sky's light behind the fog: who has the blurred sky bound mixes it
+// in (fog_way: which way to look it up)
+vec3 fog_way(vec3 p) {
+    vec3 d = normalize(p + vec3(0.0, 1e-4, 0.0));
+    return normalize(vec3(d.x, max(d.y, 0.0) + 0.03, d.z));
+}
+
 float fog_amount(frame_data f, vec3 p, out vec3 fog_rgb) {
     fog_rgb = f.fog_color.rgb;
     float density = f.fog_color.w;
@@ -249,11 +263,11 @@ bool over_water(frame_data f, vec2 p) {
     return all(lessThan(abs(p - f.water_area.xy), vec2(f.water_area.z)));
 }
 
-// The water's surface over `p` (camera relative, x and z): its height relative to the camera, with the waves. The
-// crests lean (chop), so the point of the surface over `p` came from beside it: found in a few steps
-float water_surface(frame_data f, vec2 p) {
+// The water's surface over `p` (camera relative, x and z): its height relative to the camera, with `share` of the
+// waves. The crests lean (chop), so the point of the surface over `p` came from beside it: found in a few steps
+float water_surface(frame_data f, vec2 p, float share) {
     int count = min(int(f.water_shape.y), 16);
-    float chop = f.water_shape.x;
+    float chop = f.water_shape.x * share;
     vec2 from = p;
     for (int step = 0; step < 3 && chop > 0.0; step++) {
         vec2 moved = vec2(0.0);
@@ -270,13 +284,15 @@ float water_surface(frame_data f, vec2 p) {
         vec4 w = f.water_waves[i];
         height += w.z * cos(dot(w.xy, from) + w.w);
     }
-    return f.water_level.x + height;
+    return f.water_level.x + height * share;
 }
 
 // The water's surface over `p` (camera relative) where `p` can be under it, for water_depth_from and water_path_from:
 // the waves lift it no more than water_shape.z over the level, so a point higher than that is above it without
 // working the waves out. -1e30 (far below everything) there, without water, and beside the square while the camera is
-// above the water (water_path_from looks at the surface beside the square only from under it)
+// above the water (water_path_from looks at the surface beside the square only from under it). The waves are the
+// frame's: as the land leaves them at the camera. From above the water the forward pass does not use this for what it
+// draws: it has the depth of the surface that is drawn (forward.frag's front_depth)
 float water_surface_near(frame_data f, vec3 p) {
     if (!water_on(f) || p.y >= f.water_level.x + f.water_shape.z) {
         return -1e30;
@@ -284,7 +300,7 @@ float water_surface_near(frame_data f, vec3 p) {
     if (!camera_under_water(f) && !over_water(f, p.xz)) {
         return -1e30;
     }
-    return water_surface(f, p.xz);
+    return water_surface(f, p.xz, 1.0);
 }
 
 // How many meters `p` (camera relative) is under the water's surface (0: above it or beside the square), the surface
@@ -305,7 +321,7 @@ float water_depth(frame_data f, vec3 p) {
 float water_crossing(frame_data f, vec3 dir) {
     float t = f.water_level.x / dir.y;
     for (int step = 0; step < 2; step++) {
-        t = max(water_surface(f, dir.xz * t) / dir.y, 0.0);
+        t = max(water_surface(f, dir.xz * t, 1.0) / dir.y, 0.0);
     }
     return t;
 }
@@ -336,52 +352,33 @@ float water_path(frame_data f, vec3 p) {
     return water_path_from(f, p, water_surface_near(f, p));
 }
 
+// A sky material's light, blurred once a frame (shader/sky_light.comp): as surfaces of a roughness mirror it (its mips),
+// and what a dull surface facing each way gets of it. Bound in the forward pass (forward_plus::has_sky_light)
+#ifdef SKY_LIGHT_BOUND
+layout(set = 1, binding = 4) uniform samplerCube sky_blurred;
+layout(set = 1, binding = 5) uniform samplerCube sky_around;
+#endif
+
+// The colour of deep water: as the ocean has it, for a clear day; under a sky material times the light there is over it
+// (1 on such a day)
+vec3 deep_water(frame_data f) {
+#ifdef SKY_LIGHT_BOUND
+    if (f.sky.y > 0.5) {
+        vec3 day = textureLod(sky_around, vec3(0.0, 1.0, 0.0), 0.0).rgb * f.sky.z;
+        if (f.directional_count > 0u && f.sun.z >= 0.0) {
+            light sun = f.lights.items[uint(f.sun.z)];
+            day += sun.color_intensity.rgb * max(-sun.direction_kind.y, 0.0) / PI;
+        }
+        return f.water_scatter.rgb * day;
+    }
+#endif
+    return f.water_scatter.rgb;
+}
+
 // `color` seen through `path` meters of water: absorbed (red first), and the water's own colour where it is thick
 vec3 through_water(frame_data f, vec3 color, float path) {
     vec3 t = exp(-f.water_absorption.rgb * path);
-    return color * t + f.water_scatter.rgb * (1.0 - t);
-}
-
-// The pattern of light the waves focus on what is `depth` meters under the surface (0 to about 1): the edges of moving
-// cells. Small ripples focus just under the surface and long waves far down, so the net is fine and sharp in shallow
-// water and wide and soft in deep water: two sizes a factor of two apart around the size for this depth, faded into
-// each other; `p` a world position (x, z, meters), repeating every 4096 m
-float water_caustics(vec2 p, float time, float depth) {
-    float c = 0.0;
-    float size = clamp(log2(1.6 / (0.5 + 0.35 * depth)), -2.5, 1.5);
-    float lower = floor(size);
-    float between = size - lower;
-    float scale = 0.55 * exp2(lower);
-    float sharp = mix(5.0, 2.0, smoothstep(1.0, 12.0, depth));
-    for (int layer = 0; layer < 2; layer++) {
-        vec2 q = p * scale + vec2((lower + float(layer)) * 17.3, (lower + float(layer)) * 5.1);
-        q += 0.35 * vec2(sin(q.y * 0.9 + time * 0.7), sin(q.x * 0.8 - time * 0.6));     // bent, not straight cells
-        vec2 cell = floor(q);
-        vec2 inside = q - cell;
-        float first = 8.0;
-        float second = 8.0;
-        for (int y = -1; y <= 1; y++) {
-            for (int x = -1; x <= 1; x++) {
-                vec2 at = cell + vec2(x, y);
-                vec2 wrapped = mod(at, 4096.0 * scale);
-                uint h = uint(int(wrapped.x)) * 1597334677u ^ uint(int(wrapped.y)) * 3812015801u
-                    ^ uint(int(lower) + layer + 8) * 2798796415u;
-                h = (h ^ (h >> 16)) * 2246822519u;
-                vec2 jitter = vec2(float(h & 0xffffu), float(h >> 16)) / 65535.0;
-                vec2 point = vec2(x, y) + 0.5 + 0.4 * sin(time * (0.6 + 0.4 * float(layer)) + jitter * 6.2831);
-                float d = length(point - inside);
-                if (d < first) {
-                    second = first;
-                    first = d;
-                } else if (d < second) {
-                    second = d;
-                }
-            }
-        }
-        c += pow(clamp(1.0 - (second - first) * 2.2, 0.0, 1.0), sharp) * (layer == 0 ? 1.0 - between : between);
-        scale *= 2.0;
-    }
-    return c;
+    return color * t + deep_water(f) * (1.0 - t);
 }
 
 // Per cluster the number of lights that touch it, then per cluster MAX_LIGHTS_PER_CLUSTER light indices

@@ -20,7 +20,11 @@ A renderer plugin (`GLT::api::renderer`, priority 20, so the default when no `--
 6. **Tonemapping** (`shader/tonemap.frag`): bloom mixed in by `bloom`, the metered (or manual) exposure, AgX (with a mild punchy look), ACES or Khronos PBR Neutral, a vignette, sRGB encoding into the window's image or the offscreen image.
 7. **Debug lines** (`shader/debug.vert`, `debug.frag`): the session's `GLT::render::debug_draw` lines over the finished image, one pixel wide and alpha blended: those of batches marked `on_top` over everything, the others tested against the frame's depth (not written). Their points are moved relative to the eye like everything else.
 
-**Water** (`GLT::render::water_volumes`, which a water plugin fills): the body of water nearest the camera reaches the shaders in the frame data (its level and square relative to the camera, its absorption and colour, whether the camera is under its surface: its waves' height at the camera, on the CPU). Opaque surfaces under its level get the sun and sky light through the water above them (absorbed per channel, red first) and caustics (`water_caustics`, the edges of moving cells), and every surface is seen through the water between it and the camera (`water_path`, `through_water`): from above what is under the level, from below everything, which then gets no air fog. The water's surface over a pixel is worked out once and shared by both, and not at all above the highest the waves reach (`water_shape.z`, the sum of the waves' heights) or outside the square. The sky pass shows deep water where the view goes down into the square and meets nothing, and under water the sky through the water above.
+**A sky material** (`domain = sky`): the sky pass runs its code for every pixel (`shader/sky.frag`, a pipeline per variant). It is also drawn into a cube of 64 texels a side each frame, which `shader/sky_light.comp` turns into the light on surfaces: a cube blurred by roughness (its mips) and one of the light a dull surface facing each way gets. They replace the environment's ambient colours, colour the fog (`fog_sky`) and light the water's own colour.
+
+**Render features** (core: `render/feature.edh`): their compute passes run first in the frame (`GLT::render::feature_host`), each in the GPU lane as "feature: ...". The scene views they ask for (`scene_view`: how far everything opaque is along a direction) are drawn as further shadow views, culled with them, each into a depth image of its own; `shader/scene_view.comp` turns it into meters.
+
+**Water** (`GLT::render::water_volumes`, which a water plugin fills): the body of water nearest the camera reaches the shaders in the frame data (its level and square relative to the camera, its absorption and colour, whether the camera is under its surface: its waves' height at the camera, on the CPU). What is in the water is decided by the surface that is drawn, not worked out a second time: a blended material that writes depth (a water's surface is one) is drawn into a depth image of its own before anything is shaded (the pass **water surface depth**, one texel when there is no water), and a fragment of the forward pass that lies behind that depth is under the water, wave for wave, also where the sea runs up a beach or draws back from it (so a water's surface has to be a blended material with `depth_write`: without it nothing is known to be under it from above). From that depth the fragment has how far the view runs through the water to it (`through_water` colours it by that) and, as how far that way goes down, how deep it is: the sun's and the sky's light are absorbed over that depth (per channel, red first), and the sun's is focused into caustics. **The sun's shadow under water** lies where the water bends the light to: in the water the sun's light goes down steeper than it came (Snell's law at the level, 1.333), so a fragment under water asks the shadow maps about the place where its light went into the water, not about itself. A boat's shadow on the sea floor is then under the boat's own pattern in the caustics and not off to one side (at 5 m and a sun 40 degrees up the two were 3 m apart). What stands in the water still casts its shadow: a second and third lookup along the straight line to the sun tell whether something is in the way before that line leaves the water (three lookups for a fragment under water, one for all others). **The caustics** are the water's own (`water_caustics` in `forward.frag`): the frame has the small waves that focus the light (`water_ripples`, 64 of them from 24 m down to 8 cm as the water plugin's sea has them for its wind) and the stirred water's texture (what a hull leaves); a fragment takes the surface's curvature over it from those (where the sun's light came through, bent by the water), and how bright it is from how much that curvature squeezes or spreads the light on its way down (one over the determinant, red bent a little less than blue). What is finer than the depth lets stay together, or than a pixel, is left out wave by wave, so the net is fine under shallow water, wide and soft further down, with no steps, and it changes with the wind. From under the water the view is as before: the water's surface over a fragment worked out from the frame's waves (`water_surface_near`, the waves as the land has them at the camera's place), everything seen through the water (`water_path_from`), no air fog. The sky pass shows deep water where the view goes down into the square and meets nothing, and under water the sky through the water above.
 
 The frame is laid out with `std::graphics::graph` (barriers, transient memory); the cluster buffer is a transient graph buffer.
 
@@ -62,7 +66,7 @@ Everything is drawn relative to the camera (`GLT::world::view_space`, `core/src/
 
 ## Statistics
 
-**Resolution** (Game settings, Renderer, **Resolution**): the frame can be drawn smaller than the image it ends in. `resolution` is the share of the image's width and height the depth, the HDR target, the clusters, the ambient occlusion, bloom, metering and the path tracer's lighting are made at (the projection keeps the image's aspect); the tonemap pass scales the HDR target up into the image with its linear sampler. The debug lines are tested against a depth of the image's size then: `depth_upscale.frag` writes the frame's depth into it (the nearest texel, compare always) in a pass of its own. With `gpu_budget` (ms, 0: off) the resolution follows the GPU time of a recent frame (all of the graph's passes and the path tracer's rays; not its scene structures, which take as long at every resolution): over the budget it drops at once by as much as the budget's share asks for (the pixels go with the square of the side, at least to 70 %), under 70 % of it it climbs by 1/16; never under `lowest_resolution` or over `resolution`, in steps of 1/16 (so the graph's textures are made again only then), and after a change it waits eight frames for timings of the new size. So the same project draws every pixel on a fast GPU and fewer on a slow one.
+**Resolution** (Game settings, Renderer, **Resolution**): the frame can be drawn smaller than the image it ends in. `resolution` is the share of the image's width and height the depth, the HDR target, the clusters, the ambient occlusion, bloom, metering and the path tracer's lighting are made at (the projection keeps the image's aspect); the tonemap pass scales the HDR target up into the image with its linear sampler. The debug lines are tested against a depth of the image's size then: `depth_upscale.frag` writes the frame's depth into it (the nearest texel, compare always) in a pass of its own. With `gpu_budget` (ms, 0: off) the resolution follows the GPU time of a recent frame (all of the graph's passes): over the budget it drops at once by as much as the budget's share asks for (the pixels go with the square of the side, at least to 70 %), under 70 % of it it climbs by 1/16; never under `lowest_resolution` or over `resolution`, in steps of 1/16 (so the graph's textures are made again only then), and after a change it waits eight frames for timings of the new size. So the same project draws every pixel on a fast GPU and fewer on a slow one.
 
 Offscreen, each frame publishes on the target (`GLT::api::offscreen_target::publish_statistics`) what the culling counted in the newest finished frame (the counters of a frame slot are read when the slot is used again: records, commands drawn, triangles, clusters, hierarchy nodes tested, draws at a lower level), the GPU time of the graph's passes (`forward` and `forward blended` apart, so a trace shows what the water costs) and of its geometry (culling, depth prepass and forward pass): the editor's Scene and Mesh view show them, and the Mesh editor's rendering analysis samples them.
 
@@ -83,21 +87,27 @@ The CPU side is traced in zones the Profiler shows: `forward+ materials` (resolv
 ## Ray traced lighting (optional)
 
 On a GPU with ray tracing the path tracer can light Forward+'s pixels (Game settings, **Ray tracing**, all off by default;
-nothing of it is made while they are off, and without ray tracing they do nothing and say so once in the log):
+nothing of it is made while they are off):
 
-- **Traced shadows:** the sun's light reaching each pixel's surface comes from rays (four points of the sun's disc, the
-  same every frame, turned per pixel) instead of the shadow maps: exact and soft, no acne, no cascade edges, dimmed and
+- **Traced shadows:** the sun's light reaching each pixel's surface comes from rays (two to four points of the sun's
+  disc, the same every frame, turned per pixel: the outer two first, the inner two only where those two disagree, which
+  is at a shadow's edge) instead of the shadow maps: exact and soft, no acne, no cascade edges, dimmed and
   tinted by the water and glass it goes through, and under water focused by the waves (**Traced caustics**: the path
   tracer's caustics map, 32 m square around the camera; beyond it, or with Traced caustics off, Forward+'s own caustics
-  pattern as without traced shadows). Other lights keep their shadow maps, and so does a pixel whose traced surface isn't the
+  as without traced shadows). Under the water's level the ray follows the light: up through the water as steep as the
+  water bent it, then on towards the sun (two rays), so the shadow of what floats lies where the caustics have it.
+  Other lights keep their shadow maps, and so does a pixel whose traced surface isn't the
   fragment's (glass and water in front: they are drawn over it).
 - **Traced reflections:** a smooth surface (roughness under 0.4) reflects what its mirror reflection meets (the sky
   without the sun's disc, or that surface lit by its lights, its own light and the light around it), weighed by Schlick's
   Fresnel and fading out towards roughness 0.4. For glass and water (transmission in a material's path-traced branch)
   the reflection is traced too and, where it meets a surface (not the sky or other water), reaches the material through
-  the contract's `traced_reflection` and `traced_reflection_share` (the share of the reflections traced for the same
-  glass or water up to two texels around the fragment that met a surface, and their light): the water plugin's water
-  mixes the boat and the coast over its own sky colours by that share.
+  the contract's `traced_reflection`: the water plugin's water shows the boat and the coast over its own sky colours.
+  A water pixel takes what was traced for the water around it only where that water is the pixel's own: the two within
+  a hundredth of their distance (and 3 cm) of each other, measured across the surface. Not along the view: a low view
+  goes many meters further for a wave a few centimeters lower, so measured along it the reflection would come and go
+  with the angle whenever the two renderers' waves differ a little. They must not differ much either: the path tracer
+  moves a material's vertices with the same `vertex()` and the same inputs, the mesh's colours included.
 
 How: the plugin imports the path tracer's modules (`path_tracer::tracer`, forward_plus/build.ed) and keeps one
 `path_tracer::tracer` attached to its device with `attach_hosted` while a setting asks for it. `extract` hands it the
@@ -107,18 +117,38 @@ command buffer, before Forward+'s passes, into a buffer of the slot: per pixel a
 reflection and the surface's distance, then one per pixel for the glass and water in front. `forward.frag` takes a
 texel only where its distance is the fragment's.
 
+What it costs is the GPU's time, and most of it is the materials the rays meet, not the rays: a shadow ray through
+water runs the water's material once for every water surface it crosses, a caustics photon once each. So the path
+tracer asks a material on a shadow ray only for what it lets through (the contract's `SHADOW_RAY`), and the caustics
+map has as many photons as `traced_resolution` asks for (a quarter of them at 0.5). A recorded trace shows the time
+on the GPU's lane: **traced: scene structures** (building them) and **traced: rays**.
+
 `test/skinned_test.ed` (`edaxc test`) draws a column of two blocks on two joints standing, then bent 90° at the seam:
 the arm is drawn where the skin puts it and the top is gone; a skin too short is left out; with traced shadows the
 floor under the bent arm is dark (the path tracer skinned its copy) and not right of the standing column.
 
+**A machine that can't trace** has the four settings switched off by itself: the renderer asks the device when it
+is attached (`path_tracer::ray_tracing_problem`: no ray tracing at all, or a driver that only emulates it, see the
+path tracer's README), leaves the traced lighting off whatever the settings say, says why once in the log
+(`forward+: ray traced lighting is off on this machine: ...`) and marks the settings unavailable
+(`std::settings`' `set_unavailable`), so the editor's settings page shows them switched off with the reason. The
+values in the project's `settings.cfg` stay as they are: a project whose settings were made on a machine with ray
+tracing runs on one without, and still traces on the first. Rays that take over 250 ms a frame two frames in a row
+(emulated ray tracing no list knows) are switched off the same way, before the driver loses the device over them.
+
 `test/traced_test.ed` (`edaxc test`) checks it offscreen on lavapipe: without shadow maps a ball's shadow only with
 traced shadows, a metal floor mirroring the red ball only with traced reflections, a pool showing its traced
-reflection through `traced_reflection`, and the plain image again once it is off.
+reflection through `traced_reflection`, the plain image again once it is off, and a slab floating on a pond 4 m deep
+under a sun 45 degrees up whose shadow on the sand lies 2.5 m from under it (where the bent light is kept off), not
+4 m (the straight line), with the shadow maps and with the traced shadows. Lavapipe emulates ray tracing, so
+the test needs `GLT_EMULATED_RAY_TRACING=1` in its environment (without it the traced lighting stays off there too
+and the test's traced checks fail).
 
 `test/forward_background_test.ed` checks the environment's background material the same way: `engine:sky` blue above
 the horizon and darker below, a test background red towards +x and green towards -x, drawn again dimmer when an
 instance changes its colour, and a surface material named as the background reported with the sky black
-(`GLT_FORWARD_BACKGROUND_PNG=<prefix>` saves the images).
+(`GLT_FORWARD_BACKGROUND_PNG=<prefix>` saves the images); then a render feature's textures in a material, and a sky
+material: it moves, lights a ball from the right sides (the path tracer's test has the same numbers) and colours the fog.
 
 ## Not there yet
 
@@ -127,7 +157,7 @@ The rest of `docs/roadmap/renderer.md`: volumetric light (lamps and the sun scat
 ## Game settings
 
 The renderer shows a **Renderer** section in the editor's Game settings window (`forward_plus::render_settings`,
-through `std::settings`; kept in the project's `content/config/settings.cfg`): the draw distance (a camera's far plane
+through `GLT::settings`; kept in the project's `content/config/settings.cfg`): the draw distance (a camera's far plane
 is cut to it), the detail (scales the error the levels of detail may show), shadows on or off, and for every camera:
 ambient occlusion on or off, its strength and radius (times the camera's) and its quality (4 × 3, 6 × 4 or 8 × 6
 samples), bloom on or off, its strength and spread (times the camera's) and how many levels its chain has (fewer

@@ -1,6 +1,7 @@
 
 import std;
 import app::state;
+import engine::game::services;
 import engine::script::graph;
 import ui::icons;
 
@@ -25,7 +26,12 @@ namespace GLT::editor {
     // view (a pill that opens its views) at the top-left, the gizmo's settings at the top-right (move, rotate or scale,
     // world or local axes, snapping with its steps on a second row), the image's size and why there is none at the
     // bottom
-    void viewport(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, GLT::editor::icon_set& icons, bool main);
+    //
+    // While a game is played in it, what the game's plugins draw over its picture shows too (its interface: the layers
+    // of `services`, drawn for `world`, the world the image shows): under the loading screen, and with the pointer and
+    // the keys while the game has them
+    void viewport(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, mut std::ecs::world& world, mut GLT::game::services& services,
+        GLT::editor::icon_set& icons, bool main);
 
     // The newest pass of every lane (thread, GPU) from `board` into st.scene.lanes, and each lane's new passes into its
     // history (the statistics overlay's). Once per pass

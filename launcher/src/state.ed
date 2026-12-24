@@ -229,6 +229,8 @@ namespace GLT::launcher {
             },
         };
         st.draft_tags = std::join(st.draft.tags.as_span(), ", ");
+        // (an engine that was built since: its plugins are other ones)
+        for (mut GLT::launcher::engine_install& engine : st.engines) { GLT::launcher::refresh_engine(mut engine); }
         std::log::trace(f"editing [{st.draft.name}] (new [{index.is_none()}])");
         if (st.new_location.is_empty()) {
             st.new_location = match (std::env::variable("HOME")) {

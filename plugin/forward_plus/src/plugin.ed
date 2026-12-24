@@ -6,11 +6,14 @@ import engine::plugin_system::i_plugin;
 import engine::plugin_system::i_renderer;
 import engine::platform::window_types;
 import engine::render::scene;
+import engine::render::feature;
 import engine::render::material;
 import engine::render::shapes;
 import engine::render::water;
 import engine::render::particles;
+import engine::render::feature_host;
 import engine::world::space;
+import engine::wind::wind;
 import engine::animation::animator;
 import frame::state;
 import frame::passes;
@@ -31,6 +34,10 @@ namespace GLT::renderer::forward_plus { }
 namespace forward_plus {
 
     // CONSTANTS =======================================================================================================
+
+    // The longest a frame's rays may take on the GPU, the scene's structures not counted, before they are taken for
+    // emulated ray tracing (ms): hardware takes a tenth of it for a whole view
+    private compile_time f64 slowest_rays = 250.0;
 
     // MACROS ==========================================================================================================
 
@@ -289,6 +296,10 @@ namespace forward_plus {
                 wire_shader = std::some(forward_plus::compile_plain(made, mut compiler,
                     std::embed_text("../shader/wire.frag"), "forward_plus/wire.frag", shaders::stage::fragment)?);
             }
+            vk::shader<GLT::platform::vulkan> sky_light_shader = forward_plus::compile_plain(made, mut compiler,
+                std::embed_text("../shader/sky_light.comp"), "forward_plus/sky_light.comp", shaders::stage::compute)?;
+            vk::shader<GLT::platform::vulkan> scene_view_shader = forward_plus::compile_plain(made, mut compiler,
+                std::embed_text("../shader/scene_view.comp"), "forward_plus/scene_view.comp", shaders::stage::compute)?;
             shader_compiler = std::some(move compiler);
             texture_uploads = std::some(vk::uploader<GLT::platform::vulkan>::make(made)?);
 
@@ -296,11 +307,17 @@ namespace forward_plus {
             // culling pushes its constants; the tonemapping samples the HDR target
             mut vk::bindless<GLT::platform::vulkan> table = vk::bindless<GLT::platform::vulkan>::make(made,
                 vk::bindless_options{ .sampled_images = 4096, .storage_images = 16, .samplers = 16 })?;
-            // draws: set 0 the bindless table, set 1 what the forward pass lights with (the shadow atlas)
-            std::array<vk::set_binding, 3> lighting_bindings = [
+            // draws: set 0 the bindless table, set 1 what the forward pass lights with (the shadow atlas, the ambient
+            // occlusion, the sky's cube, the depth of the water's surface, a sky material's light blurred and from all around)
+            std::array<vk::set_binding, 6> lighting_bindings = [
                 vk::set_binding{ .binding = 0, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = vk::VK_SHADER_STAGE_FRAGMENT_BIT },
                 vk::set_binding{ .binding = 1, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = vk::VK_SHADER_STAGE_FRAGMENT_BIT },
                 vk::set_binding{ .binding = 2, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = vk::VK_SHADER_STAGE_FRAGMENT_BIT },
+                vk::set_binding{ .binding = 3, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = vk::VK_SHADER_STAGE_FRAGMENT_BIT },
+                vk::set_binding{ .binding = 4, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    .stages = vk::VK_SHADER_STAGE_FRAGMENT_BIT | vk::VK_SHADER_STAGE_VERTEX_BIT },
+                vk::set_binding{ .binding = 5, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    .stages = vk::VK_SHADER_STAGE_FRAGMENT_BIT | vk::VK_SHADER_STAGE_VERTEX_BIT },
             ];
             vk::set_layout<GLT::platform::vulkan> lighting_set = vk::set_layout<GLT::platform::vulkan>::make(made, lighting_bindings.as_span())?;
             vk::sampler<GLT::platform::vulkan> shadow_sampler = vk::sampler<GLT::platform::vulkan>::make(made,
@@ -348,6 +365,10 @@ namespace forward_plus {
                 post_layout.handle(), forward_plus::handle_of(bloom_down_shader), "main", 0)?;
             vk::pipeline<GLT::platform::vulkan> bloom_up = vk::pipeline<GLT::platform::vulkan>::make_compute(made,
                 post_layout.handle(), forward_plus::handle_of(bloom_up_shader), "main", 0)?;
+            vk::pipeline<GLT::platform::vulkan> sky_light = vk::pipeline<GLT::platform::vulkan>::make_compute(made,
+                post_layout.handle(), sky_light_shader.handle(), "main", 0)?;
+            vk::pipeline<GLT::platform::vulkan> scene_view = vk::pipeline<GLT::platform::vulkan>::make_compute(made,
+                post_layout.handle(), scene_view_shader.handle(), "main", 0)?;
             vk::pipeline<GLT::platform::vulkan> ssao = vk::pipeline<GLT::platform::vulkan>::make_compute(made,
                 post_layout.handle(), forward_plus::handle_of(ssao_shader), "main", 0)?;
             vk::pipeline<GLT::platform::vulkan> ssao_blur = vk::pipeline<GLT::platform::vulkan>::make_compute(made,
@@ -518,6 +539,9 @@ namespace forward_plus {
                 .adapt = move adapt,
                 .bloom_down = move bloom_down,
                 .bloom_up = move bloom_up,
+                .sky_light = move sky_light,
+                .scene_view = move scene_view,
+                .sky_vertex = forward_plus::handle_of(sky_vertex),
                 .ssao = move ssao,
                 .ssao_blur = move ssao_blur,
                 .nearest = move nearest,
@@ -596,7 +620,27 @@ namespace forward_plus {
             settings = ctx.services.settings.get<forward_plus::render_settings>();
             // the ray traced lighting: the path tracer attached to this renderer's device when first asked for, let go
             // when no longer; it reads the same world
-            bool want_rays = settings.traced_shadows || settings.traced_reflections;
+            // What this GPU can't trace stays off whatever the settings say (they may come from another machine), and
+            // the settings window shows the ray tracing settings switched off with the reason. Asked once per attach,
+            // and again when the rays turned out too slow to use (record_rays)
+            if (!rays_asked || (rays_too_slow && rays_unusable.is_none())) {
+                rays_asked = true;
+                rays_unusable = match (gpu) {
+                    std::some(g) => if (rays_too_slow) { std::some(std::format(f"{g.info().name.as_str()} takes over {forward_plus::slowest_rays:.0} ms a frame to trace")) }
+                        else { path_tracer::ray_tracing_problem(g.info()) },
+                    std::none => std::none,
+                };
+                std::string why = match (rays_unusable) {
+                    std::some(problem) => problem.clone(),
+                    std::none => std::string{},
+                };
+                if (!why.is_empty())
+                    std::log::warn(f"forward+: ray traced lighting is off on this machine: {why.as_str()}");
+                std::array<std::str, 4> traced_settings = ["traced_shadows", "traced_reflections", "traced_caustics", "traced_resolution"];
+                for (std::str name : traced_settings)
+                    ctx.services.settings.set_unavailable<forward_plus::render_settings>(name, why.as_str());
+            }
+            bool want_rays = rays_unusable.is_none() && (settings.traced_shadows || settings.traced_reflections);
             mut bool rays_new = false;
             if (want_rays && rays.is_none() && !rays_failed) {
                 match (gpu) {
@@ -673,6 +717,8 @@ namespace forward_plus {
             }
             {
                 std::trace::zone traced = std::trace::begin("forward+ materials");
+                // (first: the names the render features publish have to be known when materials are resolved)
+                features.extract(mut ctx.world, mut ctx.services.features, mut ctx.services.materials, space.eye().at, ctx.delta_time, ctx.first);
                 resolve_materials(mut ctx, where.as_span());
             }
 
@@ -740,10 +786,7 @@ namespace forward_plus {
             for (forward_plus::gpu_light& l : local) { suns.push(l); }
             lights = move suns;
             eye_world = space.eye().at;
-            mut std::option<GLT::render::environment> surroundings = std::none;
-            ctx.world.each([mut &surroundings](std::ecs::entity e, GLT::render::environment& env) {
-                if (surroundings.is_none()) { surroundings = std::some(env.clone()); }
-            });
+            mut std::option<GLT::render::environment> surroundings = GLT::render::environment_now(mut ctx.world);
             // test hook: GLT_FORWARD_SKY=1 gives a world without one the default surroundings
             if (surroundings.is_none() && sky_hook) { surroundings = std::some(GLT::render::environment{}); }
             // test hook: GLT_FORWARD_FOG=<density> thickens the fog
@@ -752,12 +795,18 @@ namespace forward_plus {
                 std::none => {},
             }
             environment = surroundings.clone();
+            wind = GLT::wind::shader_field_of(ctx.world, eye_world);
             // the body of water nearest the camera
             water = std::none;
+            water_stirred = std::none;
             if (ctx.world.has_resource<GLT::render::water_volumes>()) {
                 GLT::render::water_volumes& bodies = ctx.world.resource<GLT::render::water_volumes>();
                 match (GLT::render::water_near(bodies, eye_world.x, eye_world.z)) {
-                    std::some(i) => { water = std::some(bodies.volumes[i].clone()); },
+                    std::some(i) => {
+                        water = std::some(bodies.volumes[i].clone());
+                        if (!bodies.volumes[i].stirred.is_empty())
+                            water_stirred = std::some(ctx.services.materials.find_texture(bodies.volumes[i].stirred.as_str(), GLT::render::texture_usage::linear));
+                    },
                     std::none => {},
                 }
             }
@@ -874,6 +923,10 @@ namespace forward_plus {
             target = std::none;
             rays = std::none;
             rays_failed = false;
+            rays_asked = false;
+            rays_too_slow = false;
+            rays_slow_frames = 0;
+            rays_unusable = std::none;
             gpu = std::none;
         }
 
@@ -921,7 +974,9 @@ namespace forward_plus {
         std::option<vk::shader<GLT::platform::vulkan>>          sky_vertex = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          sky_fragment = std::none;
         std::option<GLT::render::environment>                   environment = std::none;        // the world's (first found)
+        GLT::wind::shader_field                                 wind = default;                 // the world's wind, seen from the camera
         std::option<GLT::render::water_volume>                  water = std::none;              // the body of water nearest the camera
+        std::option<std::shared_ptr<GLT::render::texture_data>> water_stirred = std::none;      // and its stirred water's texture
         std::option<GLT::render::sky_cubemap>                   new_sky = std::none;            // a sky_cubemap to upload in prepare
         u64                                                     sky_taken = 0;                  // the version of the last one taken
         // the environment's background material this frame (sky = material) and its cube's size
@@ -933,6 +988,7 @@ namespace forward_plus {
         std::option<vk::shader<GLT::platform::vulkan>>          bloom_up_shader = std::none;
         GLT::render::post_process                               camera_post = default;          // the active camera's post_process (or the defaults)
         std::darray<forward_plus::shadow_caster>                shadow_casters = default;       // extract → render: the lights that may cast shadows
+        GLT::render::feature_host                               features = GLT::render::feature_host::make();   // what plugins add
         std::math::vec3<f64>                                    eye_world = default;            // where the camera is in the world
         std::option<std::math::vec3>                            sun_hook = std::none;           // GLT_FORWARD_SUN: a test sun going this way
         bool                                                    lamp_hook = false;              // GLT_FORWARD_LAMP: a test spot light at the camera
@@ -979,6 +1035,12 @@ namespace forward_plus {
         // first asked for; `rays_failed` once it couldn't be (no ray tracing: asked for again after a new attach)
         std::option<path_tracer::tracer>                        rays = std::none;
         bool                                                    rays_failed = false;
+        // why this GPU can't trace (path_tracer::ray_tracing_problem, or too slow); none: it can. Looked at once per
+        // attach (`rays_asked`). `rays_slow_frames`: frames in a row whose rays took longer than slowest_rays
+        std::option<std::string>                                rays_unusable = std::none;
+        bool                                                    rays_asked = false;
+        bool                                                    rays_too_slow = false;
+        u32                                                     rays_slow_frames = 0;
         bool                                                    rays_drawn = false;             // this frame's texels were recorded
         u32                                                     traced_width = 0;               // the texels traced this frame (a share of the drawn size)
         u32                                                     traced_height = 0;
@@ -1155,8 +1217,11 @@ namespace forward_plus {
                 gpu_ms += measured.milliseconds;
                 if (measured.name == "instance culling" || measured.name == "cluster culling" || measured.name == "depth prepass" || measured.name == "forward") { geometry_ms += measured.milliseconds; }
             }
-            // (the path tracer's rays are in the frame's commands before the graph's passes: timed apart)
+            // (the path tracer's rays are in the frame's commands before the graph's passes: timed apart; so are the render
+            // features)
             gpu_ms += rays_gpu_ms;
+            std::darray<rg::pass_timing> feature_times = features.timings();
+            for (rg::pass_timing& measured : feature_times) { gpu_ms += measured.milliseconds; }
             // (the tracer's scene structures take the same time at every resolution: drawing smaller can't win it back)
             follow_budget(gpu_ms - ray_scene_gpu_ms);
             // the GPU's passes as a lane of their own (the GPU works beside the threads)
@@ -1168,6 +1233,9 @@ namespace forward_plus {
                         // the tracer's scene (moved meshes refitted, new ones built, the instances) and its rays apart
                         gpu_lane.parts.push(std::timing::part{ .name = std::string::from("traced: scene structures"), .ms = cast::round<f32>(ray_scene_gpu_ms) });
                         gpu_lane.parts.push(std::timing::part{ .name = std::string::from("traced: rays"), .ms = cast::round<f32>(rays_gpu_ms - ray_scene_gpu_ms) });
+                    }
+                    for (rg::pass_timing& timing_of : feature_times) {
+                        gpu_lane.parts.push(std::timing::part{ .name = std::format(f"feature: {timing_of.name}"), .ms = cast::round<f32>(timing_of.milliseconds) });
                     }
                     for (rg::pass_timing& timing_of : frame_graph.timings()) {
                         mut bool added = false;
@@ -1385,6 +1453,21 @@ namespace forward_plus {
             s.frame_seconds = frame_delta.clamp(0.0, 0.25);
             drawn_width = forward_plus::scaled_side(f.width.max(1), resolution_now);
             drawn_height = forward_plus::scaled_side(f.height.max(1), resolution_now);
+            // the render features first: the rays' materials and the frame's own read what they publish
+            if (!features.is_empty()) {
+                f32 across = cast::round<f32>(f.width.max(1)) / cast::round<f32>(f.height.max(1));
+                f32 near = view_camera.near.max(0.001);
+                mut std::math::mat4 projection = std::math::perspective(view_camera.vertical_fov, across, near, view_camera.far.max(near * 2.0));
+                projection.c1.y = -projection.c1.y;                     // Vulkan's clip space has y down
+                std::option<(std::math::vec3, std::math::vec3)> sun = if (directional_count > 0) {
+                    std::math::vec4 way = lights[0].direction_kind;
+                    std::math::vec4 light = lights[0].color_intensity;
+                    std::some((-std::math::vec3::make(way.x, way.y, way.z), std::math::vec3::make(light.x, light.y, light.z)))
+                } else { std::none };
+                features.record(g, f.commands, f.slot, GLT::render::feature_frame_of(camera_world, projection, eye_world, sun, drawn_width, drawn_height,
+                    elapsed, frame_delta, frames_drawn))?;
+            }
+            s.published = features.published();
             {
                 std::trace::zone traced = std::trace::begin("forward+ ray traced lighting");
                 record_rays(g, mut s, f);
@@ -1400,6 +1483,18 @@ namespace forward_plus {
                 prepare(g, mut s)?;
             }
             frame_graph.begin_frame();
+            // the images of the features' scene views (write_globals put them behind the shadow views)
+            s.scene_views.clear();
+            std::span<GLT::render::scene_view> asked = features.views();
+            for (usize i : 0..asked.length()) {
+                s.scene_views.push(forward_plus::drawn_view{
+                    .target = frame_graph.import_image(features.image_of_view(i), rg::image_state::shader_read_only,
+                        rg::image_state::shader_read_only),
+                    .texels = asked[i].texels.max(1),
+                    .range = asked[i].depth,
+                    .view = s.atlas_count + cast::truncate<u32>(i),
+                });
+            }
             return std::ok(tonemap);
         }
 
@@ -1443,7 +1538,24 @@ namespace forward_plus {
                     f64 period = cast<f64>(g.info().timestamp_period) / 1000000.0;
                     rays_gpu_ms = cast::round<f64>(stamps[2] - stamps[0]) * period;
                     if (stamps[1] >= stamps[0] && stamps[1] <= stamps[2]) { ray_scene_gpu_ms = cast::round<f64>(stamps[1] - stamps[0]) * period; }
+                    // (in a recording too, on a GPU lane of their own: they start when the frame was recorded, which
+                    // is as early as the GPU can have begun them; how long they took is what is measured)
+                    if (std::trace::enabled()) {
+                        u64 structures_end = ray_timers[at].recorded_ns + cast::truncate<u64>(ray_scene_gpu_ms * 1000000.0);
+                        u64 rays_end = ray_timers[at].recorded_ns + cast::truncate<u64>(rays_gpu_ms * 1000000.0);
+                        std::trace::gpu_zone("traced: scene structures", ray_timers[at].recorded_ns, structures_end, 1);
+                        std::trace::gpu_zone("traced: rays", structures_end, rays_end, 1);
+                    }
                 }
+            }
+            // rays that take this long are not ray tracing hardware at work, whatever the driver says: after two such
+            // frames in a row they are let go, before the device is lost over them (extract tells the settings)
+            rays_slow_frames = if (rays.is_some() && rays_gpu_ms - ray_scene_gpu_ms > forward_plus::slowest_rays) { rays_slow_frames + 1 } else { 0 };
+            // (not where emulated ray tracing was asked for: there it is known to be slow)
+            if (rays_slow_frames >= 2 && !rays_too_slow && std::env::variable("GLT_EMULATED_RAY_TRACING").is_none()) {
+                std::log::warn(f"forward+: the traced lighting took [{rays_gpu_ms - ray_scene_gpu_ms:.0}] ms a frame: turned off on this machine");
+                rays = std::none;
+                rays_too_slow = true;
             }
             if (rays.is_none()) { return; }
             // a share of the drawn size: the shaders spread a texel's light over the pixels of its surface
@@ -1478,6 +1590,7 @@ namespace forward_plus {
                     .flags = (if (settings.traced_shadows) { path_tracer::lighting_shadows } else { 0 })
                         | (if (settings.traced_reflections) { path_tracer::lighting_reflections } else { 0 }),
                     .caustics = settings.traced_caustics,
+                    .caustics_detail = settings.traced_resolution.clamp(0.25, 1.0),
                 },
                 std::none => return,
             };
@@ -1501,12 +1614,16 @@ namespace forward_plus {
             timed.timer = timer;
             timed.timer_query = 1;
             std::result<void, std::string> recorded = match (mut rays) {
-                std::some(r) => r.record_lighting(f, timed),
+                std::some(r) => {
+                    r.set_published(s.published.clone());
+                    r.record_lighting(f, timed)
+                },
                 std::none => std::ok(),
             };
             if (timer != 0) {
                 unsafe { g.vk().vkCmdWriteTimestamp2(f.commands, vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timer, 2); }
                 ray_timers[at].pending = true;
+                ray_timers[at].recorded_ns = std::trace::now_ns();
             }
             match (recorded) {
                 std::ok(_) => { rays_drawn = true; },
@@ -1589,6 +1706,14 @@ namespace forward_plus {
             s.globals.camera_world = std::math::vec4::make(cast::round<f32>(in_tile.x), cast::round<f32>(in_tile.y),
                 cast::round<f32>(in_tile.z), 0.0);
             s.globals.camera_tile = std::math::vec4::make(cast::round<f32>(tile.x), cast::round<f32>(tile.y), cast::round<f32>(tile.z), 0.0);
+            s.globals.wind = wind;
+            s.sky_to_sun = default;
+            s.sky_sunlight = default;
+            if (directional_count > 0) {
+                std::math::vec4 way = lights[0].direction_kind;
+                s.sky_to_sun = std::math::vec4::make(-way.x, -way.y, -way.z, 1.0);
+                s.sky_sunlight = std::math::vec4::make(lights[0].color_intensity.x, lights[0].color_intensity.y, lights[0].color_intensity.z, 0.0);
+            }
 
             // the water nearest the camera: where it is, whether the camera is under it, how it colours light
             match (water) {
@@ -1602,26 +1727,64 @@ namespace forward_plus {
                     s.globals.water_scatter = std::math::vec4::make(body.scatter.x, body.scatter.y, body.scatter.z, 0.0);
                     // the waves (the highest when there are more), their phase taken at the camera so the shaders
                     // work in camera relative meters
+                    // (each wave as the land has it where the camera is, what is left of it, turned and behind: the
+                    // shader has no map of the land, and what a wall throws back is left out of its surface)
+                    mut GLT::render::water_land land = GLT::render::water_land{ .at = std::math::vec2<f64>::make(eye_world.x, eye_world.z) };
+                    mut usize second_from = 0;
+                    if (body.calm is std::some(calm)) {
+                        land = GLT::render::water_over(*calm, eye_world.x, eye_world.z);
+                        second_from = cast<usize>((*calm).second_from);
+                    }
+                    f64 unit = std::math::tau_f64 / GLT::render::world_tile;
                     mut std::darray<std::math::vec4> highest = default;
-                    for (std::math::vec4& wave : body.waves) {
-                        if (wave.z > 0.0) { highest.push(wave); }
+                    for (usize number : 0..body.waves.length()) {
+                        std::math::vec4 wave = body.waves[number];
+                        f32 left_of_it = wave.z * (if (number < second_from) { land.shares.x } else { land.shares.y });
+                        if (left_of_it <= 0.0)
+                            continue;
+                        std::math::vec3<f64> turned = GLT::render::wave_over(land, number < second_from, cast<f64>(wave.x) * unit, cast<f64>(wave.y) * unit);
+                        f64 phase = turned.x * eye_world.x + turned.y * eye_world.z + turned.z - cast<f64>(wave.w);
+                        highest.push(std::math::vec4::make(cast::round<f32>(turned.x), cast::round<f32>(turned.y), left_of_it,
+                            cast::round<f32>(phase - std::math::floor(phase / std::math::tau_f64) * std::math::tau_f64)));
                     }
                     highest.sort_by([](std::math::vec4& a, std::math::vec4& b) { return a.z > b.z; });
-                    f64 unit = std::math::tau_f64 / GLT::render::world_tile;
                     usize used = highest.length().min(forward_plus::water_waves);
                     s.globals.water_waves = default;
                     mut f32 reach = 0.0;
                     for (usize i : 0..used) {
-                        std::math::vec4 wave = highest[i];
-                        f64 kx = cast<f64>(wave.x) * unit;
-                        f64 kz = cast<f64>(wave.y) * unit;
-                        f64 phase = kx * eye_world.x + kz * eye_world.z - cast<f64>(wave.w);
-                        f64 at_eye = phase - std::math::floor(phase / std::math::tau_f64) * std::math::tau_f64;
-                        s.globals.water_waves[i] = std::math::vec4::make(cast::round<f32>(kx), cast::round<f32>(kz), wave.z,
-                            cast::round<f32>(at_eye));
-                        reach += wave.z;
+                        s.globals.water_waves[i] = highest[i];
+                        reach += highest[i].z;
                     }
-                    s.globals.water_shape = std::math::vec4::make(body.chop, cast::round<f32>(cast::truncate<u32>(used)), reach, 0.0);
+                    // its ripples, for the caustics: as much of them as is left of the wind's waves at the camera
+                    mut usize rippling = 0;
+                    s.globals.water_ripples = default;
+                    for (std::math::vec4& ripple : body.ripples) {
+                        if (rippling >= forward_plus::water_ripples)
+                            break;
+                        f64 along_x = cast<f64>(ripple.x) * unit;
+                        f64 along_z = cast<f64>(ripple.y) * unit;
+                        f64 phase = along_x * eye_world.x + along_z * eye_world.z - cast<f64>(ripple.w);
+                        s.globals.water_ripples[rippling] = std::math::vec4::make(cast::round<f32>(along_x), cast::round<f32>(along_z),
+                            ripple.z * land.shares.y, cast::round<f32>(phase - std::math::floor(phase / std::math::tau_f64) * std::math::tau_f64));
+                        rippling += 1;
+                    }
+                    s.globals.water_shape = std::math::vec4::make(body.chop, cast::round<f32>(cast::truncate<u32>(used)), reach,
+                        cast::round<f32>(cast::truncate<u32>(rippling)));
+                    // the stirred water's texture, once the water's own material has brought it onto the GPU (the
+                    // frame after it is first drawn), read clamped and smooth
+                    s.globals.water_stirred = default;
+                    match (water_stirred) {
+                        std::some(texture) => match (s.textures.get((*texture).serial())) {
+                            std::some(found) => {
+                                s.globals.water_stirred = std::math::vec4::make(cast::round<f32>(body.stirred_center.x - eye_world.x),
+                                    cast::round<f32>(body.stirred_center.y - eye_world.z), body.stirred_size, if (body.stirred_size > 0.0) { 1.0 } else { 0.0 });
+                                s.globals.water_stirred_image = found.index;
+                                s.globals.water_stirred_sampling = s.sampler_indices[2];
+                            },
+                            std::none => {},
+                        },
+                        std::none => {},
+                    }
                 },
                 std::none => {},
             }
@@ -1633,8 +1796,10 @@ namespace forward_plus {
                     std::math::vec3 below = env.ambient_below * env.ambient_intensity;
                     s.globals.ambient = std::math::vec4::make(above.x, above.y, above.z, 0.0);
                     s.globals.ambient_below = std::math::vec4::make(below.x, below.y, below.z, 0.0);
+                    // (a sky material lights the world from the frame after its first drawing on)
+                    bool lit_by_sky = env.sky == GLT::render::sky_kind::material && s.sky_lights;
                     s.globals.sky = std::math::vec4::make(if (env.sky == GLT::render::sky_kind::color) { 0.0 } else { 1.0 },
-                        0.0, 0.0, 0.0);
+                        if (lit_by_sky) { 1.0 } else { 0.0 }, env.ambient_intensity.max(0.0), env.fog_sky.clamp(0.0, 1.0));
                     s.globals.sun = std::math::vec4::make(std::math::cos(std::math::deg(env.sun_size.max(0.01) * 0.5)), env.sun_brightness,
                         if (directional_count > 0) { 0.0 } else { -1.0 }, 0.0);
                     s.globals.fog_color = std::math::vec4::make(env.fog_color.x, env.fog_color.y, env.fog_color.z, env.fog_density.max(0.0));
@@ -1660,6 +1825,19 @@ namespace forward_plus {
             };
             s.shadows = if (s.indirect_count && shadows_on && settings.shadows) { forward_plus::plan_shadows(shadow_casters.as_span(), mut shaded, eye_camera) }
                 else { std::darray<forward_plus::shadow_view>{} };
+            s.atlas_count = cast::truncate<u32>(s.shadows.length());
+            // the scene views the render features asked for: culled and drawn as a sun's shadow view is, into images of their own
+            std::span<GLT::render::scene_view> asked_views = features.views();
+            for (GLT::render::scene_view& v : asked_views) {
+                if (!s.indirect_count || s.shadows.length() >= forward_plus::max_shadow_views) { break; }
+                std::math::vec3 start = v.middle - v.direction * (v.depth * 0.5);
+                s.shadows.push(forward_plus::shadow_view{
+                    .view_projection = GLT::render::projection_of(v),
+                    .rect = std::math::vec4::make(0.0, 0.0, 1.0, 1.0),
+                    .position = std::math::vec4::make(start.x, start.y, start.z, 0.0),
+                    .texel = 2.0 * v.half_width / cast::round<f32>(v.texels.max(1)),
+                });
+            }
             s.shadow_count = cast::truncate<u32>(s.shadows.length());
             if (!shaded.is_empty()) { s.slots[at].lights.write(0, shaded.as_span()); }
             s.globals.shadows = s.slots[at].shadow_views.address();
@@ -1897,10 +2075,7 @@ namespace forward_plus {
                 std::none => std::none,
             };
             // the background (environment.sky = material): the first environment's, the default one for the test hook
-            mut std::option<GLT::render::environment> surroundings = std::none;
-            ctx.world.each([mut &surroundings](std::ecs::entity e, GLT::render::environment& env) {
-                if (surroundings.is_none()) { surroundings = std::some(env.clone()); }
-            });
+            mut std::option<GLT::render::environment> surroundings = GLT::render::environment_now(mut ctx.world);
             if (surroundings.is_none() && sky_hook) { surroundings = std::some(GLT::render::environment{}); }
             mut GLT::render::material_library& library = ctx.services.materials;
             for (usize i : 0..wanting.length()) {

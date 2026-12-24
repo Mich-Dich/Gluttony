@@ -1,0 +1,44 @@
+import std;
+
+namespace build {
+
+    // The screens plugin: a game's interface over its picture (menus, a HUD). It builds wherever it is: in the engine's
+    // plugin folder (the engine's build walks it and puts it with the other plugins) or in a project's plugin/ folder
+    // (into the project's build/plugin, where the engine runs the project's own plugins). The engine's core comes from
+    // -Dengine=<path to Gluttony/core>, else from the environment variable GLT_ENGINE_CORE, else from ../../core (the
+    // engine's plugin folder)
+    compile_time void build(mut std::build::graph& graph) {
+
+        std::static_str given = graph.option<std::static_str>("engine", "", "the engine's core folder (Gluttony/core)");
+        std::static_str from_environment = graph.env("GLT_ENGINE_CORE");
+        std::static_str engine = if (given != "") { given } else if (from_environment != "") { from_environment } else { "../../core" };
+
+        // the engine's modules (its plugin API, layers, input, the Inspector's registry) as `engine::...`
+        std::build::project core = graph.dependency(std::build::local{ .path = engine });
+        std::build::target screens = graph.add_plugin(std::build::edax_target{
+            .name = "screens",
+            .root = "src/plugin.ed",
+            .modules = "src"
+        });
+        graph.import_modules(screens, core, "engine");
+        graph.link(screens, graph.target_of(core, "engine"));       // its code and state: in the engine, the program that loads it
+        // what a game imports as `screens::...` (to set the values its screens show, to show and hide them, to ask
+        // what a button said)
+        graph.export_modules(screens, "screens", "src");
+        std::trace::add_options(mut graph, screens);            // -Dtracing=on|off, -Dtrace_allocations=on|off
+
+        // `edaxc test`: screens shown, hidden and toggled, what their buttons say, the keys taken from the game and the
+        // pause, without a window
+        std::build::target tests = graph.add_test(std::build::edax_target{
+            .name = "screens_test",
+            .root = "test/screens_test.ed",
+            .modules = "src"
+        });
+        graph.import_modules(tests, core, "engine");
+
+        // built on its own: next to the project's game code (../../build/plugin from <project>/plugin/screens); in the
+        // engine's plugin folder the engine's build puts it with the other plugins instead
+        graph.output_dir("../../build/{name}/{mode}");
+        graph.output_dir(screens, "../../build/plugin");
+    }
+}

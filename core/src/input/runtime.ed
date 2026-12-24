@@ -555,6 +555,32 @@ namespace GLT::input {
         }
 
 
+        void limit_to(u32 index, std::span<std::string> allowed) mut {
+
+            mut GLT::input::player& limited = this.ensure(index);
+            limited.limited = true;
+            limited.allowed.clear();
+            for (std::string& still_worked_out : allowed) { limited.allowed.push(still_worked_out.clone()); }
+        }
+
+
+        void unlimit(u32 index) mut {
+
+            mut GLT::input::player& freed = this.ensure(index);
+            freed.limited = false;
+            freed.allowed.clear();
+        }
+
+
+        bool is_limited(u32 index) {
+
+            return match (this.find(index)) {
+                std::some(found) => found.limited,
+                std::none => false,
+            };
+        }
+
+
         void clear_input() mut {
 
             for (mut GLT::input::player& p : list) { p.input = GLT::input::frame_input{}; }
@@ -773,6 +799,7 @@ namespace GLT::input {
                 mut std::darray<GLT::input::source> taken = default;
                 for (usize i : 0..context.mappings.length()) {
                     GLT::input::key_mapping& m = context.mappings[i];
+                    if (p.limited && !p.allowed.contains(m.action)) { continue; }
                     GLT::input::input_action action = match (find_action(m.action.as_str())) {
                         std::some(a) => a.clone(),
                         std::none => continue,

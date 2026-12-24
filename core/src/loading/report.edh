@@ -1,0 +1,137 @@
+
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What the engine is setting up right now, for whoever shows it (a loading screen, a log, a tool): a load has a title
+// and steps, each with a name, a line that says what it is doing, and optionally how far it is. Whoever does the work
+// says so with one call, from any thread:
+//
+//     GLT::loading::step("World", "reading dev_world.world");
+//     GLT::loading::progress(done, total, "entity 120 of 400");
+//
+// A step ends when the next one begins, so nobody has to say that something is over. Reports outside a load are
+// dropped: what shows them decides when a load begins and ends (the engine's start, a session's start, a level the
+// game streams in).
+//
+// When a load is over is not always known where it began: a material file asked for in one pass is read in the next,
+// its shaders are compiled when it is first drawn. Whoever does such late work says so while it does it
+// (`GLT::loading::pending("material hull.gmat")`), the game loop says when a pass ended (`pass`), and whoever began
+// the load ends it once it is_settled(): a few passes in a row brought no late work and no long pass. The long pass is
+// what catches a renderer: its plugin's code on the render thread may not touch the engine's state (Edax checks it,
+// E4235), so it can't say `pending` itself; a frame in which it compiles shaders or uploads meshes makes the pass
+// that waits for it long.
+// Nothing here draws: GLT::ui::loading_screen shows a report, the compositor or an editor puts it on
+// screen. Roadmap: docs/roadmap/ui.md
+namespace GLT::loading {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // One thing that was set up, or is being set up now: its name ("Renderer"), what it is doing ("Forward+ ·
+    // compiling pipelines"), how far it is (`done` of `total`; total 0: not counted), when it began (seconds since
+    // the load began) and how long it took (while it runs: so far)
+    struct step_state {
+
+        std::string                                 name = default;
+        std::string                                 detail = default;
+        u32                                         done = 0;
+        u32                                         total = 0;
+        f64                                         began = 0.0;
+        f64                                         seconds = 0.0;
+        bool                                        finished = false;
+    }
+
+    // How long the step `name` took in a load before: kept in a file between runs, so the next load of the same kind
+    // can say how far it is
+    struct step_time {
+
+        std::string                                 name = default;
+        f64                                         seconds = 0.0;
+    }
+
+    // A load as read() copies it: whether it runs, what is loaded (a project's name, "Play"), the steps in order (the
+    // last one is the current one while it runs), the seconds since it began (once over: how long it took), how far
+    // it is from 0 to 1 (below 0: not known) and a number that changes with every report
+    struct report {
+
+        bool                                        active = false;
+        std::string                                 title = default;
+        std::darray<GLT::loading::step_state>             steps = default;
+        f64                                         seconds = 0.0;
+        f32                                         share = -1.0;
+        u64                                         version = 0;
+    }
+
+    // How many passes in a row must bring no late work and no long pass before a load counts as settled
+    compile_time u32                                settle_passes = 5;
+
+    // A pass is long when it takes more than this many times what the load's passes usually take (the third longest of
+    // its last usual_passes passes: a slow machine's steady passes are not long, and neither are passes that take
+    // turns being short and long because every second one waits for the renderer), and more than short_pass seconds
+    compile_time f32                                long_pass_factor = 3.0;
+    compile_time f32                                short_pass = 0.05;
+    compile_time usize                              usual_passes = 8;
+
+    // A load counts as settled after this many seconds whatever its passes do (seconds)
+    compile_time f64                                settle_limit = 30.0;
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // A load begins: `title` says of what. The steps of the load before it are forgotten
+    void begin(std::str title);
+
+    // What the steps of the running load took the last time (from read_times): with it the report says how far the
+    // load is, the share of the expected time that is behind it
+    void expect(std::span<GLT::loading::step_time> last);
+
+    // The load is over: its current step is finished
+    void end();
+
+    bool is_active();
+
+    // The next thing being set up; the step before it is finished. Logged at debug level
+    void step(std::str name, std::str detail);
+
+    // What the current step is doing now
+    void detail(std::str text);
+
+    // How far the current step is (`done` of `total` things) and what it is doing now
+    void progress(u32 done, u32 total, std::str text);
+
+    // Late work is being done right now: something that was not ready when the load's steps were over (a file read a
+    // pass later, shaders compiled at the first draw). `what` becomes what the current step is doing. The load is not
+    // settled for the next settle_passes passes
+    void pending(std::str what);
+
+    // A pass of the game loop ended and took `seconds`: counted towards is_settled()
+    void pass(f32 seconds);
+
+    // Whether the running load has settled: the last settle_passes passes brought no pending() and none of them was
+    // long, or the load runs for settle_limit seconds. True when no load runs
+    bool is_settled();
+
+    // The load as it is now
+    GLT::loading::report read();
+
+    // What every step of the load took (steps of one name added up), for write_times
+    std::darray<GLT::loading::step_time> times();
+
+    // The step times kept in `file` (`name = seconds` lines), empty when there is none
+    std::darray<GLT::loading::step_time> read_times(std::filesystem::path& file);
+
+    // Keeps `taken` in `file` for the next run; false when the file can't be written
+    bool write_times(std::filesystem::path& file, std::span<GLT::loading::step_time> taken);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

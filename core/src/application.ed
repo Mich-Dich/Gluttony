@@ -9,6 +9,8 @@ import platform::window_system;
 import plugin_system::i_renderer;
 import plugin_system::i_game_loop;
 import render::render_system;
+import render::compositor;
+import loading::report;
 import render::scene;
 import procmesh::component;
 import render::material;
@@ -46,6 +48,7 @@ namespace GLT::application {
         GLT::api::project_info                                  info = default;
         std::event::router                                      router = std::event::router::make();
         std::option<std::event::inbox<GLT::api::quit_requested>> quits = std::none;         // the requests to quit, claimed in start()
+        std::option<std::event::inbox<GLT::game::session_end_asked>> ends = std::none;      // games that ask to end, heard from start() on
         std::channel<std::thread::job>                                  inbox = std::channel<std::thread::job>::unbounded();
         std::option<std::thread_pool>                           pool = std::none;
         GLT::game::session_manager                              sessions = GLT::game::session_manager::make();
@@ -53,6 +56,9 @@ namespace GLT::application {
         std::option<GLT::platform::window_system>               windows = std::none;
         GLT::platform::window_handle                            main_window = default;
         std::option<GLT::render_system>                         renders = std::none;        // goes first: its thread draws into the window
+        std::option<GLT::compositor>                            compositor = std::none;     // draws the main window, until a plugin takes it
+        bool                                                    starting = false;           // the load start() began still runs
+        bool                                                    window_taken = false;       // a plugin draws the main window (take_window)
         // what the game loop said of its last pass (finish_pass): the seconds it took, the seconds since the loop
         // started and the passes so far
         f32                                                     delta = 0.0;
@@ -79,12 +85,16 @@ namespace GLT::application {
     private void tear_down() {
 
         state.renders = std::none;
+        state.compositor = std::none;
+        state.window_taken = false;
+        state.starting = false;
         state.main_window = default;
         state.windows = std::none;
         state.services = std::none;
         state.sessions = GLT::game::session_manager::make();
         state.pool = std::none;
         state.quits = std::none;
+        state.ends = std::none;
         state.router = std::event::router::make();
         state.log = std::none;
     }
@@ -174,10 +184,18 @@ namespace GLT::application {
             return std::error(std::exit_code::failure);
         }
         std::filesystem::absolute_path project = cast<std::filesystem::absolute_path>(file.parent());
+        std::string description = std::filesystem::read_text(file).value_or(std::string{});
+
+        // from here on the engine says what it is setting up (GLT::loading): shown by the loading screen once there is
+        // a window, and how far it is told by what the steps took the last time
+        GLT::loading::begin(GLT::application::project_name(description.as_str(), file).as_str());
+        std::filesystem::path load_times = project / "cache" / "loading.cfg";
+        GLT::loading::expect(GLT::loading::read_times(load_times).as_span());
+        state.starting = true;
+        GLT::loading::step("Plugins", "looking for the engine's and the project's");
 
         // the plugins: those the project names (project.edp's `plugins`), one per target (picked automatically when
         // it names none) and what they depend on; the engine leaves the others alone
-        std::string description = std::filesystem::read_text(file).value_or(std::string{});
         mut std::darray<GLT::catalog::plugin_entry> found = GLT::catalog::scan(std::filesystem::executable_dir() / "plugin");
         mut std::darray<std::string> named = std::config::list(
             std::config::value_in(description.as_str(), "plugins").value_or(std::string{}).as_str(), ',');
@@ -211,12 +229,14 @@ namespace GLT::application {
         mut GLT::catalog::selection chosen = GLT::catalog::resolve(found.as_span(), named.as_span());
         for (std::string& note : chosen.notes)
             std::log::info(f"plugins: {note.as_str()}");
+        GLT::loading::detail(std::format(f"{found.length()} found  ·  {chosen.plugins.length()} run").as_str());
         GLT::plugin_manager::use_plugins(found.as_span(), chosen.plugins.as_span());
 
         // the requests addressed to the engine are claimed before the first plugin can post one: quit by the
         // application, reloads by the plugin manager, renderer switches and views by the render system
         state.quits = std::some(state.router.claim<GLT::api::quit_requested>(std::event::inbox_options{})
             .expect("the application claims quit_requested first"));
+        state.ends = std::some(state.router.subscribe<GLT::game::session_end_asked>(std::event::inbox_options{}));
         GLT::plugin_manager::claim_requests(mut state.router);
         state.renders = std::some(GLT::render_system::make(mut state.router));
 
@@ -232,7 +252,9 @@ namespace GLT::application {
             .graphics = GLT::application::project_graphics(GLT::application::project_renderer(opts.renderer).as_str()),
         };
 
+        GLT::loading::step("Services", "assets, materials, settings, input");
         state.services = std::some(GLT::game::services::make(state.info.content.clone()));
+        GLT::loading::step("Plugins", "the earliest start");
         GLT::plugin_manager::enter_phase(GLT::api::phase::earliest_possible, mut GLT::application::lifecycle_context());
 
         mut std::log::session log = match (GLT::util::init_default_logger(project.clone(),
@@ -247,6 +269,7 @@ namespace GLT::application {
         state.log = std::some(move log);
 
         // main and the dedicated threads have a core each; the pool gets the rest (at least one)
+        GLT::loading::step("Workers", "");
         usize cores = std::thread::available_parallelism();
         usize taken = 1 + dedicated_threads;
         usize worker_count = if (cores > taken + 1) { cores - taken } else { 1 };
@@ -255,8 +278,10 @@ namespace GLT::application {
             .name = "worker"
         }));
         std::log::debug(f"[{cores}] cores: [{worker_count}] workers, [{dedicated_threads}] dedicated threads and main");
+        GLT::loading::detail(std::format(f"{worker_count} threads on {cores} cores").as_str());
 
         // the main window comes before the plugins, so a renderer finds it when it is activated
+        GLT::loading::step("Window", "");
         state.windows = std::some(GLT::platform::window_system::make(mut state.router, !opts.headless));
         if (!opts.headless) {
             state.main_window = match (GLT::application::windows().open(GLT::platform::window_attributes{
@@ -270,6 +295,24 @@ namespace GLT::application {
                     return std::error(std::exit_code::failure);
                 },
             };
+            std::windowing::size opened = GLT::application::windows().framebuffer_size(state.main_window);
+            GLT::loading::detail(std::format(f"{opened.width} x {opened.height}").as_str());
+
+            // the engine draws the window itself from here on (the loading screen first), unless the renderer is to
+            // (--renderer-window) or isn't on Vulkan; a plugin that draws the window takes it (take_window)
+            bool on_vulkan = match (state.info.graphics) {
+                std::some(api) => api == std::graphics::api_name::vulkan,
+                std::none => true,
+            };
+            if (!opts.renderer_window && on_vulkan) {
+                match (GLT::compositor::make(GLT::application::windows(), state.main_window, description.as_str(), state.info.content)) {
+                    std::ok(made) => {
+                        state.compositor = std::some(move made);
+                        GLT::application::present_window(0.0);
+                    },
+                    std::error(why) => std::log::warn(f"the engine can't draw the main window itself ({why.as_str()}): the renderer does, without a loading screen"),
+                }
+            }
         }
 
         state.settings = move opts;
@@ -285,11 +328,20 @@ namespace GLT::application {
                     std::some(name) => if (name.as_str() == "none") { std::string{} } else { name.clone() },
                     std::none => GLT::application::preferred_renderer(),
                 };
-                if (!wanted.is_empty())
-                    GLT::application::renderer().switch_to(wanted.as_str(), mut context, mut GLT::application::windows(), std::none);
+                if (!wanted.is_empty()) {
+                    // with the compositor the renderer draws offscreen on the window's device (as it does for an
+                    // editor) and the compositor shows its image; without it the renderer draws the window itself
+                    GLT::loading::step("Renderer", wanted.as_str());
+                    std::option<std::shared_ptr<GLT::api::offscreen_target>> picture = match (mut state.compositor) {
+                        std::some(drawing) => std::some(drawing.renderer_target(GLT::application::windows())),
+                        std::none => std::none,
+                    };
+                    GLT::application::renderer().switch_to(wanted.as_str(), mut context, mut GLT::application::windows(), move picture);
+                }
             }
         }
 
+        GLT::loading::step("Plugins", "starting");
         GLT::plugin_manager::enter_phase(GLT::api::phase::application_init, mut GLT::application::lifecycle_context());
 
         mut u64 active = 0;
@@ -354,6 +406,21 @@ namespace GLT::application {
             },
             std::none => {},
         }
+        // the game itself asks to end (a menu's Quit): the engine quits. A session a tool plays is the tool's to end
+        GLT::game::session_id primary = state.sessions.primary();
+        mut bool game_ended = false;
+        match (mut state.ends) {
+            std::some(asked) => {
+                while (asked.next() is std::some(wish)) {
+                    if (wish.session == primary) {
+                        std::log::info(f"the game asks to end [{wish.reason.as_str()}]");
+                        game_ended = true;
+                    }
+                }
+            },
+            std::none => {},
+        }
+        if (game_ended) { request_quit(); }
         GLT::application::renderer().handle_requests(mut GLT::application::lifecycle_context(), mut GLT::application::windows());
         GLT::plugin_manager::handle_requests(mut GLT::application::lifecycle_context());
     }
@@ -382,6 +449,54 @@ namespace GLT::application {
 
 
     bool keeps_running() { return !state.quit; }
+
+
+    void finish_start() {
+
+        if (!state.starting) { return; }
+        GLT::loading::end();
+        state.starting = false;
+        std::filesystem::path load_times = state.info.cache / "loading.cfg";
+        std::darray<GLT::loading::step_time> taken = GLT::loading::times();
+        if (!GLT::loading::write_times(load_times, taken.as_span())) {
+            std::log::debug(f"the times of this start can't be kept in [{load_times.as_str()}]");
+        }
+        std::log::info(f"started in {GLT::loading::read().seconds:.2} s");
+    }
+
+
+    void present_window(f32 seconds) {
+
+        // the load start() began is over once the game can be seen: the renderer has drawn into the window's picture,
+        // or nothing draws one (no renderer, no window). A plugin that took the window says so itself (finish_start)
+        if (state.starting && state.passes > 0 && !state.window_taken) {
+            bool seen = match (state.compositor) {
+                std::some(drawing) => !drawing.hosts_renderer() || (drawing.renderer_draws() && GLT::loading::is_settled()),
+                std::none => true,
+            };
+            if (seen) { GLT::application::finish_start(); }
+        }
+        // the window's picture, with what plugins draw over the shown session's world (a game's interface)
+        match (std::take(mut state.compositor)) {
+            std::some(taken) => {
+                mut GLT::compositor drawing = move taken;
+                GLT::game::session_id shown = state.sessions.shown();
+                match (state.sessions.find_mut(shown)) {
+                    std::some(session) => {
+                        if (session.started) {
+                            drawing.present(GLT::application::windows(), seconds, mut session.world,
+                                (cast<u64>(shown.generation) << 32) | cast<u64>(shown.index), GLT::application::services().layers);
+                        } else {
+                            drawing.present_alone(GLT::application::windows(), seconds);
+                        }
+                    },
+                    std::none => drawing.present_alone(GLT::application::windows(), seconds),
+                }
+                state.compositor = std::some(move drawing);
+            },
+            std::none => {},
+        }
+    }
 
 
     void request_quit() {
@@ -428,6 +543,17 @@ namespace GLT::application {
         match (mut state.renders) {
             std::some(render_system) => return render_system,
             std::none => std::panic("the engine isn't started"),
+        }
+    }
+
+
+    std::option<std::ui::vulkan::presenter<GLT::platform::vulkan>> take_window() {
+
+        mut std::option<GLT::compositor> drawing = std::take(mut state.compositor);
+        state.window_taken = drawing.is_some();
+        match (mut drawing) {
+            std::some(given) => return given.give_window(),
+            std::none => return std::none,
         }
     }
 

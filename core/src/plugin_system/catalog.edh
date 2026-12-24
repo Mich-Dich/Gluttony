@@ -42,7 +42,8 @@ namespace GLT::catalog {
         GLT::api::phase                             load_phase = GLT::api::phase::on_demand;
         bool                                        ticks = false;
         std::darray<std::string>                    dependencies = default;
-        std::filesystem::path                       path = default;
+        @std::archive::skip
+        std::filesystem::path                       path = default;             // (write_list keeps it as text)
         std::string                                 target = default;           // "": an extension
         bool                                        hot_reload = true;          // GLT::api::plugin_info::hot_reload
         bool                                        renderer = false;           // a GLT::api::renderer_plugin
@@ -90,6 +91,15 @@ namespace GLT::catalog {
 
     // Every plugin in `folder` and its subfolders, sorted by name; a second plugin of a name is left out
     std::darray<GLT::catalog::plugin_entry> scan(std::filesystem::path& folder);
+
+
+    // Only the engine can open its plugins (they link the program itself: every other program is told a symbol is missing). A
+    // program that wants to know them runs `engine --list-plugins <file>`, which writes scan's answer with write_list,
+    // and reads it with read_list. The two may be of different ages: fields one of them doesn't know keep their defaults
+    std::result<void, std::string> write_list(std::span<GLT::catalog::plugin_entry> plugins, std::filesystem::path& file);
+
+
+    std::result<std::darray<GLT::catalog::plugin_entry>, std::string> read_list(std::filesystem::path& file);
 
 
     // The running engine build's stamp: a hash of the size and last change of its executable and of every plugin

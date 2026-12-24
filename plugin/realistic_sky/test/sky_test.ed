@@ -1,0 +1,322 @@
+
+import std;
+import engine::render::scene;
+import engine::wind::wind;
+import almanac;
+import weather;
+import air;
+import sky;
+import fall;
+
+
+
+// The realistic sky plugin without a window: the sun's height against the almanac's (noon at the solstices, sunrise at the
+// equinox), the moon's phase and the stars' pole, the weather (presets, blending, the same state whatever the steps), and
+// what the sky does to a world: its light, its surroundings and its wind, given back when it goes. `edaxc test` in
+// plugin/realistic_sky runs it
+
+bool near(f32 a, f32 b, f32 most) {
+
+    return (a - b).abs() <= most;
+}
+
+
+void the_almanac() {
+
+    // noon: 90 - latitude + the sun's declination (23.44 at midsummer, -23.44 at midwinter)
+    sky::almanac::heavens summer = sky::almanac::at(sky::almanac::planet{}, 173.0, 12.0, 50.0, 0.0, 0.0);
+    sky::almanac::heavens winter = sky::almanac::at(sky::almanac::planet{}, 356.0, 12.0, 50.0, 0.0, 0.0);
+    std::println(f"50 degrees north: midsummer noon {sky::almanac::height_of(summer.to_sun)}, midwinter {sky::almanac::height_of(winter.to_sun)}");
+    run_time check (near(sky::almanac::height_of(summer.to_sun), 63.44, 0.1)) else "midsummer noon at 50 degrees north: 63.44";
+    run_time check (near(sky::almanac::height_of(winter.to_sun), 16.56, 0.1)) else "midwinter noon: 16.56";
+    // the sun is in the south (+z) at noon, in the east (+x) in the morning, in the west in the evening
+    run_time check (summer.to_sun.z > 0.4 && summer.to_sun.x.abs() < 0.001) else "south at noon";
+    run_time check (sky::almanac::at(sky::almanac::planet{}, 173.0, 8.0, 50.0, 0.0, 0.0).to_sun.x > 0.5) else "east in the morning";
+    run_time check (sky::almanac::at(sky::almanac::planet{}, 173.0, 16.0, 50.0, 0.0, 0.0).to_sun.x < -0.5) else "west in the evening";
+    // at the equinox day and night are as long, everywhere; at the equator the sun goes overhead
+    std::array<f32, 3> latitudes = [0.0, 35.0, 60.0];
+    for (f32 latitude : latitudes) {
+        f32 rising = sky::almanac::height_of(sky::almanac::at(sky::almanac::planet{}, 80.0, 6.0, latitude, 0.0, 0.0).to_sun);
+        run_time check (near(rising, 0.0, 0.5)) else f"the equinox: it rises at 6 at {latitude} ({rising})";
+    }
+    run_time check (sky::almanac::height_of(sky::almanac::at(sky::almanac::planet{}, 80.0, 12.0, 0.0, 0.0, 0.0).to_sun) > 89.0) else "overhead at the equator";
+    // midnight sun beyond the polar circle, and the south has its summer in December
+    run_time check (sky::almanac::at(sky::almanac::planet{}, 173.0, 0.0, 70.0, 0.0, 0.0).to_sun.y > 0.0) else "the midnight sun";
+    run_time check (sky::almanac::at(sky::almanac::planet{}, 356.0, 12.0, -50.0, 0.0, 0.0).to_sun.y > 0.8) else "the south's summer";
+    // north turned to +x turns everything with it: south is -x then
+    run_time check (sky::almanac::at(sky::almanac::planet{}, 173.0, 12.0, 50.0, 90.0, 0.0).to_sun.x < -0.4) else "north turned";
+
+    // the Earth's way: nearest in January, farthest in July, the sun a thirtieth smaller then
+    sky::almanac::heavens january = sky::almanac::at(sky::almanac::planet{}, 3.0, 12.0, 50.0, 0.0, 0.0);
+    sky::almanac::heavens july = sky::almanac::at(sky::almanac::planet{}, 185.5, 12.0, 50.0, 0.0, 0.0);
+    run_time check (std::math::abs(january.distance - 147.1) < 0.01 && std::math::abs(july.distance - 152.1) < 0.01) else "the Earth's orbit";
+    run_time check (near(january.sun_size, 0.542, 0.001) && near(july.sun_size, 0.524, 0.001)) else f"the sun's disc ({january.sun_size}, {july.sun_size})";
+    // a long ellipse: the star three times as large on its near end; the planet hurries by there (Kepler), so a quarter of the
+    // year after it, it is much farther than the middle
+    sky::almanac::planet wild = sky::almanac::planet{ .nearest = 75.0, .farthest = 225.0, .nearest_day = 1.0, .year = 400.0 };
+    sky::almanac::heavens close = sky::almanac::at(wild, 1.0, 12.0, 0.0, 0.0, 0.0);
+    sky::almanac::heavens far = sky::almanac::at(wild, 201.0, 12.0, 0.0, 0.0, 0.0);
+    sky::almanac::heavens between = sky::almanac::at(wild, 101.0, 12.0, 0.0, 0.0, 0.0);
+    run_time check (std::math::abs(close.distance - 75.0) < 1.0e-6 && std::math::abs(far.distance - 225.0) < 1.0e-6) else "both ends of the ellipse";
+    run_time check (near(close.sun_size / far.sun_size, 3.0, 0.001)) else "three times as near, three times as large";
+    run_time check (between.distance > 180.0 && between.distance < 187.0) else f"a quarter of the year after the near end ({between.distance})";
+    // even the longest ellipse is solved, every day of its year, without a jump
+    sky::almanac::planet comet = sky::almanac::planet{ .nearest = 1.0, .farthest = 99.0, .nearest_day = 100.0 };
+    mut f64 before = sky::almanac::at(comet, 1.0, 12.0, 0.0, 0.0, 0.0).distance;
+    for (u32 day : 2..366) {
+        f64 now = sky::almanac::at(comet, cast::round<f64>(day), 12.0, 0.0, 0.0, 0.0).distance;
+        run_time check (now >= 0.99 && now <= 99.01 && std::math::abs(now - before) < 12.0) else f"a comet's way on day {day} ({before} then {now})";
+        before = now;
+    }
+    // the axis: upright there are no seasons, on its side the sun stands over the pole at midsummer
+    sky::almanac::planet upright = sky::almanac::planet{ .tilt = 0.0 };
+    f32 one_noon = sky::almanac::height_of(sky::almanac::at(upright, 20.0, 12.0, 50.0, 0.0, 0.0).to_sun);
+    f32 other_noon = sky::almanac::height_of(sky::almanac::at(upright, 200.0, 12.0, 50.0, 0.0, 0.0).to_sun);
+    run_time check (near(one_noon, 40.0, 0.01) && near(other_noon, 40.0, 0.01)) else "no seasons";
+    sky::almanac::planet rolling = sky::almanac::planet{ .tilt = 90.0 };
+    run_time check (sky::almanac::height_of(sky::almanac::at(rolling, 172.5, 0.0, 90.0, 0.0, 0.0).to_sun) > 88.0) else "the sun over the pole";
+
+    // the moon: new it stands at the sun, full opposite to it, half a month later
+    sky::almanac::heavens new_moon = sky::almanac::at(sky::almanac::planet{}, 1.0, 0.0, 45.0, 0.0, 0.0);
+    sky::almanac::heavens full = sky::almanac::at(sky::almanac::planet{}, 1.0, 0.0, 45.0, 0.0, 14.765);
+    run_time check (std::math::dot(new_moon.to_moon, new_moon.to_sun) > 0.999 && new_moon.moon_lit < 0.001) else "a new moon";
+    run_time check (std::math::dot(full.to_moon, full.to_sun) < -0.999 && full.moon_lit > 0.999) else "a full moon";
+    // the pole stands as high as the latitude, in the north, and does not move; the stars turn by it
+    run_time check (near(sky::almanac::height_of(summer.to_pole), 50.0, 0.01) && summer.to_pole.z < 0.0) else "the pole";
+    sky::almanac::heavens later = sky::almanac::at(sky::almanac::planet{}, 173.0, 15.0, 50.0, 0.0, 0.0);
+    run_time check (std::math::length(later.to_pole - summer.to_pole) < 0.001 && std::math::length(later.to_zero - summer.to_zero) > 0.3) else "the stars turn";
+    run_time check (std::math::dot(later.to_pole, later.to_zero).abs() < 0.001) else "the zero meridian is on the stars' equator";
+}
+
+
+void the_weather() {
+
+    sky::conditions clear = sky::conditions_of(sky::weather_preset::clear);
+    sky::conditions storm = sky::conditions_of(sky::weather_preset::storm);
+    // a minute in steps of a sixtieth, and in steps of a third of a second: the same weather
+    mut sky::weather_blend fine = sky::weather_blend{};
+    mut sky::weather_blend coarse = sky::weather_blend{};
+    sky::advance(mut fine, clear, 60.0, 0.0);
+    sky::advance(mut coarse, clear, 60.0, 0.0);
+    run_time check (fine.now == clear) else "the first weather is there at once";
+    for (u32 i : 0..1920) { sky::advance(mut fine, storm, 60.0, 1.0 / 64.0); }
+    for (u32 i : 0..60) { sky::advance(mut coarse, storm, 60.0, 0.5); }
+    std::println(f"halfway from clear to storm: cover {fine.now.cover}, visibility {fine.now.visibility}, wind {fine.now.wind}, rain {fine.now.rain}");
+    run_time check (fine.now == coarse.now) else "the same weather whatever the steps";
+    run_time check (near(fine.now.wind, 13.0, 0.01) && near(fine.now.cover, 0.525, 0.001)) else "halfway";
+    run_time check (near(fine.now.visibility, 17320.0, 100.0)) else "halfway between 120 km and 2.5 km is 17 km";
+    run_time check (fine.now.rain > 0.5 && fine.now.rain < 5.0) else "rain begins as drizzle";
+    // another goal on the way starts from here
+    sky::conditions here = fine.now;
+    sky::advance(mut fine, clear, 10.0, 0.0);
+    run_time check (fine.now == here) else "no jump when the goal changes";
+    for (u32 i : 0..700) { sky::advance(mut fine, clear, 10.0, 1.0 / 64.0); }
+    run_time check (fine.now == clear) else "and it gets there";
+
+    // presets in the component
+    sky::weather picked = sky::settled(sky::weather{ .preset = sky::weather_preset::rain }, sky::weather_preset::clear);
+    run_time check (picked.rain == 6.0 && picked.preset == sky::weather_preset::rain) else "a preset sets its values";
+    mut sky::weather changed = picked;
+    changed.rain = 9.0;
+    run_time check (sky::settled(changed, sky::weather_preset::rain).preset == sky::weather_preset::custom) else "a changed value makes it custom";
+    changed = picked;
+    changed.wind_direction = 120.0;
+    run_time check (sky::settled(changed, sky::weather_preset::rain).preset == sky::weather_preset::rain) else "the direction is no preset's";
+}
+
+
+void the_air() {
+
+    sky::air::haze clear = sky::air::haze_of(sky::conditions_of(sky::weather_preset::clear));
+    std::math::vec3 noon = sky::air::light_through(clear, 0.0, std::math::vec3::unit_y());
+    std::math::vec3 low = sky::air::light_through(clear, 0.0, std::math::normalize(std::math::vec3::make(1.0, 0.03, 0.0)));
+    std::println(f"the sun's light: overhead {noon.x} {noon.y} {noon.z}, low {low.x} {low.y} {low.z}");
+    run_time check (noon.x > 0.8 && noon.z > 0.6 && noon.x > noon.z) else "most of it arrives from overhead";
+    run_time check (low.x > low.y * 1.5 && low.y > low.z * 3.0) else "red near the horizon";
+    run_time check (std::math::length(sky::air::light_through(clear, 0.0, std::math::normalize(std::math::vec3::make(1.0, -0.05, 0.0)))) == 0.0) else "none from below";
+    sky::air::haze foggy = sky::air::haze_of(sky::conditions_of(sky::weather_preset::fog));
+    run_time check (sky::air::light_through(foggy, 0.0, std::math::vec3::unit_y()).y < noon.y * 0.8) else "fog dims the sun";
+}
+
+
+void a_world() {
+
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::render::register_components(mut world);
+    GLT::wind::register_wind(mut world);
+    sky::register_sky(mut world);
+    std::ecs::entity root = world.spawn(GLT::render::environment{ .fog_density = 0.123, .sun_size = 0.7 });
+    std::ecs::entity lamp = world.spawn(GLT::render::transform{}, GLT::render::light{ .kind = GLT::render::light_kind::directional });
+
+    sky::update(mut world, 0.1, false, false);
+    run_time check (!world.has_resource<sky::now>() && !world.has_resource<GLT::render::forced_environment>()) else "no sky, nothing changes";
+
+    world.add(root, sky::day{ .time = 12.0, .latitude = 50.0 });
+    world.add(root, sky::weather{});
+    sky::update(mut world, 0.1, false, false);
+    sky::now& at_noon = world.resource<sky::now>();
+    std::math::vec3 back = world.get<GLT::render::transform>(lamp).world.c2;
+    run_time check (std::math::dot(back, at_noon.heavens.to_sun) > 0.9999) else "the light shines from the sun";
+    f32 noon_light = world.get<GLT::render::light>(lamp).intensity;
+    GLT::render::environment shown = GLT::render::environment_now(mut world).expect("the sky's surroundings");
+    run_time check (shown.background.as_str() == sky::material_name && near(shown.sun_size, 0.526, 0.004)) else "the sky's material, the sun as large as its star is from here";
+    run_time check (world.get<GLT::render::environment>(root).fog_density == 0.123) else "the world's own environment stays";
+    run_time check (GLT::wind::settings_now(mut world).speed == 4.0) else "a clear day's breeze";
+
+    // the evening is redder and darker; the night has the moon's light
+    world.get_mut<sky::day>(root).time = 19.5;
+    sky::update(mut world, 0.1, false, false);
+    GLT::render::light evening = world.get<GLT::render::light>(lamp);
+    run_time check (evening.intensity < noon_light * 0.8 && evening.color.z < evening.color.x * 0.7) else "the evening";
+    world.get_mut<sky::day>(root).time = 0.0;
+    world.get_mut<sky::day>(root).date = 173;
+    sky::update(mut world, 0.1, false, false);
+    GLT::render::light night = world.get<GLT::render::light>(lamp);
+    std::math::vec3 to_moon = world.resource<sky::now>().heavens.to_moon;
+    std::println(f"noon {noon_light}, 19:30 {evening.intensity}, midnight {night.intensity} (the moon {sky::almanac::height_of(to_moon)} degrees up, {world.resource<sky::now>().heavens.moon_lit} lit)");
+    run_time check (night.intensity < noon_light * 0.01) else "the night is dark";
+    run_time check (std::math::dot(world.get<GLT::render::transform>(lamp).world.c2, to_moon) > 0.9999) else "and its light the moon's";
+
+    // the clock runs only while the game does: a day of 24 minutes is an hour a minute, over midnight into the next day
+    world.get_mut<sky::day>(root).day_length = 24.0;
+    world.get_mut<sky::day>(root).time = 23.5;
+    for (u32 i : 0..600) { sky::update(mut world, 0.1, false, false); }
+    run_time check (world.get<sky::day>(root).time == 23.5) else "the editor's world keeps its hour";
+    for (u32 i : 0..600) { sky::update(mut world, 0.1, true, false); }
+    run_time check (near(world.get<sky::day>(root).time, 0.5, 0.01) && world.get<sky::day>(root).date == 174) else "an hour a minute, into the next day";
+    // as slow as nature: the steps are far smaller than the hour's f32 can tell
+    world.get_mut<sky::day>(root).day_length = 1440.0;
+    world.get_mut<sky::day>(root).time = 20.0;
+    for (u32 i : 0..36000) { sky::update(mut world, 0.01, true, false); }
+    run_time check (near(world.get<sky::day>(root).time, 20.1, 0.001)) else f"six minutes of a real day ({world.get<sky::day>(root).time})";
+
+    // a storm comes: the wind rises with it, the light goes, the view closes in
+    world.get_mut<sky::day>(root) = sky::day{ .time = 12.0, .latitude = 50.0 };
+    world.get_mut<sky::weather>(root).preset = sky::weather_preset::storm;
+    world.get_mut<sky::weather>(root).blend = 10.0;
+    sky::update(mut world, 5.0, true, false);
+    f32 rising = GLT::wind::settings_now(mut world).speed;
+    sky::update(mut world, 5.0, true, false);
+    f32 risen = GLT::wind::settings_now(mut world).speed;
+    f32 dark = world.get<GLT::render::light>(lamp).intensity;
+    f32 thick = GLT::render::environment_now(mut world).expect("still there").fog_density;
+    std::println(f"a storm: the wind {rising} then {risen} m/s, the sun {dark}, the haze {thick} per m");
+    run_time check (near(rising, 13.0, 0.1) && near(risen, 22.0, 0.01)) else "the wind rises with the storm";
+    run_time check (dark == 0.0 && thick > shown.fog_density * 10.0) else "no sun through a storm's clouds, and less to see";
+
+    // without its weather the world has its own wind again, without its sky its own surroundings
+    world.remove<sky::weather>(root);
+    sky::update(mut world, 0.1, true, false);
+    run_time check (!world.has_resource<GLT::wind::forced>()) else "its own wind";
+    world.remove<sky::day>(root);
+    sky::update(mut world, 0.1, true, false);
+    run_time check (!world.has_resource<GLT::render::forced_environment>() && !world.has_resource<sky::now>()) else "its own surroundings";
+}
+
+
+// How many entities of `world` show falling things of `kind`
+u32 shown_of(mut std::ecs::world& world, u32 kind) {
+
+    mut u32 count = 0;
+    world.each([mut &count, kind](std::ecs::entity e, sky::fall_shown& s) { if (s.kind == kind) { count += 1; } });
+    return count;
+}
+
+
+void what_falls() {
+
+    // upright without a wind, leaning with it, never flatter than 60 degrees; heavier rain falls faster
+    mut sky::falling f = sky::falling{};
+    sky::conditions rain = sky::conditions_of(sky::weather_preset::rain);
+    sky::fall_on(mut f, rain, std::math::vec3::zero(), 0.0);
+    run_time check (f.direction == std::math::vec3::make(0.0, -1.0, 0.0) && sky::falls(f)) else "straight down";
+    f32 slower = f.drops[1].speed;
+    sky::fall_on(mut f, rain, std::math::vec3::make(6.0, 0.0, 0.0), 0.0);
+    run_time check (f.direction.x > 0.4 && f.direction.y < -0.5 && near(std::math::length(f.direction), 1.0, 1.0e-4)) else "the wind takes it along";
+    sky::fall_on(mut f, rain, std::math::vec3::make(0.0, 0.0, 80.0), 0.0);
+    run_time check (f.direction.y < -0.49) else "not flatter than 60 degrees";
+    sky::fall_on(mut f, sky::conditions_of(sky::weather_preset::storm), std::math::vec3::zero(), 0.0);
+    run_time check (f.drops[1].speed > slower * 1.2) else "a storm's drops fall faster";
+    // how far it came is wrapped and as precise after a day as at the start
+    mut sky::falling day = sky::falling{};
+    for (u32 i : 0..86400) { sky::fall_on(mut day, rain, std::math::vec3::zero(), 1.0); }
+    f64 whole = cast<f64>(day.drops[2].speed) * 86400.0;
+    f64 left = whole + day.drops[2].gone.y;
+    run_time check (day.drops[2].gone.y >= 0.0 && day.drops[2].gone.y < sky::fall_repeats
+        && std::math::abs(left - std::math::round(left / sky::fall_repeats) * sky::fall_repeats) < 0.01) else "wrapped, nothing lost";
+    run_time check (day.clock >= 0.0 && day.clock < 4096.0) else "and the clock";
+
+    // the components on entities of their own, neither the World entity: rain is shown while it rains, snow while it snows
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::render::register_components(mut world);
+    GLT::wind::register_wind(mut world);
+    sky::register_sky(mut world);
+    world.spawn(GLT::render::camera{}, GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(5.0, 2.0, 7.0)) });
+    std::ecs::entity one = world.spawn(GLT::render::transform{}, sky::day{});
+    std::ecs::entity other = world.spawn(GLT::render::transform{}, sky::with_preset(sky::weather{ .blend = 0.0 }, sky::weather_preset::clear));
+    sky::update(mut world, 0.1, true, false);
+    run_time check (shown_of(mut world, 0) == 0 && shown_of(mut world, 1) == 0) else "nothing falls from a clear sky";
+    world.get_mut<sky::weather>(other) = sky::with_preset(world.get<sky::weather>(other), sky::weather_preset::rain);
+    for (u32 i : 0..3) { sky::update(mut world, 0.1, true, false); }
+    run_time check (shown_of(mut world, 0) == 1 && shown_of(mut world, 1) == 0 && shown_of(mut world, 2) == 1 && shown_of(mut world, 3) == 1) else "rain";
+    run_time check (GLT::render::environment_now(mut world).expect("the sky's").rain == 6.0) else "and the water hears of it";
+    world.each([](std::ecs::entity e, sky::fall_shown& s, GLT::render::transform& t) {
+        run_time check (t.world.c3 == std::math::vec3::make(5.0, 2.0, 7.0)) else "at the camera";
+    });
+    world.get_mut<sky::weather>(other) = sky::with_preset(world.get<sky::weather>(other), sky::weather_preset::snow);
+    for (u32 i : 0..3) { sky::update(mut world, 0.1, true, false); }
+    run_time check (shown_of(mut world, 0) == 0 && shown_of(mut world, 1) == 1 && shown_of(mut world, 3) == 0) else "snow";
+    // paused, the flakes hang where they are, and a weather that is picked is there at once, hanging too
+    world.get_mut<sky::weather>(other).paused = true;
+    f64 fell = world.resource<sky::now>().fall.flakes[0].gone.y;
+    for (u32 i : 0..5) { sky::update(mut world, 0.1, true, false); }
+    run_time check (world.resource<sky::now>().fall.flakes[0].gone.y == fell && shown_of(mut world, 1) == 1) else "the snow hangs still";
+    world.get_mut<sky::weather>(other).blend = 60.0;
+    world.get_mut<sky::weather>(other) = sky::with_preset(world.get<sky::weather>(other), sky::weather_preset::storm);
+    sky::update(mut world, 0.1, true, false);
+    run_time check (world.resource<sky::now>().weather.rain == 35.0 && shown_of(mut world, 0) == 1) else "a paused weather changes at once";
+    world.get_mut<sky::weather>(other).paused = false;
+    f64 hung = world.resource<sky::now>().fall.drops[0].gone.y;
+    sky::update(mut world, 0.1, true, false);
+    run_time check (world.resource<sky::now>().fall.drops[0].gone.y != hung) else "and falls on";
+
+    // an editor's world: the weather is there and falls, the clock stands; kept out of it, the sky is clear and its wind gone
+    world.get_mut<sky::day>(one).day_length = 1.0;
+    f32 hour = world.get<sky::day>(one).time;
+    sky::update(mut world, 0.1, false, true);
+    f64 at_first = world.resource<sky::now>().fall.drops[0].gone.y;
+    sky::update(mut world, 0.1, false, true);
+    run_time check (world.resource<sky::now>().fall.drops[0].gone.y != at_first && shown_of(mut world, 0) == 1) else "rain while editing";
+    run_time check (world.get<sky::day>(one).time == hour) else "the hour is the editor's";
+    world.get_mut<sky::weather>(other).in_editor = false;
+    sky::update(mut world, 0.1, false, true);
+    run_time check (shown_of(mut world, 0) == 0 && world.resource<sky::now>().weather.rain == 0.0 && !world.has_resource<GLT::wind::forced>()) else "none while editing";
+    sky::update(mut world, 0.1, true, false);
+    run_time check (shown_of(mut world, 0) == 1) else "the game has it all the same";
+
+    // farther from its star the world is darker, unless that is switched off
+    world.get_mut<sky::day>(one).nearest = 299.2;
+    world.get_mut<sky::day>(one).farthest = 299.2;
+    sky::update(mut world, 0.1, true, false);
+    run_time check (near(world.resource<sky::now>().sunlight, 1.25, 0.001)) else "a quarter of the light at twice the distance";
+    run_time check (near(GLT::render::environment_now(mut world).expect("the sky's").sun_size, 0.2665, 0.001)) else "and half the disc";
+    world.get_mut<sky::day>(one).dims = false;
+    sky::update(mut world, 0.1, true, false);
+    run_time check (world.resource<sky::now>().sunlight == 5.0) else "as bright anywhere";
+
+    world.destroy(one);
+    sky::update(mut world, 0.1, true, false);
+    run_time check (shown_of(mut world, 1) == 0) else "nothing without a sky";
+}
+
+
+i32 main() {
+
+    the_almanac();
+    the_weather();
+    the_air();
+    a_world();
+    what_falls();
+    std::println("sky: ok");
+    return 0;
+}

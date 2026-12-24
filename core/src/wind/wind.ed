@@ -1,0 +1,255 @@
+
+import std;
+import render::scene;
+import world::space;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::wind {
+
+    // CONSTANTS =======================================================================================================
+
+    // Each wave of a set is this many times shorter than the one before
+    private compile_time f64 wave_step = 1.6;
+
+    // No wave is shorter than this (m)
+    private compile_time f64 shortest_wave = 4.0;
+
+    // A set's sum is taken this many times (and cut off at -1 and 1), so its usual crests reach the share the
+    // settings name and not only the rare moment when every wave is at its top
+    private compile_time f64 gust_gain = 2.0;
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // A number from 0 to 1 for wave `index` of set `set`: which one of its numbers by `of`
+    private f64 pick(u32 seed, i32 set, usize index, i32 of) {
+
+        return std::math::noise::unit<f64>(std::math::noise::hash(set * 64 + cast::truncate<i32>(index), of, seed));
+    }
+
+
+    // The waves of set `set` for gusts up to `size` meters across: each shorter than the one before and running its
+    // own way, its start picked by the seed
+    private std::array<GLT::wind::gust_wave, 6> waves_of(u32 seed, i32 set, f64 size) {
+
+        mut std::array<GLT::wind::gust_wave, 6> out = default;
+        mut f64 wanted = size;
+        mut f64 sum = 0.0;
+        for (usize i : 0..GLT::wind::gust_waves) {
+            f64 way = std::math::tau_f64 * GLT::wind::pick(seed, set, i, 0);
+            f64 across = GLT::wind::world_tile / wanted.max(GLT::wind::shortest_wave);
+            mut f64 crests_x = std::math::floor(across * std::math::cos(std::math::rad_f64(way)) + 0.5);
+            f64 crests_z = std::math::floor(across * std::math::sin(std::math::rad_f64(way)) + 0.5);
+            if (crests_x == 0.0 && crests_z == 0.0) { crests_x = 1.0; }
+            f64 length = GLT::wind::world_tile / std::math::sqrt(crests_x * crests_x + crests_z * crests_z);
+            // (larger gusts are stronger: the cube root of their size, as in real turbulence)
+            f64 share = std::math::exp(std::math::log(length) / 3.0);
+            out[i] = GLT::wind::gust_wave{
+                .crests = std::math::vec2::make(cast::round<f32>(crests_x), cast::round<f32>(crests_z)),
+                .share = cast::round<f32>(share),
+                .length = cast::round<f32>(length),
+                .turns = GLT::wind::pick(seed, set, i, 1),
+            };
+            sum += share;
+            wanted = wanted / GLT::wind::wave_step;
+        }
+        for (usize i : 0..GLT::wind::gust_waves) { out[i].share = cast::round<f32>(cast<f64>(out[i].share) / sum); }
+        return out;
+    }
+
+
+    // What the waves of `set` add up to over (x, z), a point of the tile: -1 to 1
+    private f64 sum_over(std::array<GLT::wind::gust_wave, 6>& set, f64 x, f64 z) {
+
+        mut f64 sum = 0.0;
+        for (usize i : 0..GLT::wind::gust_waves) {
+            GLT::wind::gust_wave w = set[i];
+            f64 turns = (cast<f64>(w.crests.x) * x + cast<f64>(w.crests.y) * z) / GLT::wind::world_tile - w.turns;
+            sum += cast<f64>(w.share) * std::math::sin(std::math::rad_f64(std::math::tau_f64 * std::math::fract(turns)));
+        }
+        return (sum * GLT::wind::gust_gain).clamp(-1.0, 1.0);
+    }
+
+
+    // Moves the waves of `set` on by `seconds` in a wind of (wind_x, wind_z) m/s: each travels with the wind and
+    // changes on its own, the short ones faster
+    private void move_on(mut std::array<GLT::wind::gust_wave, 6>& set, f64 wind_x, f64 wind_z, f64 seconds) {
+
+        for (usize i : 0..GLT::wind::gust_waves) {
+            GLT::wind::gust_wave w = set[i];
+            f64 travel = (cast<f64>(w.crests.x) * wind_x + cast<f64>(w.crests.y) * wind_z) / GLT::wind::world_tile;
+            f64 change = 1.0 / (8.0 + 0.2 * cast<f64>(w.length));
+            set[i].turns = std::math::fract(w.turns + (travel + change) * seconds);
+        }
+    }
+
+    // `w` as shaders read it: where it is over `eye` in place of over the world's origin
+    private std::math::vec4 seen_from(GLT::wind::gust_wave& w, std::math::vec3<f64> eye) {
+
+        f64 x = eye.x - GLT::wind::world_tile * std::math::floor(eye.x / GLT::wind::world_tile);
+        f64 z = eye.z - GLT::wind::world_tile * std::math::floor(eye.z / GLT::wind::world_tile);
+        f64 turns = (cast<f64>(w.crests.x) * x + cast<f64>(w.crests.y) * z) / GLT::wind::world_tile - w.turns;
+        return std::math::vec4::make(w.crests.x, w.crests.y, w.share, cast::round<f32>(std::math::fract(turns)));
+    }
+
+    // What `world`'s wind is made from: forced, else the first settings found; none without either
+    private std::option<GLT::wind::settings> made_from(mut std::ecs::world& world) {
+
+        if (world.has_resource<GLT::wind::forced>()) { return std::some(world.resource<GLT::wind::forced>().wind); }
+        mut std::option<GLT::wind::settings> first = std::none;
+        world.each([mut &first](std::ecs::entity e, GLT::wind::settings& s) { if (first.is_none()) { first = std::some(s); } });
+        return first;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_wind(mut std::ecs::world& world) {
+
+        world.register_component<GLT::wind::settings>();
+    }
+
+
+    GLT::wind::state make_state(GLT::wind::settings& from) {
+
+        mut GLT::wind::state w = GLT::wind::state{};
+        GLT::wind::advance(mut w, from, 0.0);
+        return w;
+    }
+
+
+    void advance(mut GLT::wind::state& w, GLT::wind::settings& from, f64 seconds) {
+
+        f32 size = from.gust_size.clamp(10.0, 1000.0);
+        if (!w.made || w.seed != from.seed || w.gust_size != size) {
+            w.strength = GLT::wind::waves_of(from.seed, 0, cast<f64>(size));
+            w.turning = GLT::wind::waves_of(from.seed, 1, cast<f64>(size) * 1.3);
+            w.seed = from.seed;
+            w.gust_size = size;
+            w.made = true;
+        }
+        w.direction = cast<f64>(from.direction) * std::math::tau_f64 / 360.0;
+        w.speed = from.speed.max(0.0);
+        w.gustiness = from.gustiness.clamp(0.0, 1.0);
+        w.veer = from.veer.clamp(0.0, 45.0) * std::math::tau / 360.0;
+        w.ground = from.ground;
+        w.roughness = from.roughness.clamp(0.0001, 2.0);
+        w.push = from.push.max(0.0);
+        w.sound = from.sound.clamp(0.0, 1.0);
+        if (seconds > 0.0) {
+            f64 wind_x = std::math::cos(std::math::rad_f64(w.direction)) * cast<f64>(w.speed);
+            f64 wind_z = std::math::sin(std::math::rad_f64(w.direction)) * cast<f64>(w.speed);
+            GLT::wind::move_on(mut w.strength, wind_x, wind_z, seconds);
+            GLT::wind::move_on(mut w.turning, wind_x, wind_z, seconds);
+        }
+    }
+
+
+    GLT::wind::state state_of(GLT::wind::settings& from, f64 seconds) {
+
+        mut GLT::wind::state w = GLT::wind::make_state(from);
+        GLT::wind::advance(mut w, from, seconds);
+        return w;
+    }
+
+
+    f32 height_share(GLT::wind::state& w, f64 height) {
+
+        f64 rough = cast<f64>(w.roughness).clamp(0.0001, 2.0);
+        f64 over = (height - cast<f64>(w.ground)).max(GLT::wind::lowest_height).max(rough * 2.0);
+        f64 share = std::math::log(over / rough) / std::math::log(GLT::wind::reference_height / rough);
+        return cast::round<f32>(share.clamp(0.0, GLT::wind::most_height_share));
+    }
+
+
+    std::math::vec3 prevailing(GLT::wind::state& w, f64 height) {
+
+        f64 speed = cast<f64>(w.speed) * cast<f64>(GLT::wind::height_share(w, height));
+        return std::math::vec3::make(cast::round<f32>(std::math::cos(std::math::rad_f64(w.direction)) * speed), 0.0,
+            cast::round<f32>(std::math::sin(std::math::rad_f64(w.direction)) * speed));
+    }
+
+
+    std::math::vec3 at(GLT::wind::state& w, std::math::vec3<f64> point) {
+
+        f64 x = point.x - GLT::wind::world_tile * std::math::floor(point.x / GLT::wind::world_tile);
+        f64 z = point.z - GLT::wind::world_tile * std::math::floor(point.z / GLT::wind::world_tile);
+        f64 stronger = 1.0 + cast<f64>(w.gustiness) * GLT::wind::sum_over(w.strength, x, z);
+        f64 speed = cast<f64>(w.speed) * cast<f64>(GLT::wind::height_share(w, point.y)) * stronger.max(0.0);
+        f64 way = w.direction + cast<f64>(w.veer) * GLT::wind::sum_over(w.turning, x, z);
+        return std::math::vec3::make(cast::round<f32>(std::math::cos(std::math::rad_f64(way)) * speed), 0.0,
+            cast::round<f32>(std::math::sin(std::math::rad_f64(way)) * speed));
+    }
+
+
+    void at_points(GLT::wind::state& w, std::span<std::math::vec3<f64>> points, mut std::darray<std::math::vec3>& out) {
+
+        out.clear();
+        out.reserve(points.length());
+        for (std::math::vec3<f64> point : points) { out.push(GLT::wind::at(w, point)); }
+    }
+
+
+    void update(mut std::ecs::world& world, f64 seconds) {
+
+        GLT::wind::settings from = match (GLT::wind::made_from(mut world)) {
+            std::some(s) => s,
+            std::none => {
+                if (world.has_resource<GLT::wind::state>()) { world.take_resource<GLT::wind::state>(); }
+                return;
+            },
+        };
+        if (!world.has_resource<GLT::wind::state>()) { world.set_resource(GLT::wind::make_state(from)); }
+        GLT::wind::advance(mut world.resource_mut<GLT::wind::state>(), from, seconds.max(0.0));
+    }
+
+
+    std::math::vec3 prevailing(std::ecs::world& world, f64 height) {
+
+        if (!world.has_resource<GLT::wind::state>()) { return std::math::vec3::zero(); }
+        return GLT::wind::prevailing(world.resource<GLT::wind::state>(), height);
+    }
+
+
+    std::math::vec3 at(std::ecs::world& world, std::math::vec3<f64> point) {
+
+        if (!world.has_resource<GLT::wind::state>()) { return std::math::vec3::zero(); }
+        return GLT::wind::at(world.resource<GLT::wind::state>(), point);
+    }
+
+    std::math::vec3 at_entity(std::ecs::world& world, std::ecs::entity e, std::math::vec3 local) {
+
+        return match (world.find<GLT::render::transform>(e)) {
+            std::some(t) => GLT::wind::at(world, GLT::world::frame_of(world, e).to_world(std::math::transform_point(t.world, local)).at),
+            std::none => std::math::vec3::zero(),
+        };
+    }
+
+
+    GLT::wind::settings settings_now(mut std::ecs::world& world) {
+
+        return GLT::wind::made_from(mut world).value_or(GLT::wind::settings{ .speed = 0.0 });
+    }
+
+
+    GLT::wind::shader_field shader_field_of(std::ecs::world& world, std::math::vec3<f64> eye) {
+
+        mut GLT::wind::shader_field out = GLT::wind::shader_field{};
+        if (!world.has_resource<GLT::wind::state>()) { return out; }
+        GLT::wind::state& w = world.resource<GLT::wind::state>();
+        out.flow = std::math::vec4::make(cast::round<f32>(std::math::cos(std::math::rad_f64(w.direction)) * cast<f64>(w.speed)),
+            cast::round<f32>(std::math::sin(std::math::rad_f64(w.direction)) * cast<f64>(w.speed)), w.gustiness, w.veer);
+        f64 rough = cast<f64>(w.roughness).clamp(0.0001, 2.0);
+        out.ground = std::math::vec4::make(cast::round<f32>(cast<f64>(w.ground) - eye.y), cast::round<f32>(rough),
+            cast::round<f32>(1.0 / std::math::log(GLT::wind::reference_height / rough)), 0.0);
+        for (usize i : 0..GLT::wind::gust_waves) {
+            out.strength[i] = GLT::wind::seen_from(w.strength[i], eye);
+            out.turning[i] = GLT::wind::seen_from(w.turning[i], eye);
+        }
+        return out;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+}

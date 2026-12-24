@@ -295,7 +295,7 @@ namespace GLT::editor {
         mut std::ecs::entity best = std::ecs::entity::null();
         mut f32 nearest = f32::max;
         for (std::ecs::entity e : candidates) {
-            if (world.has<GLT::render::hidden>(e)) { continue; }
+            if (world.has<GLT::render::hidden>(e) || world.has<GLT::prefab::backdrop>(e)) { continue; }
             std::math::mat4x3 placed = space.relative_of(world, e, world.get<GLT::render::transform>(e).world);
             std::math::mat4x3 back = std::math::inverse(placed);
             std::math::ray<f32> local = std::math::ray<f32>::make(std::math::transform_point(back, from),
@@ -658,7 +658,8 @@ namespace GLT::editor {
                     }
                 }
                 if (clicked.is_some()) { sessions.set_input_window(clicked_in); }
-                if (st.play.captured && (escape || typing)) { st.play.captured = false; }
+                // (while a screen of the game has the pointer, Escape is the game's: it closes that screen)
+                if (st.play.captured && (typing || (escape && !st.scene.wants_pointer))) { st.play.captured = false; }
                 else if (clicked.is_some() && !(st.play.captured && GLT::editor::same_session(st.play.captured_session, clicked))) {
                     st.play.captured = true;
                     st.play.captured_session = clicked;
@@ -673,8 +674,9 @@ namespace GLT::editor {
                 sessions.focus(if (flies) { std::some(GLT::editor::edited_session(st, sessions)) } else { std::none });
             },
         }
-        // the cursor is held in the window while the mouse turns a camera
-        bool held = st.world.flying || st.play.captured;
+        // the cursor is held in the window while the mouse turns a camera; a screen of the game that asks for the
+        // pointer (a menu) gets it back
+        bool held = st.world.flying || (st.play.captured && !st.scene.wants_pointer);
         GLT::platform::window_handle now_from = match (sessions.input_window()) {
             std::some(w) => if (windows.is_valid(w)) { w } else { main },
             std::none => main,

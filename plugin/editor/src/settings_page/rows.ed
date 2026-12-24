@@ -4,6 +4,7 @@ import app::keymap;
 import app::state;
 import engine::input::definition;
 import engine::input::runtime;
+import engine::ui::assets;
 import engine::inspect::registry;
 import ui::skin;
 import ui::widgets;
@@ -37,6 +38,7 @@ namespace GLT::editor {
         windows,
         input_mapping,
         world_file,
+        interface_file,
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -205,6 +207,50 @@ namespace GLT::editor {
             std::ok(_) => {
                 if (editor) { st.editor_world = picked.clone(); } else { st.game_world = picked.clone(); }
                 std::string said = if (picked.is_empty()) { std::format(f"{key}: the game's world") } else { std::format(f"{key}: {picked.as_str()}") };
+                GLT::editor::notify(mut st, said.as_str(), false);
+            },
+            std::error(e) => GLT::editor::notify(mut st, std::format(f"project.edp can't be written ({e})").as_str(), true),
+        }
+    }
+
+
+    // A Loading screen row: the project's loading screen (a .widget file of the content), or (`design`) the design its
+    // screens wear (a .design file); "The engine's": none. Written to project.edp at once, and the Scene's loading
+    // screen is made again from it
+    private void interface_file_controls(mut std::ui::immediate::scope& inner, mut GLT::editor::state& st, bool design) {
+
+        if (st.clock - st.loading.choices_at > 3.0) {
+            st.loading.screen_choices = GLT::editor::content_files_of(st.content_root, GLT::ui::widget_extension);
+            st.loading.design_choices = GLT::editor::content_files_of(st.content_root, GLT::ui::design_extension);
+            st.loading.choices_at = st.clock;
+        }
+        std::str extension = if (design) { GLT::ui::design_extension } else { GLT::ui::widget_extension };
+        mut std::darray<std::ui::files::choice> offered = default;
+        for (std::string& file : if (design) { st.loading.design_choices } else { st.loading.screen_choices }) {
+            offered.push(std::ui::files::choice{ .value = file.clone() });
+        }
+        mut std::string picked = if (design) { st.loading.design_file.clone() } else { st.loading.screen_file.clone() };
+        mut std::ui::immediate::scope row = inner.row();
+        mut bool chosen = false;
+        {
+            mut std::ui::immediate::scope field = row.width(std::ui::px((row.available_width() - 170.0).clamp(120.0, 420.0)));
+            st.content.refresh_view(field.ctx.in.cursor, st.clock);
+            chosen = std::ui::files::pick(mut field, "", mut picked, offered.as_span(), "The engine's", mut st.content.view, extension).changed;
+        }
+        if (!design) {
+            if (row.button("Show in the Scene")) {
+                st.loading.preview_until = st.clock + GLT::editor::loading_preview_seconds;
+                GLT::editor::notify(mut st, "The Scene shows the loading screen for a few seconds: look at the Viewport", false);
+            }
+            row.tooltip("Shows the loading screen in the Scene with a made-up load. It also shows by itself when its file or the design is saved");
+        }
+        if (!chosen) { return; }
+        std::str key = if (design) { "design" } else { "loading_screen" };
+        match (std::config::set_value(st.project_file, key, picked.as_str())) {
+            std::ok(_) => {
+                std::string said = if (picked.is_empty()) { std::format(f"{key}: the engine's") } else { std::format(f"{key}: {picked.as_str()}") };
+                if (design) { st.loading.design_file = move picked; } else { st.loading.screen_file = move picked; }
+                st.loading.remake = true;
                 GLT::editor::notify(mut st, said.as_str(), false);
             },
             std::error(e) => GLT::editor::notify(mut st, std::format(f"project.edp can't be written ({e})").as_str(), true),
@@ -502,6 +548,21 @@ namespace GLT::editor {
                 .symbol = std::ui::icon::globe,
                 .which = std::string::from("editor")
             });
+        } else if (section == 6) {
+            rows.push(GLT::editor::setting_entry{
+                .kind = GLT::editor::setting_kind::interface_file,
+                .title = std::string::from("Loading screen"),
+                .note = std::string::from("A widget file (.gwidget) shown while the game loads (project.edp: loading_screen)"),
+                .symbol = std::ui::icon::layout,
+                .which = std::string::from("loading_screen")
+            });
+            rows.push(GLT::editor::setting_entry{
+                .kind = GLT::editor::setting_kind::interface_file,
+                .title = std::string::from("Design"),
+                .note = std::string::from("A design file (.gdesign): the palette and looks the game's screens wear (project.edp: design)"),
+                .symbol = std::ui::icon::layout,
+                .which = std::string::from("design")
+            });
         } else if (section == 4) {
             // every named mapping of the project's mapping contexts, context by context
             for (std::string& path : mapping_files) {
@@ -732,6 +793,9 @@ namespace GLT::editor {
             },
             GLT::editor::setting_kind::world_file => {
                 GLT::editor::world_file_controls(mut inner, mut st, e.which.as_str() == "editor");
+            },
+            GLT::editor::setting_kind::interface_file => {
+                GLT::editor::interface_file_controls(mut inner, mut st, e.which.as_str() == "design");
             },
             GLT::editor::setting_kind::windows => {
                 std::array<std::str, 2> labels = ["Docked", "Floating"];

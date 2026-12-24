@@ -1,0 +1,117 @@
+// The realistic sky ("sky:atmosphere"): the light the air scatters (the plugin's tables, src/feature), the sun behind
+// it, the moon with its phase and the stars. The plugin sets it as the world's sky where a world has a sky::day. A closed
+// deck of clouds is an even grey for now (cloud shapes: docs/roadmap/realistic_sky.md, RS2)
+
+material {
+    domain = sky;
+}
+
+parameters {
+    texture state = "sky:state"         { group = "Tables"; usage = linear; wrap = clamp; filter = nearest; }
+    texture seen = "sky:view"           { group = "Tables"; usage = linear; wrap = repeat; filter = linear; }
+    texture through = "sky:through"     { group = "Tables"; usage = linear; wrap = clamp; filter = linear; }
+    float   moon_brightness = 1         { group = "Moon"; min = 0; max = 10; description = "Times the light of its disc"; }
+    float   glow = 0.00004              { group = "Night"; min = 0; max = 0.01; description = "The night air's own light"; }
+}
+
+float hash_of(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+float noise_of(vec3 p) {
+    vec3 cell = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    vec4 low = vec4(hash_of(cell), hash_of(cell + vec3(1.0, 0.0, 0.0)), hash_of(cell + vec3(0.0, 1.0, 0.0)), hash_of(cell + vec3(1.0, 1.0, 0.0)));
+    cell.z += 1.0;
+    vec4 high = vec4(hash_of(cell), hash_of(cell + vec3(1.0, 0.0, 0.0)), hash_of(cell + vec3(0.0, 1.0, 0.0)), hash_of(cell + vec3(1.0, 1.0, 0.0)));
+    vec4 between = mix(low, high, f.z);
+    vec2 across = mix(between.xz, between.yw, f.x);
+    return mix(across.x, across.y, f.y);
+}
+
+// The stars at `s` (their own sphere: z the pole): one in some of the cells of a cube around it. A star is never smaller than a
+// texel, and as much dimmer as it is drawn larger, so it doesn't flicker
+vec3 stars_at(vec3 s, float texel) {
+    vec3 a = abs(s);
+    float side = max(a.x, max(a.y, a.z));
+    vec3 on_cube = s / side;
+    const float CELLS = 70.0;
+    vec3 cell = floor(on_cube * CELLS);
+    vec3 found = vec3(0.0);
+    vec3 there = (cell + 0.3 + 0.4 * vec3(hash_of(cell + 11.0), hash_of(cell + 37.0), hash_of(cell + 71.0)));
+    // (on the cube's face, as the direction is)
+    there = a.x == side ? vec3(on_cube.x * CELLS, there.yz) : a.y == side ? vec3(there.x, on_cube.y * CELLS, there.z) : vec3(there.xy, on_cube.z * CELLS);
+    float chance = hash_of(cell);
+    if (chance < 0.35) {
+        float away = length(normalize(there) - s);
+        float size = max(0.0007, 0.75 * texel);
+        // few bright ones, many faint ones
+        float bright = 0.02 + pow(hash_of(cell + 5.0), 9.0);
+        float hot = hash_of(cell + 17.0);
+        vec3 tint = mix(vec3(1.0, 0.78, 0.6), vec3(0.72, 0.83, 1.0), hot);
+        float shrunk = 0.0007 / size;
+        found = tint * bright * shrunk * shrunk * exp(-2.0 * away * away / (size * size));
+    }
+    return found;
+}
+
+void sky(sky_input i, inout sky_output o) {
+    vec4 sun = state_of(0);
+    vec4 moon = state_of(1);
+    vec4 pole = state_of(2);
+    vec4 zero = state_of(3);
+    vec4 clouds = state_of(4);
+    vec4 star = state_of(21);
+    float r = GROUND_RADIUS + pole.w;
+    vec3 d = i.direction;
+
+    // the air's light
+    vec2 size = texture_size(params.seen);
+    vec2 place = sky_place(r, d);
+    vec3 color = sample_texture_level(params.seen, vec2(place.x, texel_middles(place, size).y), 0.0).rgb;
+
+    // what is outside the air, seen through it: the moon before the stars
+    float over = d.y - horizon_from(r);
+    float seen_over = smoothstep(-0.0005, 0.0005, over);
+    if (seen_over > 0.0) {
+        vec3 outside = vec3(params.glow);
+        float radius = max(radians(star.w) * 0.5, 1e-6);
+        float to_middle = length(d - moon.xyz);
+        float edge = max(i.texel_angle, 0.00005);
+        float in_moon = star.w > 0.0 && dot(d, moon.xyz) > 0.0 ? 1.0 - smoothstep(radius - edge, radius + edge, to_middle) : 0.0;
+        // (a texel much larger than a star shows none: the small cube the light is taken from)
+        if (i.texel_angle < 0.01 && in_moon < 1.0 && zero.w > 0.0) {
+            vec3 beside = cross(pole.xyz, zero.xyz);
+            outside += stars_at(vec3(dot(d, zero.xyz), dot(d, beside), dot(d, pole.xyz)), i.texel_angle) * zero.w * 0.06 * (1.0 - in_moon);
+        }
+        if (in_moon > 0.0) {
+            vec3 off = (d - moon.xyz) / radius;
+            vec3 n = normalize(off - moon.xyz * sqrt(max(1.0 - dot(off, off), 0.0)));
+            float lit = smoothstep(-0.02, 0.15, dot(n, sun.xyz));
+            // the dark plains, and a little of the Earth's light on the night side
+            float plains = noise_of(n * 2.3 + 4.0) * 0.6 + noise_of(n * 5.1 + 9.0) * 0.4;
+            float gray = mix(0.055, 0.13, smoothstep(0.35, 0.6, plains));
+            outside += vec3(1.0, 0.97, 0.92) * star.rgb * (sun.w / PI * gray * (lit + 0.0015) * params.moon_brightness * in_moon);
+        }
+        vec2 table = texture_size(params.through);
+        vec3 through = sample_texture_level(params.through, texel_middles(through_place(r, d.y), table), 0.0).rgb;
+        color += outside * through * seen_over;
+    }
+
+    // the sun's disc is the renderer's: only when the light is the sun, and over the horizon
+    o.sun = dot(i.to_sun, sun.xyz) > 0.9999 ? seen_over : 0.0;
+
+    // a closed deck of clouds: the light that comes through it, brighter overhead than at the horizon
+    if (clouds.x > 0.0) {
+        vec3 above = state_of(5).rgb;
+        float gray_light = dot(above, vec3(0.2126, 0.7152, 0.0722));
+        vec3 deck = mix(above, vec3(gray_light), 0.7) * clouds.y;
+        deck *= d.y >= 0.0 ? (1.0 + 2.0 * d.y) * 0.4286 : 0.4286 * mix(1.0, GROUND_ALBEDO, clamp(-d.y * 8.0, 0.0, 1.0));
+        color = mix(color, deck, clouds.x);
+        o.sun *= 1.0 - clouds.x;
+    }
+    o.color = color;
+}

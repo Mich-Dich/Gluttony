@@ -1,0 +1,147 @@
+import std;
+
+
+
+namespace water {
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The cosine between the ways two waves run
+    private f32 alike(water::wave& a, water::wave& b) {
+
+        f32 lengths = std::math::length(a.n) * std::math::length(b.n);
+        if (lengths <= 0.0) { return 1.0; }
+        return std::math::dot(a.n, b.n) / lengths;
+    }
+
+
+    // One step of a list of waves: `each` waves beside each other turn together (a breaker's train: three), from `first`
+    // up to (not with) `last`. `busy` counts the groups that sink, `most` of them may. The groups that turned are added
+    // to `turned` (the number of their first wave)
+    private void step(mut std::darray<water::wave>& list, std::darray<water::wave>& wanted, mut std::darray<f32>& sinking, usize first,
+        usize last, usize each, mut usize& busy, usize most, f32 seconds, mut std::darray<usize>& turned) {
+
+        f32 enough = std::math::cos(std::math::deg(water::follows_from));
+        f32 nearer = 1.0 - std::math::exp(-seconds / water::rises_in);
+        mut usize at = first;
+        while (at + each <= last) {
+            if (sinking[at] > 0.0) {
+                mut bool flat = true;
+                for (usize i : at..at + each) {
+                    list[i].amplitude = (list[i].amplitude - sinking[i] * seconds / water::sinks_in).max(0.0);
+                    flat = flat && list[i].amplitude <= 0.0;
+                }
+                if (flat) {
+                    for (usize i : at..at + each) {
+                        list[i] = wanted[i];
+                        list[i].amplitude = 0.0;
+                        sinking[i] = 0.0;
+                    }
+                    turned.push(at);
+                    busy -= 1;
+                }
+            } else {
+                for (usize i : at..at + each) { list[i].amplitude += (wanted[i].amplitude - list[i].amplitude) * nearer; }
+                if (busy < most && water::alike(list[at], wanted[at]) < enough) {
+                    // (a wave without a height sinks at once)
+                    for (usize i : at..at + each) { sinking[i] = list[i].amplitude.max(1.0e-6); }
+                    busy += 1;
+                }
+            }
+            at += each;
+        }
+    }
+
+
+    // How many of `sinking` from `first` up to (not with) `last` do sink, counted in steps of `each`
+    private usize count_sinking(std::darray<f32>& sinking, usize first, usize last, usize each) {
+
+        mut usize out = 0;
+        mut usize at = first;
+        while (at < last) {
+            if (sinking[at] > 0.0) { out += 1; }
+            at += each;
+        }
+        return out;
+    }
+
+
+    // `list` as long as `length`, new places 0
+    private void fit(mut std::darray<f32>& list, usize length) {
+
+        if (list.length() == length) { return; }
+        list.clear();
+        for (usize i : 0..length) { list.push(0.0); }
+    }
+
+
+    // How many of `count` waves may turn at a time
+    private usize at_a_time(usize count) {
+
+        return cast<usize>(cast::saturate<u32>(cast::round<f32>(cast::truncate<u32>(count)) * water::turning_share)).max(1);
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    water::ocean in_wind(water::ocean o, std::math::vec3 wind) {
+
+        if (!o.follow_wind) { return o; }
+        mut water::ocean out = o;
+        out.wind_speed = std::math::length(wind);
+        // (no wind has no way: the sea keeps the ocean's own)
+        if (out.wind_speed > 0.05) { out.wind_direction = cast<f32>(std::math::atan2(wind.z, wind.x)) * 180.0 / std::math::pi; }
+        return out;
+    }
+
+
+    f32 turn_between(f32 from, f32 to) {
+
+        f32 turns = (to - from) / 360.0;
+        return (turns - (turns + 0.5).floor()) * 360.0;
+    }
+
+
+    bool same_but_wind(water::ocean& a, water::ocean& b) {
+
+        mut water::ocean like_b = a;
+        like_b.wind_speed = b.wind_speed;
+        like_b.wind_direction = b.wind_direction;
+        return water::same_waves(like_b, b);
+    }
+
+
+    void become(mut water::sea& s, water::sea& wanted, mut water::turning& t, f32 choppiness, f32 seconds) {
+
+        if (s.waves.length() != wanted.waves.length() || s.ripples.length() != wanted.ripples.length() ||
+            s.lenses.length() != wanted.lenses.length() || s.breakers.length() != wanted.breakers.length()) { return; }
+        water::fit(mut t.waves, s.waves.length());
+        water::fit(mut t.ripples, s.ripples.length());
+        water::fit(mut t.lenses, s.lenses.length());
+
+        // the surface: the swell, the breakers' trains (three waves that turn as one, with their groups), the wind's waves
+        usize trains = cast<usize>(s.swell_waves);
+        usize single = trains + s.breakers.length() * 3;
+        mut std::darray<usize> turned = default;
+        usize most = water::at_a_time(s.breakers.length() + s.waves.length() - single);
+        mut usize busy = water::count_sinking(t.waves, 0, trains, 1) + water::count_sinking(t.waves, trains, single, 3)
+            + water::count_sinking(t.waves, single, s.waves.length(), 1);
+        water::step(mut s.waves, wanted.waves, mut t.waves, 0, trains, 1, mut busy, most, seconds, mut turned);
+        turned.clear();
+        water::step(mut s.waves, wanted.waves, mut t.waves, trains, single, 3, mut busy, most, seconds, mut turned);
+        for (usize carrier : turned) { s.breakers[(carrier - trains) / 3] = wanted.breakers[(carrier - trains) / 3]; }
+        water::step(mut s.waves, wanted.waves, mut t.waves, single, s.waves.length(), 1, mut busy, most, seconds, mut turned);
+
+        // the ripples and what focuses the light, each on its own
+        mut usize ripples_busy = water::count_sinking(t.ripples, 0, s.ripples.length(), 1);
+        water::step(mut s.ripples, wanted.ripples, mut t.ripples, 0, s.ripples.length(), 1, mut ripples_busy,
+            water::at_a_time(s.ripples.length()), seconds, mut turned);
+        mut usize lenses_busy = water::count_sinking(t.lenses, 0, s.lenses.length(), 1);
+        water::step(mut s.lenses, wanted.lenses, mut t.lenses, 0, s.lenses.length(), 1, mut lenses_busy,
+            water::at_a_time(s.lenses.length()), seconds, mut turned);
+
+        s.breaking = wanted.breaking;
+        s.peak_length = wanted.peak_length;
+        water::measure(mut s, choppiness);
+    }
+
+}

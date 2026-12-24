@@ -1,5 +1,6 @@
 
 import std;
+import engine::render::material;
 import engine::platform::window_types;
 import engine::render::scene;
 import frame::state;
@@ -27,6 +28,7 @@ namespace forward_plus {
         surfaces,                                                   // the forward pass's opaque and masked draws
         blended,                                                    // the forward pass's translucent and additive draws
         blended_depth,                                              // before them, the depth of those that write it
+        front,                                                      // that depth alone, into lighting_inputs.front
         wire,                                                       // the Wireframe view's edges of opaque draws
         shadow,                                                     // a sun's cascade: opaque and masked triangles, depth clamped
         shadow_clipped,                                             // a spot or point light's view: the same, clipped
@@ -63,6 +65,10 @@ namespace forward_plus {
                 std::none => return false,
             },
             forward_plus::draw_pass::blended_depth => match (p.blended_depth) {
+                std::some(d) => d.bind(ctx.commands()),
+                std::none => return false,
+            },
+            forward_plus::draw_pass::front => match (p.front) {
                 std::some(d) => d.bind(ctx.commands()),
                 std::none => return false,
             },
@@ -167,6 +173,17 @@ namespace forward_plus {
 
         st.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 0);
         forward_plus::push_constants(st, mut ctx, frame, clusters);
+        if (which == forward_plus::draw_pass::front) {
+            for (forward_plus::draw_item& item : st.draws) {
+                if (item.order != forward_plus::draw_order::blended) { continue; }
+                if (item.group != u32::max) {
+                    forward_plus::draw_phases(st, mut ctx, cast<usize>(item.group), which, phases);
+                } else if ((phases & 1) != 0) {
+                    forward_plus::draw_direct(st, mut ctx, item, which);
+                }
+            }
+            return;
+        }
         if (which == forward_plus::draw_pass::blended) {
             for (forward_plus::draw_item& item : st.draws) {
                 if (item.order != forward_plus::draw_order::blended) { continue; }
@@ -402,14 +419,117 @@ namespace forward_plus {
         };
         st.slots[at].sets.write_image(set, 2, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sky,
             st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        st.slots[at].sets.write_image(set, 3, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, ctx.view(inputs.front),
+            st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        u64 blurred = match (inputs.sky_blurred) {
+            std::some(cube) => ctx.view(cube),
+            std::none => st.sky_cube.view(),
+        };
+        st.slots[at].sets.write_image(set, 4, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, blurred, st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        u64 around = match (inputs.sky_around) {
+            std::some(cube) => ctx.view(cube),
+            std::none => st.sky_cube.view(),
+        };
+        st.slots[at].sets.write_image(set, 5, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, around, st.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         unsafe {
             ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 1, 1, std::raw::address_of(set), 0, nullptr);
         }
     }
 
 
-    // The shadow views: each culled into its own range of the groups' commands, then all drawn into the atlas, each
-    // into its rectangle. Without shadow views the atlas is only cleared
+    // A sky material's light for the surfaces (shader/sky_light.comp), from the cube `sky` it was drawn into: blurred a mip
+    // per roughness, and from all around for dull surfaces
+    private void sky_light_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph, rg::texture sky, mut forward_plus::lighting_inputs& inputs) {
+
+        rg::texture blurred = graph.create_texture(rg::texture_desc{ .name = "sky, blurred", .format = rg::pixel_format::rgba16_float,
+            .width = forward_plus::sky_blurred_size, .height = forward_plus::sky_blurred_size, .mips = forward_plus::sky_blurred_mips, .layers = 6,
+            .shape = rg::texture_shape::cube });
+        // (two mips, as the graph's view of one mip of several is a layered one, which the shader writes)
+        rg::texture around = graph.create_texture(rg::texture_desc{ .name = "sky, all around", .format = rg::pixel_format::rgba16_float,
+            .width = forward_plus::sky_around_size, .height = forward_plus::sky_around_size, .mips = 2, .layers = 6, .shape = rg::texture_shape::cube });
+        // (the last two: all around)
+        for (u32 step : 0..forward_plus::sky_blurred_mips + 2) {
+            bool all_around = step >= forward_plus::sky_blurred_mips;
+            u32 mip = if (all_around) { step - forward_plus::sky_blurred_mips } else { step };
+            rg::texture_range target = if (all_around) { around.mip(mip) } else { blurred.mip(mip) };
+            u32 size = if (all_around) { forward_plus::sky_around_size >> mip } else { forward_plus::sky_blurred_size >> mip };
+            f32 roughness = if (all_around) { -1.0 } else { cast::round<f32>(step) / cast::round<f32>(forward_plus::sky_blurred_mips - 1) };
+            mut auto pass = graph.compute_pass("sky light");
+            pass.use_texture(sky.all(), rg::access_kind::sampled);
+            pass.use_texture(target, rg::access_kind::storage_write);
+            pass.run([sky, target, size, roughness, all_around](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                st.sky_light.bind(ctx.commands());
+                forward_plus::filter_set_of(mut st, mut ctx, ctx.view(sky), ctx.view_of(target));
+                st.post_layout.push(ctx.commands(), forward_plus::sky_light_constants{ .size = size, .roughness = roughness,
+                    .source_size = cast::round<f32>(forward_plus::sky_cube_size), .samples = if (all_around) { 256 } else { 48 } });
+                unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), (size + 7) / 8, (size + 7) / 8, 6); }
+            });
+        }
+        inputs.sky_blurred = std::some(blurred);
+        inputs.sky_around = std::some(around);
+    }
+
+
+    // Draws what shadow or scene view `v` sees, from its range of the groups' commands
+    private void draw_view(forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx, u32 v) {
+
+        u64 frame = st.slots[cast<usize>(st.slot)].shadow_globals.address() + cast<u64>(v) * forward_plus::shadow_globals_stride;
+        forward_plus::push_constants(st, mut ctx, frame, 0);
+        u32 phase = forward_plus::main_phases(st) + v;
+        forward_plus::draw_pass which = if (st.shadows[cast<usize>(v)].position.w > 0.5) { forward_plus::draw_pass::shadow_clipped }
+            else { forward_plus::draw_pass::shadow };
+        for (usize g : 0..st.groups.length()) {
+            if (st.groups[g].order == forward_plus::draw_order::surface) {
+                forward_plus::draw_indirect(st, mut ctx, g, which, phase);
+            }
+        }
+    }
+
+
+    // The render features' scene views: each drawn into a depth image of its own (from the commands shadow_passes culled for
+    // it), then turned into the distances its texture holds
+    private void scene_view_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph, forward_plus::render_state& s,
+        std::option<rg::buffer> commands, std::option<rg::buffer> counts, std::option<rg::buffer> infos) {
+
+        bool drawn = commands.is_some() && s.slots[cast<usize>(s.slot)].record_count > 0;
+        for (forward_plus::drawn_view& wanted : s.scene_views) {
+            rg::texture seen = graph.create_texture(rg::texture_desc{ .name = "scene view depth", .format = rg::pixel_format::d32_float,
+                .width = wanted.texels, .height = wanted.texels });
+            u32 view = wanted.view;
+            bool visible = drawn && view < s.shadow_count;      // otherwise it sees nothing: everything far
+            {
+                mut auto pass = graph.pass("scene view");
+                pass.depth(seen, rg::load_op::clear, rg::clear_value::depth_of(1.0));
+                if (commands is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
+                if (counts is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
+                if (infos is std::some(i)) { pass.use_buffer(i, rg::access_kind::storage_read); }
+                pass.run([visible, view](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                    ctx.begin_rendering();
+                    if (visible) {
+                        st.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 0);
+                        forward_plus::draw_view(st, mut ctx, view);
+                    }
+                    ctx.end_rendering();
+                });
+            }
+            rg::texture target = wanted.target;
+            u32 texels = wanted.texels;
+            f32 range = wanted.range;
+            mut auto pass = graph.compute_pass("scene view distances");
+            pass.use_texture(seen.all(), rg::access_kind::sampled);
+            pass.use_texture(target.all(), rg::access_kind::storage_write);
+            pass.run([seen, target, texels, range](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                st.scene_view.bind(ctx.commands());
+                forward_plus::filter_set_of(mut st, mut ctx, ctx.view(seen), ctx.view(target));
+                st.post_layout.push(ctx.commands(), forward_plus::sky_light_constants{ .size = texels, .source_size = range });
+                unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), (texels + 7) / 8, (texels + 7) / 8, 1); }
+            });
+        }
+    }
+
+
+    // The shadow views and the features' scene views, each culled into its own range of the groups' commands; then the
+    // shadow views drawn into the atlas, each into its rectangle. Without shadow views the atlas is only cleared
     private void shadow_passes(mut rg::vulkan_graph<GLT::platform::vulkan, forward_plus::render_state>& graph, forward_plus::render_state& s,
         rg::texture atlas, std::option<rg::buffer> commands, std::option<rg::buffer> counts, std::option<rg::buffer> infos) {
 
@@ -438,14 +558,14 @@ namespace forward_plus {
         }
         // the views' rectangles are cleared, not the whole atlas (most of it is unused most frames)
         mut auto pass = graph.pass("shadows");
-        pass.depth(atlas, if (views > 0) { rg::load_op::dont_care } else { rg::load_op::clear }, rg::clear_value::depth_of(1.0));
+        pass.depth(atlas, if (s.atlas_count > 0) { rg::load_op::dont_care } else { rg::load_op::clear }, rg::clear_value::depth_of(1.0));
         if (commands is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
         if (counts is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
         if (infos is std::some(i)) { pass.use_buffer(i, rg::access_kind::storage_read); }
         bool drawn = commands.is_some() && records > 0;
         pass.run([drawn](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
             ctx.begin_rendering();
-            if (st.shadow_count > 0) {
+            if (st.atlas_count > 0) {
                 f32 wide = cast::round<f32>(forward_plus::shadow_atlas_width);
                 f32 high = cast::round<f32>(forward_plus::shadow_atlas_height);
                 mut vk::VkClearValue value = default;
@@ -457,7 +577,7 @@ namespace forward_plus {
                     .clearValue = value
                 };
                 mut std::darray<vk::VkClearRect> rects = default;
-                for (u32 v : 0..st.shadow_count) {
+                for (u32 v : 0..st.atlas_count) {
                     std::math::vec4 rect = st.shadows[cast<usize>(v)].rect;
                     rects.push(vk::VkClearRect{
                         .rect = vk::VkRect2D{
@@ -474,7 +594,7 @@ namespace forward_plus {
                 st.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, st.draw_layout.handle(), 0);
                 f32 sx = cast::round<f32>(forward_plus::shadow_atlas_width);
                 f32 sy = cast::round<f32>(forward_plus::shadow_atlas_height);
-                for (u32 v : 0..st.shadow_count) {
+                for (u32 v : 0..st.atlas_count) {
                     std::math::vec4 rect = st.shadows[cast<usize>(v)].rect;
                     vk::VkViewport viewport = vk::VkViewport{
                         .x = rect.x * sx, .y = rect.y * sy, .width = rect.z * sx, .height = rect.w * sy,
@@ -486,16 +606,7 @@ namespace forward_plus {
                         ctx.vk().vkCmdSetViewport(ctx.commands(), 0, 1, std::raw::address_of(viewport));
                         ctx.vk().vkCmdSetScissor(ctx.commands(), 0, 1, std::raw::address_of(scissor));
                     }
-                    u64 frame = st.slots[cast<usize>(st.slot)].shadow_globals.address() + cast<u64>(v) * forward_plus::shadow_globals_stride;
-                    forward_plus::push_constants(st, mut ctx, frame, 0);
-                    u32 phase = forward_plus::main_phases(st) + v;
-                    forward_plus::draw_pass which = if (st.shadows[cast<usize>(v)].position.w > 0.5) { forward_plus::draw_pass::shadow_clipped }
-                        else { forward_plus::draw_pass::shadow };
-                    for (usize g : 0..st.groups.length()) {
-                        if (st.groups[g].order == forward_plus::draw_order::surface) {
-                            forward_plus::draw_indirect(st, mut ctx, g, which, phase);
-                        }
-                    }
+                    forward_plus::draw_view(st, mut ctx, v);
                 }
             }
             ctx.end_rendering();
@@ -725,7 +836,8 @@ namespace forward_plus {
             unsafe {
                 ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, layout, 1, 1, std::raw::address_of(set), 0, nullptr);
             }
-            forward_plus::background_constants c = forward_plus::background_constants{ .block = block, .size = size };
+            GLT::render::background_constants c = GLT::render::background_constants{ .block = block, .size = size, .time = st.globals.time,
+                .camera_world = st.globals.camera_world, .camera_tile = st.globals.camera_tile, .to_sun = st.sky_to_sun, .sunlight = st.sky_sunlight };
             match (st.background_layout) {
                 std::some(l) => l.push(ctx.commands(), c),
                 std::none => {},
@@ -843,7 +955,7 @@ namespace forward_plus {
             forward_plus::depth_pass_direct(mut graph, depth);
         }
         // the shadow atlas (a texel when no light casts a shadow, so the forward pass always has one to read)
-        bool any_shadow = s.shadow_count > 0;
+        bool any_shadow = s.atlas_count > 0;
         rg::texture atlas = graph.create_texture(rg::texture_desc{
             .name = "shadow atlas",
             .format = rg::pixel_format::d32_float,
@@ -851,6 +963,7 @@ namespace forward_plus {
             .height = if (any_shadow) { forward_plus::shadow_atlas_height } else { 1 }
         });
         forward_plus::shadow_passes(mut graph, s, atlas, commands, counts, infos);
+        forward_plus::scene_view_passes(mut graph, s, commands, counts, infos);
         // the ambient occlusion from the depth (a texel of 1 when it is off)
         bool occluding = s.globals.use_occlusion == 1;
         u32 ao_w = if (occluding) { (width / 2).max(1) } else { 1 };
@@ -869,7 +982,34 @@ namespace forward_plus {
             } else { std::none },
             std::none => std::none,
         };
-        forward_plus::lighting_inputs inputs = forward_plus::lighting_inputs{ .atlas = atlas, .occlusion = ambient, .background = background };
+        // The depth of the blended surfaces that write depth, drawn on its own before anything is shaded. A water's
+        // surface is one: what the forward pass draws knows from this whether the drawn water is in front of it, so
+        // what it colours as under water is under the surface that is drawn, wave for wave (one texel, far, when
+        // there is no water)
+        bool fronted = s.globals.water_level.y > 0.5;
+        rg::texture front = graph.create_texture(rg::texture_desc{
+            .name = "water surface depth",
+            .format = rg::pixel_format::d32_float,
+            .width = if (fronted) { width } else { 1 },
+            .height = if (fronted) { height } else { 1 }
+        });
+        {
+            mut auto pass = graph.pass("water surface depth");
+            pass.depth(front, rg::load_op::clear, rg::clear_value::depth_of(1.0));
+            if (commands is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
+            if (counts is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
+            if (infos is std::some(i)) { pass.use_buffer(i, rg::access_kind::storage_read); }
+            pass.run([fronted](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
+                ctx.begin_rendering();
+                if (fronted)
+                    forward_plus::draw_frame_items(st, mut ctx, forward_plus::draw_pass::front, st.globals_address, 0, 3);
+                ctx.end_rendering();
+            });
+        }
+        mut forward_plus::lighting_inputs inputs = forward_plus::lighting_inputs{ .atlas = atlas, .occlusion = ambient, .front = front, .background = background };
+        if (background is std::some(sky)) {
+            if (s.sky_lights) { forward_plus::sky_light_passes(mut graph, sky, mut inputs); }
+        }
         {
             mut auto pass = graph.compute_pass("light culling");
             pass.use_buffer(clusters, rg::access_kind::storage_write);
@@ -893,7 +1033,11 @@ namespace forward_plus {
             pass.use_buffer(clusters, rg::access_kind::storage_read);
             pass.use_texture(atlas.all(), rg::access_kind::sampled);
             pass.use_texture(ambient.all(), rg::access_kind::sampled);
+            pass.use_texture(front.all(), rg::access_kind::sampled);
+            for (forward_plus::drawn_view& v : s.scene_views) { pass.use_texture(v.target.all(), rg::access_kind::sampled); }
             if (background is std::some(b)) { pass.use_texture(b.all(), rg::access_kind::sampled); }
+            if (inputs.sky_blurred is std::some(b)) { pass.use_texture(b.all(), rg::access_kind::sampled); }
+            if (inputs.sky_around is std::some(b)) { pass.use_texture(b.all(), rg::access_kind::sampled); }
             if (commands is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
             if (counts is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
             if (infos is std::some(i)) { pass.use_buffer(i, rg::access_kind::storage_read); }
@@ -906,11 +1050,15 @@ namespace forward_plus {
                 // deep water under a water surface (the shader leaves the clear colour elsewhere)
                 bool sky_pass = st.globals.sky.x > 0.5 || st.globals.water_level.y > 0.5;
                 if (sky_pass && st.globals.view_mode == 0) {
-                    if (st.sky is std::some(sky)) {
-                        sky.bind(ctx.commands());
-                        forward_plus::push_constants(st, mut ctx, st.globals_address, cluster_address);
-                        unsafe { ctx.vk().vkCmdDraw(ctx.commands(), 3, 1, 0, 0); }
-                    }
+                    bool own = st.sky_lights && st.globals.sky.x > 0.5 && st.sky_pipeline < st.sky_pipelines.length();
+                    if (own) { st.sky_pipelines[st.sky_pipeline].bind(ctx.commands()); }
+                    else if (st.sky is std::some(sky)) { sky.bind(ctx.commands()); }
+                    u64 block = match (st.background_block) {
+                        std::some(b) => b.address(),
+                        std::none => 0,
+                    };
+                    st.draw_layout.push(ctx.commands(), forward_plus::sky_constants{ .frame = st.globals_address, .material = block });
+                    unsafe { ctx.vk().vkCmdDraw(ctx.commands(), 3, 1, 0, 0); }
                 }
                 ctx.end_rendering();
             });
@@ -922,7 +1070,11 @@ namespace forward_plus {
             pass.use_buffer(clusters, rg::access_kind::storage_read);
             pass.use_texture(atlas.all(), rg::access_kind::sampled);
             pass.use_texture(ambient.all(), rg::access_kind::sampled);
+            pass.use_texture(front.all(), rg::access_kind::sampled);
+            for (forward_plus::drawn_view& v : s.scene_views) { pass.use_texture(v.target.all(), rg::access_kind::sampled); }
             if (background is std::some(b)) { pass.use_texture(b.all(), rg::access_kind::sampled); }
+            if (inputs.sky_blurred is std::some(b)) { pass.use_texture(b.all(), rg::access_kind::sampled); }
+            if (inputs.sky_around is std::some(b)) { pass.use_texture(b.all(), rg::access_kind::sampled); }
             if (commands is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
             if (counts is std::some(c)) { pass.use_buffer(c, rg::access_kind::indirect); }
             if (infos is std::some(i)) { pass.use_buffer(i, rg::access_kind::storage_read); }
@@ -1081,7 +1233,10 @@ namespace forward_plus {
             pass.depth(depth, rg::load_op::load, rg::clear_value::depth_of(1.0));
             pass.use_texture(inputs.atlas.all(), rg::access_kind::sampled);
             pass.use_texture(inputs.occlusion.all(), rg::access_kind::sampled);
+            pass.use_texture(inputs.front.all(), rg::access_kind::sampled);
             if (inputs.background is std::some(b)) { pass.use_texture(b.all(), rg::access_kind::sampled); }
+            if (inputs.sky_blurred is std::some(b)) { pass.use_texture(b.all(), rg::access_kind::sampled); }
+            if (inputs.sky_around is std::some(b)) { pass.use_texture(b.all(), rg::access_kind::sampled); }
             pass.run([inputs](mut forward_plus::render_state& st, mut rg::vulkan_pass<GLT::platform::vulkan>& ctx) {
                 ctx.begin_rendering();
                 forward_plus::bind_lighting(mut st, mut ctx, inputs);

@@ -56,7 +56,9 @@ namespace GLT {
         // Makes the renderer plugin `name` (a GLT::api::renderer_plugin, acquired from the plugin manager) the
         // active one and attaches it to `window`, or to `offscreen`'s device and images; "" leaves the engine without a
         // renderer. The one active before is detached and unloaded first (also when the same renderer is asked for with
-        // another target). False when the new one can't be loaded or attached (then none is active)
+        // another target). A renderer that can't be loaded or attached on this machine (a path tracer on a GPU without
+        // ray tracing) gives way to the engine's other renderers, the one with the highest priority first, and the
+        // log says so. False when none can (then none is active)
         bool use(std::str name, mut GLT::api::lifecycle_context& ctx, std::windowing::native_handle window,
             std::windowing::size framebuffer,
             std::option<std::shared_ptr<GLT::api::offscreen_target>> offscreen) mut;

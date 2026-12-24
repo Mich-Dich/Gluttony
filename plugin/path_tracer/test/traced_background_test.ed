@@ -5,7 +5,9 @@ import engine::platform::window_types;
 import engine::render::scene;
 import engine::render::material;
 import engine::render::shapes;
+import engine::render::feature;
 import engine::game::services;
+import engine::wind::wind;
 
 
 
@@ -13,7 +15,9 @@ import engine::game::services;
 // in CI): the engine's
 // sky gradient (blue above the horizon, the ground's grey below), then a background of the test's own that is red
 // looking +x and green looking -x, drawn again when its colour changes, then a surface material named as the
-// background (reported, the sky black). Without ray tracing on the machine's GPU it reports itself skipped (exit 77).
+// background (reported, the sky black), then a surface that asks for the wind (the contract's wind_at gives what
+// GLT::wind::at gives), then a render feature's textures, then a sky
+// material (drawn every frame, lighting a ball). Without ray tracing on the machine's GPU it reports itself skipped (exit 77).
 // GLT_PATH_TRACER_BACKGROUND_PNG=<prefix> saves the images
 
 namespace vk = std::graphics::vulkan;
@@ -23,6 +27,59 @@ compile_time std::str sides =
     "material {\n    domain = background;\n}\n\nparameters {\n    color tint = (1, 1, 1, 1);\n}\n\n"
     "void background(background_input i, inout background_output o) {\n"
     "    o.color = (i.direction.x > 0.0 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)) * params.tint.rgb;\n}\n";
+
+// Green where wind_at gives the wind the CPU has (GLT::wind::at) for four points, one a quarter of the wall; red where not
+compile_time std::str windy =
+    "material {\n    shading = unlit;\n    two_sided = true;\n}\n\n"
+    "parameters {\n    vec4 point_0 = (0, 0, 0, 0);\n    vec4 point_1 = (0, 0, 0, 0);\n    vec4 point_2 = (0, 0, 0, 0);\n    vec4 point_3 = (0, 0, 0, 0);\n"
+    "    vec4 wind_0 = (0, 0, 0, 0);\n    vec4 wind_1 = (0, 0, 0, 0);\n    vec4 wind_2 = (0, 0, 0, 0);\n    vec4 wind_3 = (0, 0, 0, 0);\n}\n\n"
+    "void vertex(inout vertex_data v) {\n    v.world_position += wind_at(v.world_position) * 1e-7;\n}\n\n"
+    "void surface(surface_input i, inout surface_output o) {\n"
+    "    int n = int(clamp(i.screen_uv.x * 4.0, 0.0, 3.0));\n"
+    "    vec4 points[4] = vec4[4](params.point_0, params.point_1, params.point_2, params.point_3);\n"
+    "    vec4 winds[4] = vec4[4](params.wind_0, params.wind_1, params.wind_2, params.wind_3);\n"
+    "    bool same = distance(wind_at(points[n].xyz), winds[n].xyz) < 0.02;\n"
+    "    o.base_color = same ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);\n}\n";
+
+// A render feature of the test's own: a flat texture (its left half red, its right half dark) and a volume (green in its
+// upper half), filled by compute and published
+class painted : GLT::render::feature {
+
+    void extract(mut GLT::render::feature_extract& ctx) mut override { }
+
+
+    void prepare(mut GLT::render::frame_builder& frame) mut override {
+
+        GLT::render::feature_texture flat = frame.texture(GLT::render::feature_texture_desc{ .name = std::string::from("flat"), .width = 16, .height = 16 });
+        GLT::render::feature_texture deep = frame.texture(GLT::render::feature_texture_desc{ .name = std::string::from("deep"),
+            .shape = std::graphics::graph::texture_shape::volume, .width = 8, .height = 8, .depth = 8 });
+        frame.compute(GLT::render::feature_pass{ .name = "test: flat",
+            .code = "layout(local_size_x = 16, local_size_y = 16) in;\nvoid main() {\n    ivec2 at = ivec2(gl_GlobalInvocationID.xy);\n    imageStore(target, at, vec4(at.x < 8 ? 1.0 : 0.0, 0.0, 0.0, 1.0));\n}\n",
+            .outputs = std::darray<GLT::render::feature_output>::from([GLT::render::feature_output{ .name = "target", .texture = flat }]) });
+        frame.compute(GLT::render::feature_pass{ .name = "test: volume",
+            .code = "layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;\nvoid main() {\n    ivec3 at = ivec3(gl_GlobalInvocationID);\n    imageStore(target, at, vec4(0.0, at.z < 4 ? 1.0 : 0.0, 0.0, 1.0));\n}\n",
+            .outputs = std::darray<GLT::render::feature_output>::from([GLT::render::feature_output{ .name = "target", .texture = deep }]) });
+        frame.publish("painted:flat", flat);
+        frame.publish("painted:deep", deep);
+    }
+}
+
+
+std::unique_ptr<GLT::render::feature> make_painted() { return std::unique_ptr<painted>::make(painted{}); }
+
+
+// Shows both: the flat texture across the screen, the volume's layers down it
+compile_time std::str showing =
+    "material {\n    shading = unlit;\n    two_sided = true;\n}\n\n"
+    "parameters {\n    texture flat_one = \"painted:flat\" { usage = linear; wrap = clamp; filter = nearest; }\n    texture deep_one = \"painted:deep\" { usage = linear; wrap = clamp; filter = nearest; }\n}\n\n"
+    "void surface(surface_input i, inout surface_output o) {\n"
+    "    o.base_color = sample_texture_level(params.flat_one, i.screen_uv, 0.0).rgb + sample_volume(params.deep_one, vec3(0.5, 0.5, i.screen_uv.y), 0.0).rgb;\n}\n";
+
+// A sky that changes: red from +x, blue from -x, greener every second
+compile_time std::str turning_sky =
+    "material {\n    domain = sky;\n}\n\nparameters {\n    float bright = 1.0;\n}\n\n"
+    "void sky(sky_input i, inout sky_output o) {\n"
+    "    o.color = (i.direction.x > 0.0 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0)) * params.bright + vec3(0.0, i.time * 0.4, 0.0);\n    o.sun = 0.0;\n}\n";
 
 compile_time u32 width = 96;
 compile_time u32 height = 64;
@@ -74,6 +131,17 @@ std::math::vec3 rgb(std::image::rgba8& image, u32 x, u32 y) {
 
     u32 p = image.pixel(x, y);
     return std::math::vec3::make(cast<f32>(cast::truncate<u8>(p)), cast<f32>(cast::truncate<u8>(p >> 8)), cast<f32>(cast::truncate<u8>(p >> 16)));
+}
+
+
+// The mean of 5 x 5 pixels around (x, y)
+std::math::vec3 patch(std::image::rgba8& image, u32 x, u32 y) {
+
+    mut std::math::vec3 sum = std::math::vec3::zero();
+    for (u32 dy : 0..5) {
+        for (u32 dx : 0..5) { sum = sum + rgb(image, x + dx - 2, y + dy - 2); }
+    }
+    return sum * (1.0 / 25.0);
 }
 
 
@@ -191,6 +259,109 @@ std::exit_code main() {
     std::println(f"a surface material: {b.x} {b.y} {b.z}");
     run_time check (b.x + b.y + b.z < 10.0) else "a surface material named as the background leaves the sky black";
     run_time check (!services.materials.problems("engine:standard").is_empty()) else "and is reported";
+
+    // the wind in a material: what the CPU has at the same points, far from the world's origin
+    std::math::vec3 place = std::math::vec3::make(30000.0, 14.0, -7000.0);
+    world.get_mut<GLT::render::environment>(root).background = std::string::from("test:sides");
+    world.get_mut<GLT::render::transform>(eye) = looking(place, place + std::math::vec3::make(10.0, 0.0, 0.0));
+    world.set_resource(GLT::wind::forced{ .wind = GLT::wind::settings{ .direction = 130.0, .speed = 14.0, .gustiness = 0.5, .veer = 20.0,
+        .gust_size = 90.0, .ground = 3.0 } });
+    GLT::wind::update(mut world, 41.0);
+    services.materials.add_material("test:windy", GLT::render::parse_material(windy).expect("the wind's material reads"));
+    std::math::vec3<f64> seen_from = std::math::vec3<f64>::make(30000.0, 14.0, -7000.0);
+    std::array<std::math::vec3, 4> points = [std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(120.0, 30.0, -45.0),
+        std::math::vec3::make(-300.0, -10.5, 210.0), std::math::vec3::make(900.0, 100.0, 1400.0)];
+    mut std::darray<GLT::render::parameter_override> asked = default;
+    for (usize n : 0..4) {
+        std::math::vec3 p = points[n];
+        std::math::vec3 blows = GLT::wind::at(world, seen_from + std::math::vec3<f64>::make(cast<f64>(p.x), cast<f64>(p.y), cast<f64>(p.z)));
+        run_time check (std::math::length(blows) > 1.0) else "the wind blows there";
+        asked.push(GLT::render::parameter_override{ .name = std::format(f"point_{n}"),
+            .value = GLT::render::parameter_value::vector(std::math::vec4::make(p.x, p.y, p.z, 0.0)) });
+        asked.push(GLT::render::parameter_override{ .name = std::format(f"wind_{n}"),
+            .value = GLT::render::parameter_value::vector(std::math::vec4::make(blows.x, blows.y, blows.z, 0.0)) });
+    }
+    std::ecs::entity board = world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::box(std::math::vec3::make(1.0, 40.0, 60.0)) },
+        GLT::render::material{ .asset = std::string::from("test:windy"), .overrides = move asked },
+        GLT::render::transform{ .world = std::math::mat4x3::translation(place + std::math::vec3::make(12.0, 0.0, 0.0)) });
+    std::image::rgba8 blown = frames_of(gpu, mut renderer, mut world, mut services, target, mut frame, 3, "wind");
+    for (u32 n : 0..4) {
+        std::math::vec3 c = rgb(blown, width * (2 * n + 1) / 8, height / 2);
+        std::println(f"the wind at point {n}: {c.x} {c.y} {c.z}");
+        run_time check (c.y > 150.0 && c.x < 60.0) else "wind_at gives a material the wind GLT::wind::at gives";
+    }
+    run_time check (services.materials.problems("test:windy").is_empty()) else "no complaint about wind_at";
+    // (and with no wind it is 0: not what the points were told)
+    world.take_resource<GLT::wind::forced>();
+    GLT::wind::update(mut world, 0.0);
+    std::image::rgba8 calm = frames_of(gpu, mut renderer, mut world, mut services, target, mut frame, 3, "calm");
+    std::math::vec3 none = rgb(calm, width / 8, height / 2);
+    run_time check (none.x > 150.0 && none.y < 60.0) else "a world without a wind has none in its materials";
+
+    // a render feature's textures in a material, the volume too; without the feature they are black
+    services.features.add(GLT::render::feature_source{ .name = std::string::from("painted"),
+        .publishes = std::darray<GLT::render::feature_publication>::from([
+            GLT::render::feature_publication{ .name = std::string::from("painted:flat") },
+            GLT::render::feature_publication{ .name = std::string::from("painted:deep"), .shape = std::graphics::graph::texture_shape::volume },
+        ]),
+        .make = make_painted });
+    services.materials.add_material("test:showing", GLT::render::parse_material(showing).expect("it reads"));
+    world.get_mut<GLT::render::material>(board) = GLT::render::material{ .asset = std::string::from("test:showing") };
+    std::image::rgba8 shown = frames_of(gpu, mut renderer, mut world, mut services, target, mut frame, 3, "feature");
+    std::math::vec3 both = rgb(shown, width / 4, height / 4);
+    std::math::vec3 only_green = rgb(shown, width * 3 / 4, height / 4);
+    std::math::vec3 only_red = rgb(shown, width / 4, height * 3 / 4);
+    std::math::vec3 neither = rgb(shown, width * 3 / 4, height * 3 / 4);
+    std::println(f"a feature: {both.x} {both.y}, {only_green.x} {only_green.y}, {only_red.x} {only_red.y}, {neither.x} {neither.y}");
+    run_time check (both.x > 150.0 && both.y > 150.0) else "the flat texture and the volume, both";
+    run_time check (only_green.y > 150.0 && only_green.x < 60.0 && only_red.x > 150.0 && only_red.y < 60.0 && neither.x + neither.y < 30.0)
+        else "each where the feature painted it";
+    run_time check (services.materials.problems("test:showing").is_empty()) else "no complaint about the feature's textures";
+    services.features.remove("painted");
+    frames_of(gpu, mut renderer, mut world, mut services, target, mut frame, 2, "feature_gone");
+
+    // a sky material: drawn anew every frame, and all the light there is around: a grey ball between a red and a blue
+    // half of the sky is red on the one side and blue on the other
+    world.destroy(board);
+    services.materials.add_material("test:turning", GLT::render::parse_material(turning_sky).expect("the sky reads"));
+    world.get_mut<GLT::render::environment>(root).background = std::string::from("test:turning");
+    world.get_mut<GLT::render::transform>(eye) = looking(std::math::vec3::make(0.0, 0.0, 5.0), std::math::vec3::make(0.0, 0.0, 0.0));
+    world.spawn(GLT::render::geometry{ .data = GLT::render::shapes::sphere(1.5, 48, 24) }, GLT::render::transform{},
+        GLT::render::material{ .overrides = std::darray<GLT::render::parameter_override>::from([
+            GLT::render::parameter_override{ .name = std::string::from("roughness"), .value = GLT::render::parameter_value::number(1.0) }]) });
+    std::image::rgba8 first_sky = frames_of(gpu, mut renderer, mut world, mut services, target, mut frame, 4, "sky_material");
+    std::math::vec3 sky_right = rgb(first_sky, width - 4, height / 2);
+    std::math::vec3 sky_left = rgb(first_sky, 3, height / 2);
+    std::math::vec3 ball_right = rgb(first_sky, width / 2 + 13, height / 2);
+    std::math::vec3 ball_left = rgb(first_sky, width / 2 - 13, height / 2);
+    std::println(f"a sky material: right {sky_right.x} {sky_right.y} {sky_right.z}, left {sky_left.x} {sky_left.y} {sky_left.z}; the ball: right {ball_right.x} {ball_right.y} {ball_right.z}, left {ball_left.x} {ball_left.y} {ball_left.z}");
+    run_time check (services.materials.problems("test:turning").is_empty()) else "the sky compiles";
+    run_time check (sky_right.x > 150.0 && sky_right.z < 80.0 && sky_left.z > 150.0 && sky_left.x < 80.0) else "red on the right, blue on the left";
+    run_time check (ball_right.x > ball_right.z + 25.0 && ball_left.z > ball_left.x + 25.0) else "and it lights the ball so";
+    std::image::rgba8 later_sky = frames_of(gpu, mut renderer, mut world, mut services, target, mut frame, 40, "sky_material_later");
+    std::math::vec3 later = rgb(later_sky, width - 4, height / 2);
+    std::math::vec3 patch_right = patch(later_sky, width / 2 + 10, height / 2);
+    std::math::vec3 patch_left = patch(later_sky, width / 2 - 10, height / 2);
+    std::println(f"the ball later: right {patch_right.x} {patch_right.y} {patch_right.z}, left {patch_left.x} {patch_left.y} {patch_left.z}");
+    run_time check (later.y > sky_right.y + 25.0) else f"it changes with the time ({sky_right.y} then {later.y})";
+    // (the same numbers in both renderers' tests: they agree on the light of a sky)
+    run_time check ((patch_right.x - 215.0).abs() < 12.0 && (patch_right.z - 128.0).abs() < 14.0) else "the ball's right side as both renderers have it";
+    run_time check ((patch_left.x - 133.0).abs() < 14.0 && (patch_left.z - 211.0).abs() < 12.0) else "the ball's left side as both renderers have it";
+    // fog takes the colour of the sky behind it: thick fog hides the ball, and what is left is the sky
+    world.get_mut<GLT::render::environment>(root).fog_density = 5.0;
+    world.get_mut<GLT::render::environment>(root).fog_falloff = 0.0;
+    world.get_mut<GLT::render::environment>(root).fog_scattering = 0.0;
+    std::image::rgba8 in_fog = frames_of(gpu, mut renderer, mut world, mut services, target, mut frame, 4, "sky_fog");
+    std::math::vec3 fog_right = rgb(in_fog, width / 2 + 13, height / 2);
+    std::math::vec3 fog_left = rgb(in_fog, width / 2 - 13, height / 2);
+    std::println(f"fog before the ball: right {fog_right.x} {fog_right.z}, left {fog_left.x} {fog_left.z}");
+    run_time check (fog_right.x > 200.0 && fog_right.z < 80.0 && fog_left.z > 200.0 && fog_left.x < 80.0) else "the fog has the colours of the sky behind it";
+    // and something can set the surroundings in the world's place
+    world.set_resource(GLT::render::forced_environment{ .surroundings = GLT::render::environment{ .sky = GLT::render::sky_kind::color,
+        .fog_density = 5.0, .fog_falloff = 0.0, .fog_scattering = 0.0, .fog_color = std::math::vec3::make(0.0, 1.0, 0.0) } });
+    std::math::vec3 forced = rgb(frames_of(gpu, mut renderer, mut world, mut services, target, mut frame, 4, "forced"), width / 2, height / 2);
+    run_time check (forced.y > 200.0 && forced.x < 80.0) else "the forced environment is what is shown";
+    run_time check (gpu.validation_messages() == 0) else f"{gpu.validation_messages()} messages of the validation layer";
     std::println("background: ok");
     return std::exit_code::success;
 }

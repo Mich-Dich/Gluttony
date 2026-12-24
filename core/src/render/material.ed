@@ -1,5 +1,6 @@
 
 import std;
+import loading::report;
 
 
 
@@ -632,8 +633,8 @@ namespace GLT::render {
     }
 
 
-    // The text compiled to check a material's code: the contract, stand-ins for the texture functions and
-    // traced_reflection, the material and a main for `stage` that calls it
+    // The text compiled to check a material's code: the contract, stand-ins for the texture functions,
+    // traced_reflection, wind_at and sky_light, the material and a main for `stage` that calls it
     private std::string check_source(GLT::render::material_instance& m, bool vertex) {
 
         mut std::string source =
@@ -645,10 +646,21 @@ namespace GLT::render {
         source.push_str("vec4 sample_texture(texture_slot t, vec2 uv) { return vec4(1.0); }\n");
         source.push_str("vec4 sample_texture_level(texture_slot t, vec2 uv, float level) { return vec4(1.0); }\n");
         source.push_str("vec2 texture_size(texture_slot t) { return vec2(1.0); }\n");
+        source.push_str("vec4 sample_volume(texture_slot t, vec3 at, float level) { return vec4(1.0); }\n");
+        source.push_str("vec4 sample_cube(texture_slot t, vec3 direction, float level) { return vec4(1.0); }\n");
         source.push_str("bool traced_reflection(surface_input i, out vec3 light) { light = vec3(0.0); return false; }\n");
         source.push_str("float traced_reflection_share(surface_input i, out vec3 light) { light = vec3(0.0); return 0.0; }\n");
+        source.push_str("vec3 wind_at(vec3 world_position) { return vec3(0.0); }\n");
+        source.push_str("bool sky_light(vec3 direction, float roughness, out vec3 light) { light = vec3(0.0); return false; }\n");
         source.push_str(m.glsl().as_str());
         source.push_str("\n#line 1 \"engine:check\"\nlayout(push_constant) uniform check_constants { material_parameters block; } pc;\n");
+        if (m.settings().domain == GLT::render::material_domain::sky) {
+            source.push_str("layout(location = 0) out vec4 out_color;\nvoid main() {\n    params = pc.block;\n");
+            source.push_str("    sky_input i = sky_input(vec3(0.0, 0.0, 1.0), 0.002, 0.0, vec3(0.0), vec3(0.0), vec3(0.0, 1.0, 0.0), vec3(1.0));\n");
+            source.push_str("    sky_output o = sky_output(vec3(0.0), 1.0);\n");
+            source.push_str("    sky(i, o);\n    out_color = vec4(o.color, o.sun);\n}\n");
+            return source;
+        }
         if (m.settings().domain == GLT::render::material_domain::background) {
             source.push_str("layout(location = 0) out vec4 out_color;\nvoid main() {\n    params = pc.block;\n");
             source.push_str("    background_input i = background_input(vec3(0.0, 0.0, 1.0), 0.002, vec3(0.0), vec3(0.0));\n");
@@ -788,6 +800,10 @@ namespace GLT::render {
             if (!out.code.as_str().contains("background(")) {
                 return std::error(std::text::problem::at(code_line, "a background material's code must define void background(background_input i, inout background_output o)"));
             }
+        } else if (out.settings.domain == GLT::render::material_domain::sky) {
+            if (!out.code.as_str().contains("sky(")) {
+                return std::error(std::text::problem::at(code_line, "a sky material's code must define void sky(sky_input i, inout sky_output o)"));
+            }
         } else if (!out.code.as_str().contains("surface(")) {
             return std::error(std::text::problem::at(code_line, "the code must define void surface(surface_input i, inout surface_output o)"));
         }
@@ -858,6 +874,7 @@ namespace GLT::render {
         GLT::render::material_settings set = source.settings;
         out.push_str("material {\n");
         if (set.domain == GLT::render::material_domain::background) { GLT::render::write_setting(mut out, "domain", "background"); }
+        if (set.domain == GLT::render::material_domain::sky) { GLT::render::write_setting(mut out, "domain", "sky"); }
         GLT::render::write_setting(mut out, "blend", GLT::render::word_of<GLT::render::blend_mode>(set.blend));
         GLT::render::write_setting(mut out, "shading", GLT::render::word_of<GLT::render::shading_model>(set.shading));
         GLT::render::write_setting(mut out, "two_sided", if (set.two_sided) { "true" } else { "false" });
@@ -1422,6 +1439,7 @@ namespace GLT::render {
             if (decided.two_sided) { out.push_str("#define MATERIAL_TWO_SIDED 1\n"); }
             if ((*asset).has_vertex()) { out.push_str("#define MATERIAL_HAS_VERTEX 1\n"); }
             if (decided.domain == GLT::render::material_domain::background) { out.push_str("#define MATERIAL_DOMAIN_BACKGROUND 1\n"); }
+            if (decided.domain == GLT::render::material_domain::sky) { out.push_str("#define MATERIAL_DOMAIN_SKY 1\n"); }
             return out;
         }
 
@@ -1856,9 +1874,11 @@ namespace GLT::render {
                 };
                 if (!waiting) { continue; }
                 entries_by_name.remove(key);
+                GLT::loading::pending(std::format(f"material {name.as_str()}").as_str());
                 read_file(mut assets, name.as_str());
             }
             for (GLT::render::texture_request& t : std::take(mut requested_textures)) {
+                GLT::loading::pending(std::format(f"texture {t.name.as_str()}").as_str());
                 make_texture(mut assets, t.name.as_str(), t.usage);
             }
             // files changed on disk: what they are now, unless they are being edited here

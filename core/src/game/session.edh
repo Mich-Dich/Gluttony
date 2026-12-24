@@ -98,6 +98,15 @@ namespace GLT::game {
         std::string                                 name = default;
     }
 
+
+    // On the engine's router: the game that runs in `session` asks to end (a menu's Quit). The application quits when it
+    // is the primary session's (the game itself); a tool that plays the session ends it (an editor stops playing)
+    struct session_end_asked {
+
+        GLT::game::session_id                       session = default;
+        std::string                                 reason = default;
+    }
+
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================

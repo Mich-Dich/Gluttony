@@ -1,0 +1,112 @@
+import std;
+import platform::window_types;
+import render::feature;
+import render::material;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What carries the render features out (render/feature.edh), the same for every renderer: a renderer has one host,
+// lets it extract with its own extract, records it into its frame's commands before its own passes, and takes the
+// published textures into its table of textures by their name. Nothing else about a feature reaches a renderer.
+//
+//     host.extract(mut ctx.world, mut ctx.services.features, mut ctx.services.materials, eye, delta, first);   // main thread
+//     host.record(gpu, f.commands, f.slot, frame_of(...));                                            // render thread
+//     match (host.find(texture.name())) { std::some(t) => ..., std::none => ... }                     // resolving materials
+//
+// A pass whose GLSL doesn't compile is told in the log once and left out; the textures it would fill keep what they
+// had. A texture nobody asks for any more goes after a few frames.
+
+namespace vk = std::graphics::vulkan;
+namespace rg = std::graphics::graph;
+
+namespace GLT::render {
+
+    // CONSTANTS =======================================================================================================
+
+    // The frames a renderer may have on the GPU at once at most (the host keeps its buffers and sets for each)
+    compile_time u32 feature_slots = 4;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A texture a feature published, as a renderer reads it: its view (of every mip), always in
+    // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL after record(). `generation` is another number for another image
+    struct published_texture {
+
+        std::string                                 name = default;
+        rg::texture_shape         shape = rg::texture_shape::flat;
+        u64                                         view = 0;
+        u64                                         generation = 0;
+        u32                                         width = 1;
+        u32                                         height = 1;
+        u32                                         depth = 1;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The frame as the features' passes read it: the camera's place relative to the eye (`camera`) and its projection, where
+    // the eye is in the world, the first directional light (towards it, and its colour times its intensity), the image's
+    // size, the seconds and frames the renderer has drawn
+    GLT::render::feature_frame feature_frame_of(std::math::mat4x3 camera, std::math::mat4 projection, std::math::vec3<f64> eye,
+        std::option<(std::math::vec3, std::math::vec3)> sun, u32 width, u32 height, f32 seconds, f32 delta_time, u64 frames);
+
+    // `v` as a projection of positions relative to the camera, for a renderer that draws it: Vulkan's clip space (y down), the
+    // distance along the view as depth from 0 to 1
+    std::math::mat4 projection_of(GLT::render::scene_view& v);
+
+    // What a feature's pass is compiled from (the header, its textures' and parameters' declarations, its own code); the
+    // textures are those of `builder`
+    std::string feature_pass_source(GLT::render::frame_builder& builder, GLT::render::feature_pass& pass);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // The features of one renderer object and their GPU resources
+    class feature_host {
+
+        static GLT::render::feature_host make();
+
+        // Main thread, the render thread idle: features made for new sources and dropped for sources that are gone, then
+        // each one's extract. The names they will publish are made known to `materials`
+        void extract(mut std::ecs::world& world, mut GLT::render::feature_registry& registry, mut GLT::render::material_library& materials,
+            std::math::vec3<f64> eye, f32 delta_time, bool first) mut;
+
+        // Render thread: the features' passes of `frame` recorded into `commands`, before anything that reads what they
+        // publish. `slot` (below feature_slots) is the renderer's frame in flight, whose last use has finished
+        std::result<void, std::string> record(vk::device<GLT::platform::vulkan>& gpu, u64 commands, u32 slot,
+            GLT::render::feature_frame frame) mut;
+
+        // The scene views the features want drawn this frame (after record()): the renderer draws each into image_of_view, from
+        // and back to VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, before anything that reads a published texture
+        std::span<GLT::render::scene_view> views();
+
+        // The image of views()[index]: r32_float, `texels` a side, one mip
+        vk::gpu_image<GLT::platform::vulkan>& image_of_view(usize index);
+
+        // The texture published as `name`; a black one of its shape while its feature hasn't
+        // published it yet or is gone, none for other names
+        std::option<GLT::render::published_texture> find(std::str name);
+
+        // Every published name with its texture, as find gives it: what a renderer takes into its table
+        std::darray<GLT::render::published_texture> published();
+
+        // The image (VkImage) behind the texture published as `name`; 0 when there is none (for tests and captures)
+        u64 image_of(std::str name);
+
+        // Whether any source is there (a renderer skips the lookup of its textures' names when there is none)
+        bool is_empty();
+
+        // How long the passes of a recent frame took on the GPU
+        std::darray<rg::pass_timing> timings();
+
+        // The textures there are now (their names, features and sizes), for tools and tests
+        std::darray<GLT::render::feature_texture_desc> textures();
+    }
+
+}

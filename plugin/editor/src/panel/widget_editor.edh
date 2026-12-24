@@ -1,0 +1,72 @@
+
+import std;
+import app::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The window of a widget file (.gwidget), docked like the graph and proc-mesh editors: each file a window of its own
+// with four panels in three columns.
+//
+// Left, on top: the Hierarchy, the file's widgets as a tree. A click picks one, dragging a row moves it before, after
+// or into another, the buttons above move the picked one up and down, copy it and take it out (Ctrl+D, Delete). Below
+// it: the Elements, what can be added: a panel, a text, an image, a button, a bar, a spinner, a row, a column, a grid,
+// and every other widget file of the project (placed as a piece: its widgets show here, and are changed in their own
+// file). A click adds one to the picked widget.
+//
+// In the middle: the Preview, the widgets laid out at a screen size (several usual ones, a small one for a piece, or
+// the user's own) and drawn so they fit; the wheel zooms, the middle button moves. "Pick": a click picks the widget
+// under the pointer. "Try": the widgets follow the pointer and the keyboard as in the game, and what they say (their
+// events) is listed. The design the preview wears is the project's, or any design file.
+//
+// Right: the Details of the picked widget: its name and kind, where and how large it is in its parent, how its
+// children are placed, its look and its own colours, its text, its image, when it is shown and what it says, and its
+// animations. With nothing picked: the values the preview is tried with (what `{name}` shows in texts).
+//
+// Save (Ctrl+S, or closing the window) writes the file; Ctrl+Z and Ctrl+Y take changes back and forth.
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Opens the widget file at `file` (absolute; `path` content-relative) in its window (shows it when it is open
+    // already)
+    void open_widget(mut GLT::editor::state& st, std::str file, std::str path);
+
+    // Whether `path` is a widget file (what open_widget opens)
+    bool is_widget_path(std::str path);
+
+    // Whether the open widget file differs from what its file holds
+    bool widget_dirty(GLT::editor::widget_document& doc);
+
+    // Writes the open widget file `index`; false when it can't be written (its problem says why)
+    bool save_widget(mut GLT::editor::state& st, usize index);
+
+    // What the open widget files do once a frame whether their panels show or not: changes asked for by keys (undo,
+    // redo, copy), the files placed in them, the values and images of their previews, the content's files for their
+    // pickers
+    void update_widgets(mut GLT::editor::state& st);
+
+    // The panels of the widget file `st.widgets.active`
+    void widget_editor_hierarchy(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+    void widget_editor_elements(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+    void widget_editor_preview(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+    void widget_editor_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

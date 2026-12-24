@@ -82,6 +82,15 @@ namespace GLT::editor {
     // The layout an input file's window starts with: its main panel left, Details right
     std::ui::dock::layout input_document_layout(std::str main, std::str details);
 
+
+    // The start layout of a widget file's dockspace: three columns, the Hierarchy over the Elements on the left, the
+    // Preview in the middle (the largest), the Details on the right
+    std::ui::dock::layout widget_document_layout(std::str hierarchy, std::str elements, std::str preview, std::str details);
+
+
+    // The start layout of a design file's dockspace: the design on the left, its preview beside it
+    std::ui::dock::layout design_document_layout(std::str design, std::str preview);
+
     std::ui::dock::layout procmesh_view_layout(std::str parameters, std::str view, std::str sheet, std::str code, std::str details);
 
 

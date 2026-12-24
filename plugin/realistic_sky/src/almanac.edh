@@ -1,0 +1,65 @@
+
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Where the sun, the moon and the stars are for a place on a planet at a day and an hour. The planet (sky::almanac::planet)
+// goes around its star on an ellipse, faster where it is nearer (Kepler), and its axis may lean by any angle; as it is made it
+// is the Earth, and the sun's height is good to a tenth of a degree. The moon goes around once a `moon_month` on the sun's own
+// path (the real one strays up to 5 degrees from it).
+//
+// Hours are solar: the sun stands highest at 12, and a day has 24 of them on every planet. In the world y is up; with `north` 0
+// north is -z and east is +x
+
+namespace sky::almanac {
+
+    // CONSTANTS =======================================================================================================
+
+    // The share of the year after which the north's spring begins on every planet (day and night are as long): the Earth's
+    compile_time f64 spring = 0.215918;
+
+    // The Earth's middle distance from the sun (million km) and the sun's radius
+    compile_time f64 earth_distance = 149.6;
+    compile_time f64 sun_radius = 0.6957;
+
+    // TYPES ===========================================================================================================
+
+    // A planet, its way around its star and its moon's around it: the Earth
+    struct planet {
+
+        f64                                         tilt = 23.4393;         // how far its axis leans (degrees; over 90 it turns backwards)
+        f64                                         nearest = 147.1;        // from the star, million km
+        f64                                         farthest = 152.1;
+        f64                                         nearest_day = 3.0;      // the day of the year it is nearest on (1: the first)
+        f64                                         year = 365.0;           // days
+        f64                                         star_radius = 1.0;      // in the sun's
+        f64                                         moon_month = 29.530588; // days from one new moon to the next
+    }
+
+
+    // The heavens as a world sees them. All directions are normalized and point from the world to what they are of
+    struct heavens {
+
+        std::math::vec3                             to_sun = default;
+        std::math::vec3                             to_moon = default;
+        // the stars turn with these: where the pole is, and where the stars' zero meridian meets their equator
+        std::math::vec3                             to_pole = default;
+        std::math::vec3                             to_zero = default;
+        f32                                         moon_lit = 0.0;         // the share of the moon's disc the sun lights
+        f64                                         distance = 149.6;       // to the sun, million km
+        f32                                         sun_size = 0.533;       // its disc across, degrees
+    }
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The heavens of `home` on `day` of the year (1: the first of January) at `hours` (0 to 24) seen from `latitude` (degrees,
+    // north is positive), in a world whose north is turned by `north` degrees from -z towards +x. `moon_age`: how many days
+    // after a new moon the year began
+    sky::almanac::heavens at(sky::almanac::planet& home, f64 day, f64 hours, f32 latitude, f32 north, f32 moon_age);
+
+    // How high over the horizon `direction` is (degrees)
+    f32 height_of(std::math::vec3 direction);
+
+}

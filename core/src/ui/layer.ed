@@ -1,0 +1,125 @@
+
+import std;
+import util::plugin_use;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::ui {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A layer made of a source. The library goes after the object whose code it is
+    private struct live_layer {
+
+        std::string                                 name = default;
+        u64                                         serial = 0;
+        std::option<std::unique_ptr<GLT::ui::window_layer>> object = std::none;
+        std::option<std::shared_ptr<GLT::plugin_use>> library = std::none;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct image_store {
+
+        void give(mut std::ui::retained::tree& shown) mut {
+
+            for (std::string& name : shown.images_wanted()) {
+                if (textures.contains(name)) {
+                    shown.set_image(name.as_str(), textures[name]);
+                } else if (!wanted.contains(name) && !failed.contains(name)) {
+                    wanted.push(name.clone());
+                }
+            }
+        }
+    }
+
+
+    class layer_registry {
+
+        void add(GLT::ui::layer_source source) mut {
+
+            this.remove(source.name.as_str());
+            added += 1;
+            mut GLT::ui::layer_source taken = move source;
+            taken.serial = added;
+            // (sorted: by order, then by name)
+            mut usize at = 0;
+            while (at < list.length() && (list[at].order < taken.order || (list[at].order == taken.order && list[at].name.as_str() < taken.name.as_str()))) { at += 1; }
+            list.insert(at, move taken);
+        }
+
+
+        void remove(std::str name) mut {
+
+            mut usize listed = 0;
+            while (listed < list.length()) {
+                if (list[listed].name.as_str() == name) { list.remove(listed); } else { listed += 1; }
+            }
+        }
+
+
+        std::span<GLT::ui::layer_source> sources() { return list.as_span(); }
+
+        std::darray<GLT::ui::layer_source>          list = default;
+        u64                                         added = 0;              // registrations so far: the next serial
+    }
+
+
+    class layer_host {
+
+        void draw(GLT::ui::layer_registry& registered, mut GLT::ui::layer_frame& frame) mut {
+
+            std::span<GLT::ui::layer_source> sources = registered.sources();
+            // the layers whose source is gone, or registered anew (a plugin loaded again): the object before its library
+            mut usize kept = 0;
+            while (kept < live.length()) {
+                u64 serial = live[kept].serial;
+                if (sources.any([serial](GLT::ui::layer_source& source) { return source.serial == serial; })) {
+                    kept += 1;
+                    continue;
+                }
+                mut GLT::ui::live_layer gone = live.remove(kept);
+                gone.object = std::none;
+                gone.library = std::none;
+            }
+            // one layer per source, in the sources' order
+            for (usize at : 0..sources.length()) {
+                GLT::ui::layer_source& source = sources[at];
+                if (at < live.length() && live[at].serial == source.serial) { continue; }
+                live.insert(at, GLT::ui::live_layer{ .name = source.name.clone(), .serial = source.serial, .object = std::some(source.make()),
+                    .library = source.library.clone() });
+            }
+            for (mut GLT::ui::live_layer& layer : live.as_mut_span()) {
+                match (mut layer.object) {
+                    std::some(object) => (*object).draw(mut frame),
+                    std::none => {},
+                }
+            }
+        }
+
+
+        void clear() mut {
+
+            while (live.pop() is std::some(last)) {
+                mut GLT::ui::live_layer gone = move last;
+                gone.object = std::none;
+                gone.library = std::none;
+            }
+        }
+
+        std::darray<GLT::ui::live_layer>            live = default;         // in the sources' order
+    }
+
+}

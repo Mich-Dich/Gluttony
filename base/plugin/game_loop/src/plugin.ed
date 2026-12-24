@@ -1,0 +1,193 @@
+
+import std;
+import engine::application;
+import engine::plugin_system::i_plugin;
+import engine::plugin_system::i_game_loop;
+import engine::game::services;
+import engine::game::session;
+import engine::game::session_manager;
+import engine::plugin_system::plugin_manager;
+import engine::platform::window_system;
+import engine::render::render_system;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The default game loop (the target "game_loop"). It owns the pass: it calls the engine's systems, each once, in the
+// order below, then waits so that no more passes run a second than the pass limit asks for. It owns the time as well:
+// the seconds a pass took (what the plugins and the sessions get as delta time), the main thread's timing lane and the
+// trace's frame marks. Another loop (a fixed simulation step, a server without drawing, a loop that waits for input)
+// is another plugin of the same target: a project runs the one its project.edp names.
+//
+// A pass:
+//   1. events: window events, everything posted to the engine's router since the last pass delivered, the requests to
+//      the engine carried out (quit, renderer and view changes, plugin reloads), the work other threads posted for the
+//      main thread, the assets changed on disk reloaded;
+//   2. sessions asked to end are ended, new ones started (the plugins' hooks);
+//   3. every ticking plugin's on_update;
+//   4. the sessions: each begins its pass (clock, input, events, spectators), the plugins update each
+//      (on_session_update: physics steps here), then each runs its own systems (animation, scripts, prefabs, procedural
+//      meshes, the hierarchy, poses, particles, meshes);
+//   5. the shown session is handed to the renderer, which draws on the render thread while the next pass runs;
+//   6. the sessions end their pass (this pass's input and change marks are over);
+//   7. the wait for the next pass
+
+namespace game_loop {
+
+    // CONSTANTS =======================================================================================================
+
+    @std::plugin_export
+    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+        .name = "game_loop",
+        .display_name = "Game loop",
+        .description = "Runs the engine's pass: events, plugins, sessions and the renderer, at a limited pace",
+        .category = "core",
+        .version = std::version{ .major = 0, .minor = 1 },
+        .load_phase = GLT::api::phase::pre_application_run,
+        .dependencies = [],
+        .target = "game_loop",
+        .hot_reload = false,
+    };
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // How fast the loop runs (the game settings window)
+    @std::settings::page{ .title = "Engine", .note = "How often the engine's loop runs", .window = "game" }
+    struct loop_settings {
+
+        @std::ui::range{ .min = 0.0, .max = 500.0 }
+        @std::ui::unit{ .text = "per second" }
+        @std::ui::tooltip{ .text = "The most passes (frames) a second the loop runs: fewer keep the computer cool and quiet. 0: no limit, as many as the work allows" }
+        f32                                     pass_limit = 60.0;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The limiter's rate for a pass limit: at least one pass a second, and for 0 (no limit) a rate it never waits for
+    private f64 rate_of(f32 pass_limit) {
+
+        if (pass_limit <= 0.0)
+            return 1000000.0;
+        return cast<f64>(pass_limit.max(1.0));
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    @std::plugin_entry
+    class loop : GLT::api::game_loop {
+
+        static game_loop::loop make() { return game_loop::loop{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            std::settings::add<game_loop::loop_settings>(mut ctx.services.settings);
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override { }
+
+
+        void run() mut override {
+
+            mut std::time::loop_repeat_limiter limiter = std::time::loop_repeat_limiter::per_second(rate_of(game_loop::loop_settings{}.pass_limit));
+            mut u64 limit_version = 0;                      // the loop_settings' version last applied
+            mut std::timing::lane_timer timing = std::timing::lane_timer::make("Main");
+            std::shared_ptr<std::timing::board> board = GLT::application::services().timings.clone();
+            mut f32 seconds = 0.0;                          // what the last pass took
+
+            while (GLT::application::keeps_running()) {
+
+                // the pass limit, when its setting changed
+                u64 version = GLT::application::services().settings.version<game_loop::loop_settings>();
+                if (version != limit_version) {
+                    limit_version = version;
+                    limiter.set_rate(rate_of(GLT::application::services().settings.get<game_loop::loop_settings>().pass_limit));
+                }
+
+                {
+                    std::trace::zone traced = std::trace::begin("events");
+                    timing.enter("events and assets");
+                    GLT::application::windows().poll_events();
+                    GLT::application::events().deliver();
+                    GLT::application::handle_requests();
+                    GLT::application::run_main_thread_jobs();
+                    GLT::application::services().update_assets();
+                    timing.leave();
+                }
+                {
+                    std::trace::zone traced = std::trace::begin("sessions starting and ending");
+                    timing.enter("sessions starting and ending");
+                    GLT::plugin_manager::change_sessions(mut GLT::application::lifecycle_context());
+                    timing.leave();
+                }
+                {
+                    std::trace::zone traced = std::trace::begin("update plugins");
+                    mut GLT::api::update_context context = GLT::application::update_context(std::take(mut timing));
+                    GLT::plugin_manager::update_plugins(mut context);
+                    timing = std::take(mut context.timing);
+                }
+                {
+                    std::trace::zone traced = std::trace::begin("update sessions");
+                    GLT::application::sessions().begin_pass(seconds, mut GLT::application::windows(), GLT::application::main_window(),
+                        mut GLT::application::services());
+                    {
+                        mut GLT::api::update_context context = GLT::application::update_context(std::take(mut timing));
+                        GLT::plugin_manager::update_sessions(mut context);
+                        timing = std::take(mut context.timing);
+                    }
+                    GLT::application::sessions().update(mut GLT::application::services(), GLT::application::workers(), seconds, mut timing);
+                }
+                if (GLT::application::windows().is_valid(GLT::application::main_window())) {
+                    // the render thread draws this pass while the next one runs
+                    std::trace::zone traced = std::trace::begin("hand to renderer");
+                    GLT::game::session_id shown = GLT::application::sessions().shown();
+                    std::windowing::size framebuffer = GLT::application::windows().framebuffer_size(GLT::application::main_window());
+                    GLT::application::renderer().frame(mut GLT::application::sessions(), shown, mut GLT::application::services(),
+                        GLT::application::frame(), seconds, framebuffer, mut timing);
+                }
+                {
+                    std::trace::zone traced = std::trace::begin("world update");
+                    timing.enter("world update");
+                    GLT::application::sessions().end_pass();
+                    timing.leave();
+                }
+                {
+                    std::trace::zone traced = std::trace::begin("wait for next pass");
+                    timing.enter_wait("wait for the next pass (pass limit)");
+                    limiter.limit();
+                    timing.leave();
+                }
+                seconds = cast::round<f32>(limiter.delta().as_seconds_f64());
+                GLT::application::finish_pass(seconds, limiter.total().as_seconds_f64());
+                std::trace::frame();
+                (*board).publish(timing.finish());
+            }
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

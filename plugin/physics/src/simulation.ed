@@ -19,6 +19,9 @@ namespace physics_plugin {
     private compile_time f64 moved_distance = 0.0001;
     private compile_time f64 moved_turn = 0.000001;
 
+    // a point inside a solid shape: how far out along the shape's normal the way back in is looked for (m)
+    private compile_time f32 way_out = 4.0;
+
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
@@ -26,6 +29,10 @@ namespace physics_plugin {
     // How many points a mesh or hull collider has before its shape is made on the shape thread: Jolt takes about 80 ms
     // for a terrain tile of 130 000 triangles, a hitch on the session's thread
     private compile_time usize cook_from = 2048;
+
+    // And so do smaller ones once a pass has made shapes of this many points: a region that streams in brings many at
+    // once (a hull of a few hundred points takes a millisecond)
+    private compile_time usize points_a_pass = 512;
 
     // A body waiting for its shape from the shape thread: what it is made from, to make it when the shape comes (and to
     // see whether the components changed meanwhile)
@@ -528,6 +535,59 @@ namespace physics_plugin {
         }
 
 
+        void cast_points(std::span<GLT::physics::moving_point> points, u64 layers, mut std::darray<GLT::physics::point_met>& out) override {
+
+            mut std::darray<jolt::hit> every_hit = default;
+            for (GLT::physics::moving_point& point : points) {
+                jolt::ray along = jolt::ray{ .origin = physics_plugin::to_jolt(point.from), .direction = point.motion, .layers = layers };
+                mut std::option<jolt::hit> first = physics.cast_ray(along);
+                // (a sensor is in the way: the first thing behind it that isn't one)
+                if (first is std::some(nearest) && is_sensor(nearest.body)) {
+                    every_hit.clear();
+                    physics.cast_ray_all(along, mut every_hit);
+                    first = std::none;
+                    for (jolt::hit& candidate : every_hit) {
+                        if (!is_sensor(candidate.body)) {
+                            first = std::some(candidate);
+                            break;
+                        }
+                    }
+                }
+                match (first) {
+                    std::some(found) => {
+                        mut GLT::physics::point_met met = GLT::physics::point_met{
+                            .met = true,
+                            .entity = entity_of(found.body),
+                            .fraction = found.fraction,
+                            .point = physics_plugin::from_jolt(found.point),
+                            .normal = found.normal,
+                        };
+                        // it starts inside a solid shape: out by the shortest way, which the shape's normal there
+                        // points along; a ray back from outside finds how far that is
+                        if (found.fraction <= 0.0 && std::math::dot(found.normal, found.normal) > 0.5) {
+                            every_hit.clear();
+                            physics.cast_ray_all(jolt::ray{
+                                .origin = physics_plugin::to_jolt(point.from + (found.normal * physics_plugin::way_out).to<f64>()),
+                                .direction = found.normal * -physics_plugin::way_out,
+                                .layers = layers
+                            }, mut every_hit);
+                            for (jolt::hit& back : every_hit) {
+                                if (back.body == found.body) {
+                                    met.inside = physics_plugin::way_out * (1.0 - back.fraction);
+                                    met.point = physics_plugin::from_jolt(back.point);
+                                    break;
+                                }
+                            }
+                        }
+                        met.velocity = physics.point_velocity(found.body, physics_plugin::to_jolt(met.point));
+                        out.push(met);
+                    },
+                    std::none => out.push(GLT::physics::point_met{}),
+                }
+            }
+        }
+
+
         bool has_body(std::ecs::entity e) override { return bodies.contains(e); }
 
 
@@ -781,6 +841,7 @@ namespace physics_plugin {
             world.each(pieces_changed, [mut &regrouped](std::ecs::entity e, GLT::physics::collider_parts& p) { regrouped.insert(e, true); });
             parts_tick = world.tick();
 
+            points_made = 0;
             mut bool added = receive_cooked(mut world) > 0;
             for (std::ecs::entity e : colliding) {
                 GLT::physics::collider& c = world.get<GLT::physics::collider>(e);
@@ -917,7 +978,10 @@ namespace physics_plugin {
             bool from_points = c.shape == GLT::physics::shape_kind::mesh || c.shape == GLT::physics::shape_kind::convex_hull;
             match (geometry) {
                 std::some(g) => {
-                    if (from_points && g.get_element_count() >= physics_plugin::cook_from) {
+                    usize count = g.get_element_count();
+                    bool many = count >= physics_plugin::cook_from || (points_made > 0 && points_made + count > physics_plugin::points_a_pass);
+                    if (from_points && !many) { points_made += count; }
+                    if (from_points && many) {
                         std::darray<std::math::vec3> points = physics_plugin::positions_of(g, c.offset, at.scale);
                         mut std::darray<u32> indices = default;
                         if (c.shape == GLT::physics::shape_kind::mesh) {
@@ -1278,6 +1342,16 @@ namespace physics_plugin {
         }
 
 
+        // Whether `body` only reports what touches it (its entity's collider is a sensor)
+        bool is_sensor(jolt::body_id body) {
+
+            match (bodies.get(entity_of(body))) {
+                std::some(record) => return record.collider.sensor,
+                std::none => return false,
+            }
+        }
+
+
         std::ecs::entity entity_of(jolt::body_id body) {
 
             if (!physics.contains(body)) { return std::ecs::entity::null(); }
@@ -1305,6 +1379,7 @@ namespace physics_plugin {
         std::hash_map<std::ecs::entity, physics_plugin::cooking>        waiting = default;    // bodies waiting for their shapes
         u64                                                             serials = 0;
         usize                                                           added_since_optimized = 0;
+        usize                                                           points_made = 0;    // of the shapes made in this pass, not on the shape thread
     }
 
     // CLASS PUBLIC ====================================================================================================

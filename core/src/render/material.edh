@@ -40,7 +40,7 @@ import std;
 //         switch  use_wind = true;
 //     }
 //     void vertex(inout vertex_data v) {
-//         if (use_wind) { v.world_position.x += sin(v.time + v.world_position.y) * params.sway; }
+//         if (use_wind) { v.world_position += wind_at(v.world_position) * params.sway * (1.0 - v.uv.y); }
 //     }
 //     void surface(surface_input i, inout surface_output o) {
 //         vec4 c = sample_texture(params.leaves, i.uv) * params.tint;
@@ -207,11 +207,13 @@ namespace GLT::render {
     }
 
 
-    // What a material's code draws: a surface of a mesh, or the background in every direction (the sky)
+    // What a material's code draws: a surface of a mesh, or the sky in every direction (as it was when it last changed, or
+    // as it is every frame)
     enum material_domain : u8 {
 
         surface,                                                    // defines surface() (and vertex())
-        background,                                                 // defines background(); environment.background
+        background,                                                 // defines background(): drawn once; environment.background
+        sky,                                                        // defines sky(): drawn every frame and lights the world; the same place
     }
 
 
@@ -370,11 +372,25 @@ namespace GLT::render {
     // puts it after its own declarations, then a material's glsl_of, then its pass's main()
     std::string surface_contract();
 
-    // A renderer's compute shader that draws a background material into a cube, after the contract, the renderer's
+    // The push constants of background_bake_main's shader: the parameter block's address, the texels along a face's side,
+    // and for a sky material what its sky_input holds. 80 bytes
+    @std::layout{ .no_implicit_padding = true }
+    @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
+    struct background_constants {
+
+        u64                                         block = 0;
+        u32                                         size = 0;
+        f32                                         time = 0.0;
+        std::math::vec4                             camera_world = default;
+        std::math::vec4                             camera_tile = default;
+        std::math::vec4                             to_sun = default;
+        std::math::vec4                             sunlight = default;
+    }
+
+    // A renderer's compute shader that draws a background or sky material into a cube, after the contract, the renderer's
     // texture functions and the material's glsl(): 8 x 8 threads per group, z the face (Vulkan's order: +x, -x, +y,
     // -y, +z, -z). It writes `background_target` (set 1, binding 0: an rgba16f imageCube) and reads the push constants
-    // `background_constants { material_parameters block; uint size; }` (the parameter block's address, texels along
-    // a face's side)
+    // background_constants. A sky's cube has how much of the sun's disc is seen in its alpha
     std::string background_bake_main();
 
     // Problems from libshaderc's messages ("file:12: error: ..."), for the files they name

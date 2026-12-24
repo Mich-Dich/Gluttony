@@ -9,6 +9,7 @@ import asset::templates;
 import game::session;
 import game::session_manager;
 import game::services;
+import loading::report;
 import script::script;
 import script::graph;
 import procmesh::recipe;
@@ -155,7 +156,8 @@ namespace GLT::plugin_manager {
 
 
     // Calls on_session_start (`start`) or on_session_end of plugin `index` for every started session, delivering what its
-    // code posted in the session's router after an end (the code may go next)
+    // code posted in the session's router after an end (the code may go next). One that is to end gets no new plugin, but
+    // the ones it has still end in it: when the application quits there is no next pass that would end it
     private void run_session_hooks(usize index, bool start, mut GLT::api::lifecycle_context& ctx) {
 
         for (GLT::game::session_id id : ctx.sessions.ids()) {
@@ -163,7 +165,7 @@ namespace GLT::plugin_manager {
                 std::some(taken) => move taken,
                 std::none => continue,
             };
-            if ((*session).started && !(*session).ending) {
+            if ((*session).started && !(start && (*session).ending)) {
                 GLT::game::session_clock clock = GLT::plugin_manager::clock_of(*session);
                 mut GLT::api::session_context sc = GLT::api::session_context{
                     .session = (*session).id,
@@ -214,6 +216,8 @@ namespace GLT::plugin_manager {
             else { std::plugin_library::open(state.known[index].path)? };
         mut std::plugin<GLT::api::module> made = std::plugin<GLT::api::module>::create(move library)?;
         std::log::trace(f"calling on_activate of plugin [{state.known[index].name.as_str()}]");
+        std::str shown_as = if (state.known[index].display_name.is_empty()) { state.known[index].name.as_str() } else { state.known[index].display_name.as_str() };
+        GLT::loading::step("Plugins", shown_as);
         ctx.plugin_folder = state.known[index].path.parent();
         std::shared_ptr<GLT::plugin_use> use = std::shared_ptr<GLT::plugin_use>::make(GLT::plugin_use{ .plugin = state.known[index].name.clone() });
         ctx.library = std::some(use.clone());
@@ -593,6 +597,8 @@ namespace GLT::plugin_manager {
             }
             for (usize index : 0..state.known.length()) {
                 if (state.known[index].users == 0) { continue; }
+                std::str shown_as = if (state.known[index].display_name.is_empty()) { state.known[index].name.as_str() } else { state.known[index].display_name.as_str() };
+                GLT::loading::step("Session", std::format(f"{(*session).name.as_str()}  ·  {shown_as}").as_str());
                 match (GLT::plugin_manager::lend_at(index)) {
                     std::some(found) => {
                         mut GLT::plugin_manager::lent_plugin lent = move found;

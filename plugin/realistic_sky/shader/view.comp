@@ -1,0 +1,61 @@
+// The sky as it is seen from the camera's height, every way around (sky_place): the light of the sun and of the moon that
+// the air scatters to it, and the ground under the horizon. Every frame
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+vec3 again_at(float r, float up) {
+    vec2 size = vec2(textureSize(again, 0));
+    return textureLod(again, texel_middles(vec2(up * 0.5 + 0.5, (r - GROUND_RADIUS) / (TOP_RADIUS - GROUND_RADIUS)), size), 0.0).rgb;
+}
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(target);
+    // (around, the texels repeat: the last one's neighbour is the first)
+    vec2 place = vec2((float(at.x) + 0.5) / float(size.x), float(at.y) / float(size.y - 1));
+    float r = GROUND_RADIUS + params.haze.z;
+    vec3 d = direction_of_sky_place(r, place);
+    haze_now haze = haze_now(params.haze.x, params.haze.y);
+    float ground = place.y < 0.5 ? way_to_ground(r, d.y) : -1.0;
+    float way = ground >= 0.0 ? ground : way_out(r, d.y, TOP_RADIUS);
+    vec4 lights[2] = vec4[2](params.sun, params.moon);
+    vec3 sum = vec3(0.0);
+    vec3 kept = vec3(1.0);
+    const int STEPS = 32;
+    float before = 0.0;
+    for (int i = 0; i < STEPS; i++) {
+        // (short steps near the camera)
+        float share = float(i + 1) / float(STEPS);
+        float next = way * share * share;
+        float dt = next - before;
+        vec3 p = vec3(0.0, r, 0.0) + d * (before + 0.3 * dt);
+        before = next;
+        float here = length(p);
+        vec3 by_air;
+        float by_haze;
+        vec3 lost;
+        air_at(haze, max(here - GROUND_RADIUS, 0.0), by_air, by_haze, lost);
+        vec3 comes = vec3(0.0);
+        for (int n = 0; n < 2; n++) {
+            if (lights[n].w <= 0.0) {
+                continue;
+            }
+            float c = dot(d, lights[n].xyz);
+            float up = dot(p, lights[n].xyz) / here;
+            comes += lights[n].w * (light_to(through, here, up) * (by_air * air_phase(c) + vec3(by_haze * haze_phase(c)))
+                + again_at(here, up) * (by_air + vec3(by_haze)));
+        }
+        vec3 left = exp(-lost * dt);
+        sum += kept * comes * (1.0 - left) / max(lost, vec3(1e-7));
+        kept *= left;
+    }
+    if (ground >= 0.0) {
+        vec3 n_ground = normalize(vec3(0.0, r, 0.0) + d * ground);
+        for (int n = 0; n < 2; n++) {
+            float facing = dot(n_ground, lights[n].xyz);
+            sum += kept * lights[n].w * light_to(through, GROUND_RADIUS + 0.001, facing) * max(facing, 0.0) * GROUND_ALBEDO / PI;
+        }
+    }
+    // (all of it is the star's light, the moon's too)
+    imageStore(target, at, vec4(sum * params.star.rgb, 1.0));
+}

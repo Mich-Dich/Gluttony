@@ -16,8 +16,10 @@ and how often a pass runs. It fills the target `game_loop`: a project runs one s
    meshes, hierarchy, poses, particles, mesh geometries).
 5. **Drawing:** `renderer().frame`, the shown session handed to the renderer (the render thread draws while the next
    pass runs). Nothing without a main window.
-6. **End of the pass for the worlds:** `sessions().end_pass`, this pass's input and change marks end.
-7. **The wait** for the next pass, by the pass limit, then `finish_pass(seconds, total)`: the engine counts the pass.
+6. **The window:** `present_window(seconds)`, the engine's compositor draws the main window (the renderer's image, the
+   loading screen while something loads). Nothing when a plugin draws the window (the editor).
+7. **End of the pass for the worlds:** `sessions().end_pass`, this pass's input and change marks end.
+8. **The wait** for the next pass, by the pass limit, then `finish_pass(seconds, total)`: the engine counts the pass.
 
 Everything named without a namespace is a function of `GLT::application`. The loop runs while
 `GLT::application::keeps_running()`.
@@ -33,7 +35,7 @@ Game settings, page **Engine**: `pass_limit`, the most passes a second (default 
 
 A plugin whose entry class implements `GLT::api::game_loop` (`core/src/plugin_system/i_game_loop.edh`) and whose
 `info` says `.target = "game_loop"`, `.load_phase = GLT::api::phase::pre_application_run` and `.hot_reload = false`. It
-links the core (`graph.link(my_loop, graph.target_of(core, "core"))`), whose systems and state it calls by name:
+links the engine (`graph.link(my_loop, graph.target_of(core, "engine"))`), whose systems and state it calls by name:
 
 ```edax
 @std::plugin_entry

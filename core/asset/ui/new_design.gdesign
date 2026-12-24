@@ -1,0 +1,25 @@
+// The palette and the looks a game's screens wear. What is left out is the engine's.
+// Colours: mode (dark, light), accent (a whole palette from one colour), then any role by itself: background, surface,
+// surface_raised, surface_sunken, chrome, primary, primary_hover, primary_pressed, on_primary, text, text_muted,
+// text_faint, border, line, focus, success, warning, danger, shadow.
+palette {
+    mode = dark;
+    accent = #4F7CFF;
+}
+theme {
+    radius = 8;
+}
+// A look of its own: the box in every state. The engine's looks are changed the same way: screen, panel, card, button,
+// button.primary, button.quiet, progress, tag.
+look "button.danger" {
+    fill = danger;
+    text = on_primary;
+    radius = 8;
+    padding = 16 9;
+    min_height = 36;
+    text_role = label;
+    hovered_fill = danger 0.85;
+    pressed_scale = 0.97;
+    disabled_opacity = 0.45;
+    transition = 0.12;
+}

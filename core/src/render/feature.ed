@@ -1,0 +1,153 @@
+import std;
+
+
+
+namespace rg = std::graphics::graph;
+
+namespace GLT::render {
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    template<type T>
+    std::darray<u8> parameter_bytes(T& value) {
+
+        std::span<u8> raw = unsafe { std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(value)), std::size_of<T>()) };
+        return std::darray<u8>::from(raw);
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct feature_texture {
+
+        bool is_valid() { return id != 0xffffffff; }
+    }
+
+
+    class frame_builder {
+
+        static GLT::render::frame_builder make(GLT::render::feature_frame frame) {
+
+            return GLT::render::frame_builder{ .of = frame };
+        }
+
+
+        GLT::render::feature_frame& frame() { return of; }
+
+
+        GLT::render::feature_texture texture(GLT::render::feature_texture_desc desc) mut {
+
+            mut GLT::render::feature_texture_desc wanted = desc.clone();
+            wanted.name = std::format(f"{owner.as_str()}/{desc.name.as_str()}");
+            wanted.width = wanted.width.max(1);
+            wanted.height = if (wanted.shape == rg::texture_shape::cube) { wanted.width } else { wanted.height.max(1) };
+            wanted.depth = if (wanted.shape == rg::texture_shape::volume) { wanted.depth.max(1) } else { 1 };
+            wanted.mips = wanted.mips.max(1);
+            for (usize i : 0..declared.length()) {
+                if (declared[i].name == wanted.name) { return GLT::render::feature_texture{ .id = cast::truncate<u32>(i) }; }
+            }
+            declared.push(move wanted);
+            return GLT::render::feature_texture{ .id = cast::truncate<u32>(declared.length() - 1) };
+        }
+
+
+        bool is_new(GLT::render::feature_texture t) {
+
+            if (cast<usize>(t.id) >= declared.length()) { return false; }
+            GLT::render::feature_texture_desc& d = declared[cast<usize>(t.id)];
+            return !known.any([&d](GLT::render::feature_texture_desc& k) { return k == d; });
+        }
+
+
+        std::option<GLT::render::feature_texture> published(std::str name) {
+
+            for (GLT::render::published_choice& p : chosen) { if (p.name.as_str() == name) { return std::some(p.texture); } }
+            return std::none;
+        }
+
+
+        void compute(GLT::render::feature_pass pass) mut { declared_passes.push(move pass); }
+
+
+        GLT::render::feature_texture view(GLT::render::scene_view v) mut {
+
+            GLT::render::feature_texture into = this.texture(GLT::render::feature_texture_desc{ .name = v.name.clone(), .format = rg::pixel_format::r32_float,
+                .width = v.texels.max(1), .height = v.texels.max(1) });
+            wanted_views.push(GLT::render::wanted_view{ .view = move v, .texture = into });
+            return into;
+        }
+
+
+        void publish(std::str name, GLT::render::feature_texture t) mut {
+
+            chosen.push(GLT::render::published_choice{ .name = std::string::from(name), .texture = t });
+        }
+
+
+        void begin_feature(std::str name) mut { owner = std::string::from(name); }
+
+
+        void set_known(std::span<GLT::render::feature_texture_desc> from) mut {
+
+            known.clear();
+            for (GLT::render::feature_texture_desc& d : from) { known.push(d.clone()); }
+        }
+
+
+        std::span<GLT::render::feature_texture_desc> textures() { return declared.as_span(); }
+
+
+        std::span<GLT::render::wanted_view> views() { return wanted_views.as_span(); }
+
+
+        std::span<GLT::render::feature_pass> passes() { return declared_passes.as_span(); }
+
+
+        std::span<GLT::render::published_choice> publications() { return chosen.as_span(); }
+
+        GLT::render::feature_frame                  of = default;
+        std::string                                 owner = default;            // the feature that declares now
+        std::darray<GLT::render::feature_texture_desc> known = default;         // what the frames before made
+        std::darray<GLT::render::feature_texture_desc> declared = default;      // their ids are their places
+        std::darray<GLT::render::feature_pass>      declared_passes = default;
+        std::darray<GLT::render::published_choice>  chosen = default;
+        std::darray<GLT::render::wanted_view>       wanted_views = default;
+    }
+
+
+    class feature_registry {
+
+        void add(GLT::render::feature_source source) mut {
+
+            this.remove(source.name.as_str());
+            added += 1;
+            mut GLT::render::feature_source taken = move source;
+            taken.serial = added;
+            // (sorted: by order, then by name)
+            mut usize at = 0;
+            while (at < list.length() && (list[at].order < taken.order || (list[at].order == taken.order && list[at].name.as_str() < taken.name.as_str()))) { at += 1; }
+            list.insert(at, move taken);
+        }
+
+
+        void remove(std::str name) mut {
+
+            mut usize i = 0;
+            while (i < list.length()) {
+                if (list[i].name.as_str() == name) { list.remove(i); } else { i += 1; }
+            }
+        }
+
+
+        std::span<GLT::render::feature_source> sources() { return list.as_span(); }
+
+        std::darray<GLT::render::feature_source>    list = default;
+        u64                                         added = 0;                  // counts the registrations
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

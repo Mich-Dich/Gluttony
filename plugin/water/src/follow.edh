@@ -1,0 +1,67 @@
+import std;
+import ocean;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// An ocean in the world's wind (GLT::wind): its waves are those of the wind that blows now, and when that wind turns or
+// changes the sea follows without a jump.
+//
+// A wave can not be turned while it stands: its crests would swing round the middle of the world tile, metres a second
+// far from it. So the sea turns wave by wave: a wave that runs the wrong way sinks to nothing, gets its new way while it
+// is flat and rises again. Only a quarter of the waves do so at a time, so the sea stays a sea meanwhile (a sudden turn
+// takes it about half a minute). A wind that only blows harder or softer makes the waves higher or lower where they are.
+
+namespace water {
+
+    // CONSTANTS =======================================================================================================
+
+    // A wave whose way is further than this from the one it should have turns (degrees)
+    compile_time f32 follows_from = 5.0;
+
+    // How long a wave takes to sink before it turns, and about how long to rise or to get to another height (s)
+    compile_time f32 sinks_in = 2.0;
+    compile_time f32 rises_in = 3.0;
+
+    // The share of a sea's waves that turn at the same time
+    compile_time f32 turning_share = 0.25;
+
+    // The foam's streaks lie along the wind; they are laid anew when it has turned by more than this (degrees)
+    compile_time f32 foam_follows_from = 12.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Which waves of a sea are sinking to turn: for each the height it had when it began (m), 0 for the others
+    struct turning {
+
+        std::darray<f32>                            waves = default;
+        std::darray<f32>                            ripples = default;
+        std::darray<f32>                            lenses = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // `o` with the wind `wind` (m/s along the world's axes, as GLT::wind::prevailing gives it 10 m over the water) as the
+    // one that makes its waves; `o` itself when it does not follow the wind
+    water::ocean in_wind(water::ocean o, std::math::vec3 wind);
+
+    // How far it is from the way `from` round to the way `to` (degrees, -180 to 180)
+    f32 turn_between(f32 from, f32 to);
+
+    // Whether two oceans differ only in the wind that makes their waves (their seas have the same waves, one by one)
+    bool same_but_wind(water::ocean& a, water::ocean& b);
+
+    // `s` one step of `seconds` nearer to `wanted` (a sea of the same ocean in another wind), what is sinking kept in `t`.
+    // `choppiness` is the ocean's
+    void become(mut water::sea& s, water::sea& wanted, mut water::turning& t, f32 choppiness, f32 seconds);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

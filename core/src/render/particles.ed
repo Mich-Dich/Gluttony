@@ -2,6 +2,8 @@ import std;
 import render::scene;
 import render::water;
 import world::space;
+import wind::wind;
+import physics::body;
 
 // hot code: optimized in every build, debug included
 @std::optimize{ .level = std::build::optimization::speed };
@@ -15,6 +17,10 @@ namespace GLT::render {
     // CONSTANTS =======================================================================================================
 
     private compile_time f32 particle_gravity = 9.81;
+    // how far off a surface a particle is put that met it (m)
+    private compile_time f32 off_surface = 0.01;
+    // meeting a surface slower than this (m/s) is lying or sliding on it, not hitting it: no bounce, nothing lost
+    private compile_time f32 hits_from = 1.0;
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
@@ -126,9 +132,26 @@ namespace GLT::render {
     }
 
 
-    // One emitter's pass of `seconds`: its particles moved and aged, new ones spawned
+    // How fast the air around the emitter `e` moves for its particles (m/s, in the space they fly in: the emitter's
+    // region frame, or its own, `place`, with local_space); 0 without a wind
+    private std::math::vec3 air_around(std::ecs::world& world, std::ecs::entity e, GLT::render::particle_emitter& em, std::math::mat4x3 place) {
+
+        if (em.wind <= 0.0 || em.drag <= 0.0 || !world.has_resource<GLT::wind::state>()) { return std::math::vec3::zero(); }
+        GLT::world::frame frame = GLT::world::frame_of(world, e);
+        std::math::vec3 wind = GLT::wind::at(world, frame.to_world(place.c3).at) * em.wind;
+        std::math::vec3 out = frame.direction_to_local(std::math::vec3<f64>::make(cast<f64>(wind.x), cast<f64>(wind.y), cast<f64>(wind.z)));
+        if (!em.local_space) { return out; }
+        // into the emitter's own space, whose axes may be stretched: as fast in the world as the wind is
+        std::math::vec3 lengths = std::math::vec3::make(std::math::dot(place.c0, place.c0), std::math::dot(place.c1, place.c1),
+            std::math::dot(place.c2, place.c2));
+        return std::math::vec3::make(std::math::dot(out, place.c0) / lengths.x.max(1.0e-8), std::math::dot(out, place.c1) / lengths.y.max(1.0e-8),
+            std::math::dot(out, place.c2) / lengths.z.max(1.0e-8));
+    }
+
+
+    // One emitter's pass of `seconds` in `air` that moves so fast: its particles moved and aged, new ones spawned
     private void step_emitter(GLT::render::particle_emitter& em, mut GLT::render::particle_state& s, std::math::mat4x3 place,
-        f32 seconds) {
+        std::math::vec3 air, f32 seconds) {
 
         if (!s.started) {
             s.random = (cast<u64>(em.seed) + 1) *% 0x2545F4914F6CDD1D;
@@ -146,7 +169,7 @@ namespace GLT::render {
             mut GLT::render::particle p = s.particles[i];
             p.age += seconds;
             if (p.age >= p.life) { continue; }
-            p.velocity = p.velocity * slow;
+            p.velocity = air + (p.velocity - air) * slow;
             p.velocity.y += fall;
             p.position = p.position + p.velocity * seconds;
             p.rotation += p.spin * seconds;
@@ -203,6 +226,50 @@ namespace GLT::render {
         s.particles.truncate(write);
     }
 
+    // The particles `flying` of the emitter `em`, after their pass of `seconds`, stopped by the colliders of
+    // `simulation`: their positions through `place` (the emitter's transform with local_space, else identity) and the
+    // emitter's region `frame` in the world
+    private void meet_colliders(mut std::darray<GLT::render::particle>& flying, GLT::physics::simulation& simulation,
+        GLT::render::particle_emitter& em, GLT::world::frame frame, std::math::mat4x3 place, f32 seconds) {
+
+        if (flying.is_empty() || seconds <= 0.0)
+            return;
+        // each one's way of this pass: back from where it is now (a new one: since it was made)
+        mut std::darray<GLT::physics::moving_point> ways = default;
+        ways.reserve(flying.length());
+        for (GLT::render::particle& flown : flying) {
+            std::math::vec3 went = flown.velocity * seconds.min(flown.age);
+            ways.push(GLT::physics::moving_point{
+                .from = frame.to_world(std::math::transform_point(place, flown.position - went)).at,
+                .motion = frame.direction_to_world(std::math::transform_vector(place, went)).to<f32>(),
+            });
+        }
+        mut std::darray<GLT::physics::point_met> answers = default;
+        answers.reserve(flying.length());
+        simulation.cast_points(ways.as_span(), em.collide_layers, mut answers);
+        std::math::mat4x3 to_own = std::math::inverse(place);
+        f32 bounce = em.bounce.clamp(0.0, 1.0);
+        f32 kept_along = 1.0 - em.friction.clamp(0.0, 1.0);
+        for (usize number : 0..flying.length().min(answers.length())) {
+            GLT::physics::point_met& answer = answers[number];
+            if (!answer.met)
+                continue;
+            mut GLT::render::particle stopped = flying[number];
+            std::math::vec3 normal = std::math::transform_vector(to_own, frame.direction_to_local(answer.normal.to<f64>()));
+            std::math::vec3 carried = std::math::transform_vector(to_own, frame.direction_to_local(answer.velocity.to<f64>()));
+            stopped.position = std::math::transform_point(to_own, frame.to_local(GLT::world::world_point{ .at = answer.point })) +
+                normal * GLT::render::off_surface;
+            // against the surface (which may move): what goes into it is taken away, a hit comes back
+            std::math::vec3 against = stopped.velocity - carried;
+            f32 into = std::math::dot(against, normal);
+            if (into < 0.0) {
+                std::math::vec3 along = against - normal * into;
+                stopped.velocity = if (-into > GLT::render::hits_from) { carried + along * kept_along - normal * (into * bounce) } else { carried + along };
+            }
+            flying[number] = stopped;
+        }
+    }
+
     // FUNCTION IMPLEMENTATION =========================================================================================
 
     void register_particles(mut std::ecs::world& world) {
@@ -226,8 +293,17 @@ namespace GLT::render {
                 std::none => std::math::mat4x3::identity(),
             };
             if (!world.has<GLT::render::particle_state>(e)) { world.add(e, GLT::render::particle_state{}); }
+            std::math::vec3 air = GLT::render::air_around(world, e, em, place);
             mut GLT::render::particle_state& s = world.get_mut_unmarked<GLT::render::particle_state>(e);
-            GLT::render::step_emitter(em, mut s, place, dt.min(0.25));
+            GLT::render::step_emitter(em, mut s, place, air, dt.min(0.25));
+            if (em.collide && world.has_resource<GLT::physics::scene>()) {
+                // (the particles out of the world while the simulation, which is in it too, is asked)
+                mut std::darray<GLT::render::particle> flying = std::take(mut world.get_mut_unmarked<GLT::render::particle_state>(e).particles);
+                GLT::world::frame frame = GLT::world::frame_of(world, e);
+                std::math::mat4x3 own = if (em.local_space) { place } else { std::math::mat4x3::identity() };
+                GLT::render::meet_colliders(mut flying, *world.resource<GLT::physics::scene>().simulation, em, frame, own, dt.min(0.25));
+                world.get_mut_unmarked<GLT::render::particle_state>(e).particles = move flying;
+            }
             if (em.end_in_water && world.has_resource<GLT::render::water_volumes>()) {
                 GLT::world::frame frame = GLT::world::frame_of(world, e);
                 std::math::mat4x3 own = if (em.local_space) { place } else { std::math::mat4x3::identity() };

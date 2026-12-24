@@ -1,0 +1,762 @@
+import std;
+import engine::render::water;
+import ocean;
+import stir;
+
+
+
+namespace water::shore {
+
+    // CONSTANTS =======================================================================================================
+
+    // A bank under less water than this (m) lets less of a sea through the shallower it is, per `bank_length` meters
+    // of it the share depth / bank_depth
+    private compile_time f32 bank_depth = 0.6;
+    private compile_time f32 bank_length = 8.0;
+
+    // A sea's waves do not all run one way: its shelter is worked out along five ways, straight on and up to this far
+    // to each side (degrees), which is what lets the water behind an island fill in again. And how much a shadow's
+    // edge softens from one line of cells to the next (the share taken from the cells around)
+    private compile_time f32 spread = 30.0;
+    private compile_time f32 bends_in = 0.12;
+
+    // What is left of the swell and of the wind's waves in full shelter
+    private compile_time f32 swell_left = 0.04;
+    private compile_time f32 wind_left = 0.12;
+
+    // The slowest the shallows make a wave: so many times slower than in the open sea (its crests that much closer)
+    private compile_time f32 slowest = 2.5;
+
+    // How steeply the ground has to fall off in front of land for it to throw waves back (meters of depth a meter
+    // out): none under the first, all it can over the second
+    private compile_time f32 steep_from = 0.3;
+    private compile_time f32 steep_wall = 1.2;
+
+    // A wave does not give way at once where the water gets too shallow for it: of the depth it needs it loses this
+    // share at most per wave length it runs on, so before ground that rises more steeply than that it is not down to
+    // what the depth allows when it gets there (a long swell hardly at all before a steep shore; short waves over a
+    // few meters). Over land it loses that so many times faster. And land within this far of water (m) has the sea's
+    // shelter of the water before it
+    private compile_time f32 gives_way = 0.36;
+    private compile_time f32 faster_ashore = 3.0;
+    private compile_time f32 ashore_reach = 96.0;
+
+    // A cell that has no nearest one of a kind (nearest_cells)
+    private compile_time i32 no_cell = 30000;
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The two of the map's ways that `towards` runs between and how much of the second it is (0 to 1)
+    private (u32, u32, f32) ways_of(std::math::vec2 towards) {
+
+        f32 length = std::math::length(towards);
+        if (length < 1.0e-6)
+            return (0, 0, 0.0);
+        std::math::vec2 way = towards / length;
+        mut u32 nearest = 0;
+        mut f32 best = -2.0;
+        for (u32 number : 0..water::shore::ways) {
+            std::math::radians turned = std::math::deg(45.0 * cast::round<f32>(number));
+            f32 along = way.x * std::math::cos(turned) + way.y * std::math::sin(turned);
+            if (along > best) {
+                best = along;
+                nearest = number;
+            }
+        }
+        // on which side of the nearest way it runs, and how far towards the next one (as parts of the two unit ways)
+        std::math::radians near_turned = std::math::deg(45.0 * cast::round<f32>(nearest));
+        f32 across = way.y * std::math::cos(near_turned) - way.x * std::math::sin(near_turned);
+        u32 other = if (across >= 0.0) { (nearest + 1) % water::shore::ways } else { (nearest + water::shore::ways - 1) % water::shore::ways };
+        std::math::radians other_turned = std::math::deg(45.0 * cast::round<f32>(other));
+        f32 with_other = way.x * std::math::cos(other_turned) + way.y * std::math::sin(other_turned);
+        f32 between = std::math::cos(std::math::deg(45.0));
+        f32 of_nearest = (best - between * with_other).max(0.0);
+        f32 of_other = (with_other - between * best).max(0.0);
+        return (nearest, other, of_other / (of_nearest + of_other).max(1.0e-6));
+    }
+
+    // 0 below `low`, 1 above `high`, smooth between
+    private f32 ease(f32 low, f32 high, f32 x) {
+
+        f32 t = ((x - low) / (high - low)).clamp(0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    }
+
+
+    // For every cell of a grid of `side` x `side` cells the nearest cell of a kind: how many cells along x and along z
+    // it is (`to_x`, `to_z`). To start with, the cells of the kind have 0 in both and the others `no_cell` in `to_x`.
+    // Down the rows and back, each cell from the neighbours already done
+    private void nearest_cells(usize side, mut std::darray<i16>& to_x, mut std::darray<i16>& to_z) {
+
+        std::array<(i32, i32), 4> before_it = [(-1, 0), (0, -1), (-1, -1), (1, -1)];
+        for (u32 pass : 0..2) {
+            for (usize row_step : 0..side) {
+                usize row = if (pass == 0) { row_step } else { side - 1 - row_step };
+                for (usize column_step : 0..side) {
+                    usize column = if (pass == 0) { column_step } else { side - 1 - column_step };
+                    usize index = row * side + column;
+                    i32 here_x = cast<i32>(to_x[index]);
+                    if (here_x == 0 && to_z[index] == 0)
+                        continue;
+                    mut i32 best_x = here_x;
+                    mut i32 best_z = cast<i32>(to_z[index]);
+                    for ((i32 step_x, i32 step_z) : before_it) {
+                        i32 beside_column = cast::truncate<i32>(column) + (if (pass == 0) { step_x } else { -step_x });
+                        i32 beside_row = cast::truncate<i32>(row) + (if (pass == 0) { step_z } else { -step_z });
+                        if (beside_column < 0 || beside_row < 0 || beside_column >= cast::truncate<i32>(side) || beside_row >= cast::truncate<i32>(side))
+                            continue;
+                        usize beside = cast::truncate<usize>(beside_row) * side + cast::truncate<usize>(beside_column);
+                        if (cast<i32>(to_x[beside]) >= water::shore::no_cell)
+                            continue;
+                        i32 from_x = cast<i32>(to_x[beside]) + beside_column - cast::truncate<i32>(column);
+                        i32 from_z = cast<i32>(to_z[beside]) + beside_row - cast::truncate<i32>(row);
+                        if (best_x >= water::shore::no_cell || from_x * from_x + from_z * from_z < best_x * best_x + best_z * best_z) {
+                            best_x = from_x;
+                            best_z = from_z;
+                        }
+                    }
+                    to_x[index] = cast::truncate<i16>(best_x);
+                    to_z[index] = cast::truncate<i16>(best_z);
+                }
+            }
+        }
+    }
+
+
+    // How far behind the open sea's a sea that runs `towards` runs over each cell of a grid of `side` x `side` cells of
+    // `cell` meters, into `lags` from `first` on (steps of 1 / GLT::render::lag_steps meters). `slow`: how many times slower than in
+    // the open sea its waves run over each cell (0: land, they don't cross it). Its crests are followed in from the
+    // edges they come in over, where the sea is open: a cell is reached from the neighbours reached before it, as
+    // late as the slower water makes it, and of the ways round land the quickest counts (so behind land the crests
+    // come round its ends). The grid is gone through from its four corners in turn until nothing changes any more.
+    // Land has the lag of the water nearest to it (`water_x`, `water_z`: nearest_cells of the water), so the lag is
+    // read smoothly up to the land and the sea that runs on over it is in step with the water before it. `arrival`
+    // is room to work in (side * side numbers)
+    private void lag_of(std::span<f32> slow, usize side, f32 cell, std::math::vec2 towards, mut std::darray<f32>& arrival, mut std::darray<u16>& lags,
+        usize first, std::darray<i16>& water_x, std::darray<i16>& water_z) {
+
+        f32 unreached = 1.0e30;
+        f32 half = cell * cast::round<f32>(side) * 0.5;
+        usize last = side - 1;
+        // the open sea's crests over a cell: how far along the sea's way its middle is
+        for (usize row : 0..side) {
+            for (usize column : 0..side) {
+                usize index = row * side + column;
+                bool comes_in = (column == 0 && towards.x > 1.0e-3) || (column == last && towards.x < -1.0e-3)
+                    || (row == 0 && towards.y > 1.0e-3) || (row == last && towards.y < -1.0e-3);
+                arrival[index] = if (comes_in && slow[index] > 0.0) {
+                    towards.x * ((cast::round<f32>(column) + 0.5) * cell - half) + towards.y * ((cast::round<f32>(row) + 0.5) * cell - half)
+                } else { unreached };
+            }
+        }
+        // (until four goes in a row, one from each corner, changed nothing)
+        mut u32 unchanged = 0;
+        for (u32 go : 0..32) {
+            u32 corner = go % 4;
+            mut usize changed = 0;
+            for (usize row_step : 0..side) {
+                usize row = if ((corner & 1) != 0) { last - row_step } else { row_step };
+                for (usize column_step : 0..side) {
+                    usize column = if ((corner & 2) != 0) { last - column_step } else { column_step };
+                    usize index = row * side + column;
+                    if (slow[index] <= 0.0)
+                        continue;
+                    if ((column == 0 && towards.x > 1.0e-3) || (column == last && towards.x < -1.0e-3)
+                        || (row == 0 && towards.y > 1.0e-3) || (row == last && towards.y < -1.0e-3))
+                        continue;
+                    mut f32 along_row = unreached;
+                    mut f32 along_column = unreached;
+                    if (column > 0)
+                        along_row = arrival[index - 1];
+                    if (column < last)
+                        along_row = along_row.min(arrival[index + 1]);
+                    if (row > 0)
+                        along_column = arrival[index - side];
+                    if (row < last)
+                        along_column = along_column.min(arrival[index + side]);
+                    f32 sooner = along_row.min(along_column);
+                    if (sooner >= unreached)
+                        continue;
+                    // (a crest that comes from one side only is a step later; from two it comes askew)
+                    f32 step = slow[index] * cell;
+                    f32 apart = std::math::abs(along_row - along_column);
+                    f32 reached = if (apart >= step) { sooner + step }
+                        else { (along_row + along_column + std::math::sqrt(2.0 * step * step - apart * apart)) * 0.5 };
+                    if (reached < arrival[index] - 1.0e-3) {
+                        arrival[index] = reached;
+                        changed += 1;
+                    }
+                }
+            }
+            unchanged = if (changed == 0) { unchanged + 1 } else { 0 };
+            if (unchanged >= 4)
+                break;
+        }
+        // the lag: what the crests are behind the open sea's
+        for (usize row : 0..side) {
+            for (usize column : 0..side) {
+                usize index = row * side + column;
+                if (arrival[index] < unreached) {
+                    f32 open_sea = towards.x * ((cast::round<f32>(column) + 0.5) * cell - half)
+                        + towards.y * ((cast::round<f32>(row) + 0.5) * cell - half);
+                    arrival[index] = (arrival[index] - open_sea).max(0.0);
+                }
+            }
+        }
+        for (usize row : 0..side) {
+            for (usize column : 0..side) {
+                usize index = row * side + column;
+                mut f32 lag = 0.0;
+                if (arrival[index] < unreached) {
+                    lag = arrival[index];
+                } else if (cast<i32>(water_x[index]) < water::shore::no_cell) {
+                    usize nearest = cast::truncate<usize>(cast::truncate<i32>(row) + cast<i32>(water_z[index])) * side
+                        + cast::truncate<usize>(cast::truncate<i32>(column) + cast<i32>(water_x[index]));
+                    if (arrival[nearest] < unreached)
+                        lag = arrival[nearest];
+                }
+                lags[first + index] = cast::truncate<u16>(cast::truncate<u32>((lag * cast::round<f32>(GLT::render::lag_steps) + 0.5).clamp(0.0, 65535.0)));
+            }
+        }
+    }
+
+    // The depth waves `length` meters long feel over every cell of `shore` (m, `room` at most: the depth they need to
+    // stand whole). Over open water and over a flat beach that is the water's own depth. But a wave can't lose its
+    // height faster than it runs: of the depth it needs it gives up gives_way / `run_up` per wave length at most, so
+    // the cells before and on a steep shore feel more than is under them, by what the cells further out feel less
+    // that loss on the way (followed from cell to cell, forwards and backwards over the square, twice). So the waves
+    // arrive at a steep shore nearly whole and run on over the land. They stop where the land is higher than `peak`
+    // (their highest crests, m) reaches with what is left: such a cell keeps what it feels, so the waves are whole
+    // right up to a cliff, but passes nothing on, so no water comes up again behind a ridge. A `run_up` of 0: the
+    // water's own depth everywhere
+    private std::darray<f32> felt_depth(water::shore::map& shore, f32 room, f32 peak, f32 length, f32 run_up) {
+
+        usize side = cast<usize>(shore.side);
+        usize cells = side * side;
+        mut std::darray<f32> felt = default;
+        felt.resize(cells, 0.0);
+        for (usize index : 0..cells)
+            felt[index] = shore.depth[index].min(room);
+        if (run_up <= 0.0 || shore.ground.length() < cells)
+            return felt;
+        f32 straight = shore.cell * room * water::shore::gives_way / (length.max(1.0) * run_up);
+        f32 askew = straight * 1.41421;
+        // (the cells a sweep has done before a cell: to its left and in the row above it; backwards the others)
+        std::array<(i32, i32, f32), 4> done_before = [(-1, 0, straight), (0, -1, straight), (-1, -1, askew), (1, -1, askew)];
+        mut std::darray<u8> closed = default;
+        closed.resize(cells, 0);
+        i32 last = cast::truncate<i32>(side) - 1;
+        for (u32 sweep : 0..4) {
+            bool backwards = (sweep & 1) != 0;
+            for (usize step_row : 0..side) {
+                i32 row = if (backwards) { last - cast::truncate<i32>(step_row) } else { cast::truncate<i32>(step_row) };
+                for (usize step_column : 0..side) {
+                    i32 column = if (backwards) { last - cast::truncate<i32>(step_column) } else { cast::truncate<i32>(step_column) };
+                    usize index = cast::truncate<usize>(row) * side + cast::truncate<usize>(column);
+                    if (felt[index] >= room)
+                        continue;
+                    bool land = shore.depth[index] <= 0.0;
+                    f32 loses = if (land) { water::shore::faster_ashore } else { 1.0 };
+                    mut f32 most = felt[index];
+                    for ((i32 aside, i32 above, f32 apart) : done_before) {
+                        i32 from_column = if (backwards) { column - aside } else { column + aside };
+                        i32 from_row = if (backwards) { row - above } else { row + above };
+                        if (from_column < 0 || from_row < 0 || from_column > last || from_row > last)
+                            continue;
+                        usize from = cast::truncate<usize>(from_row) * side + cast::truncate<usize>(from_column);
+                        if (closed[from] == 0)
+                            most = most.max(felt[from] - apart * loses);
+                    }
+                    felt[index] = most;
+                    closed[index] = if (land && peak * most / room < shore.ground[index]) { 1 } else { 0 };
+                }
+            }
+        }
+        return felt;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    water::shore::map bake(water::stir::raster& standing) {
+
+        usize side = cast<usize>(standing.side);
+        usize cells = side * side;
+        f32 half = standing.cell * cast::round<f32>(standing.side) * 0.5;
+        mut water::shore::map shore = water::shore::map{
+            .center = standing.corner + std::math::vec2<f64>::splat(cast<f64>(half)),
+            .half_size = half,
+            .cell = standing.cell,
+            .side = standing.side
+        };
+        shore.depth.resize(cells, water::shore::deep);
+        shore.distance.resize(cells, water::shore::far);
+        shore.ground.resize(cells, 0.0);
+        // land (and how high it stands), and how deep the water over known ground is
+        for (usize index : 0..cells) {
+            if (water::stir::stands_at(standing, index)) {
+                shore.depth[index] = 0.0;
+                shore.distance[index] = 0.0;
+                shore.ground[index] = standing.highest[index].max(0.0);
+            } else if (standing.highest[index] < 0.0 && standing.highest[index] > -1.0e8) {
+                shore.depth[index] = (-standing.highest[index]).min(water::shore::deep);
+            } else if (standing.highest[index] >= 0.0 && standing.lowest[index] < -0.05) {
+                // (what comes up to the surface from below without standing out of it: no water over it either. Left
+                // as deep water, such cells along a beach's waterline had the open sea's waves at full height)
+                shore.depth[index] = 0.0;
+                shore.distance[index] = 0.0;
+                shore.ground[index] = standing.highest[index].max(0.0);
+            }
+        }
+        // how far the nearest land is: down the rows and back, each cell from the neighbours already done
+        f32 straight = standing.cell;
+        f32 askew = standing.cell * 1.41421;
+        for (usize row : 0..side) {
+            for (usize column : 0..side) {
+                usize index = row * side + column;
+                mut f32 nearest = shore.distance[index];
+                if (column > 0)
+                    nearest = nearest.min(shore.distance[index - 1] + straight);
+                if (row > 0) {
+                    nearest = nearest.min(shore.distance[index - side] + straight);
+                    if (column > 0)
+                        nearest = nearest.min(shore.distance[index - side - 1] + askew);
+                    if (column + 1 < side)
+                        nearest = nearest.min(shore.distance[index - side + 1] + askew);
+                }
+                shore.distance[index] = nearest;
+            }
+        }
+        for (usize back_row : 0..side) {
+            usize row = side - 1 - back_row;
+            for (usize back_column : 0..side) {
+                usize column = side - 1 - back_column;
+                usize index = row * side + column;
+                mut f32 nearest = shore.distance[index];
+                if (column + 1 < side)
+                    nearest = nearest.min(shore.distance[index + 1] + straight);
+                if (row + 1 < side) {
+                    nearest = nearest.min(shore.distance[index + side] + straight);
+                    if (column + 1 < side)
+                        nearest = nearest.min(shore.distance[index + side + 1] + askew);
+                    if (column > 0)
+                        nearest = nearest.min(shore.distance[index + side - 1] + askew);
+                }
+                shore.distance[index] = nearest;
+            }
+        }
+        // how much of a sea a cell lets on to the next line of cells (land: nothing, a shallow bank: less)
+        mut std::darray<f32> lets_through = default;
+        lets_through.resize(cells, 1.0);
+        for (usize index : 0..cells) {
+            if (shore.depth[index] <= 0.0)
+                lets_through[index] = 0.0;
+            else if (shore.depth[index] < water::shore::bank_depth)
+                lets_through[index] = std::math::pow(shore.depth[index] / water::shore::bank_depth, standing.cell / water::shore::bank_length);
+        }
+        // The sea from each way: the square is gone through line by line the way the sea runs (rows when it runs more
+        // along z, columns when more along x). A sea is waves of several ways around its own, each of which casts a
+        // straight shadow behind land: five of them are followed, each cell taking what the line before it had where
+        // that way comes from, and what arrives is their sum. So the shelter behind an island is deep close to it and
+        // fills in further on as the shadows part; each shadow's edge softens a little with every line (the waves bend
+        // into it). Beyond the square is open sea
+        shore.open.resize(cells * cast<usize>(water::shore::ways), 255);
+        usize rays = 5;
+        std::array<f32, 5> turns = [0.0, -0.5, 0.5, -1.0, 1.0];
+        std::array<f32, 5> weights = [0.32, 0.22, 0.22, 0.12, 0.12];
+        mut std::darray<f32> before = default;
+        mut std::darray<f32> arrived = default;
+        before.resize(side * rays, 1.0);
+        arrived.resize(side * rays, 1.0);
+        for (u32 way : 0..water::shore::ways) {
+            f32 heading = 45.0 * cast::round<f32>(way);
+            std::math::vec2 towards = std::math::vec2::make(std::math::cos(std::math::deg(heading)), std::math::sin(std::math::deg(heading)));
+            bool by_rows = std::math::abs(towards.y) >= std::math::abs(towards.x) - 1.0e-4;
+            bool upwards = if (by_rows) { towards.y > 0.0 } else { towards.x > 0.0 };
+            // how many cells along the line each ray comes from, a line earlier
+            mut std::array<f32, 5> from_aside = [0.0, 0.0, 0.0, 0.0, 0.0];
+            for (usize ray : 0..rays) {
+                std::math::radians turned = std::math::deg(heading + turns[ray] * water::shore::spread);
+                f32 along_lines = if (by_rows) { std::math::sin(turned) } else { std::math::cos(turned) };
+                f32 along_line = if (by_rows) { std::math::cos(turned) } else { std::math::sin(turned) };
+                from_aside[ray] = along_line / std::math::abs(along_lines).max(0.2);
+            }
+            for (usize place : 0..(side * rays))
+                before[place] = 1.0;
+            usize first_of_way = cast<usize>(way) * cells;
+            for (usize step : 0..side) {
+                usize line = if (upwards) { step } else { side - 1 - step };
+                for (usize place : 0..side) {
+                    usize index = if (by_rows) { line * side + place } else { place * side + line };
+                    mut f32 arriving = 0.0;
+                    for (usize ray : 0..rays) {
+                        mut f32 of_ray = 0.0;
+                        if (lets_through[index] > 0.0) {
+                            f32 from = cast::round<f32>(place) - from_aside[ray];
+                            if (from < 1.0 || from >= cast::round<f32>(side - 2)) {
+                                of_ray = 1.0;
+                            } else {
+                                usize lower = cast::truncate<usize>(from);
+                                usize first = ray * side + lower;
+                                f32 on_its_way = std::math::lerp(before[first], before[first + 1], from - cast::round<f32>(lower));
+                                f32 around = (before[first - 1] + before[first + 2]) * 0.5;
+                                of_ray = std::math::lerp(on_its_way, around, water::shore::bends_in) * lets_through[index];
+                            }
+                        }
+                        arrived[ray * side + place] = of_ray;
+                        arriving += of_ray * weights[ray];
+                    }
+                    shore.open[first_of_way + index] = cast::truncate<u8>(cast::truncate<u32>((arriving * 255.0 + 0.5).clamp(0.0, 255.0)));
+                }
+                for (usize place : 0..(side * rays))
+                    before[place] = arrived[place];
+            }
+        }
+
+        // How the land turns the waves: over a grid of every `lag_every` cells (land where any of them is, so a thin
+        // wall stays closed; as deep as its water is on average), for a short and a long wave how many times slower
+        // than in the open sea it runs there (a wave feels the ground from about half its length down: its speed
+        // goes with tanh((k depth)^0.75)^(2/3), k its wave number in deep water), and from that its lag for each way
+        usize every = cast<usize>(water::shore::lag_every);
+        usize lag_side = side / every;
+        usize lag_cells = lag_side * lag_side;
+        shore.lag_side = cast::truncate<u32>(lag_side);
+        shore.lag.resize(lag_cells * cast<usize>(water::shore::ways) * cast<usize>(water::shore::lengths), 0);
+        if (lag_side >= 2) {
+            mut std::darray<f32> lag_depth = default;
+            lag_depth.resize(lag_cells, 0.0);
+            for (usize row : 0..lag_side) {
+                for (usize column : 0..lag_side) {
+                    mut f32 sum = 0.0;
+                    mut bool land = false;
+                    for (usize inner_row : 0..every) {
+                        for (usize inner_column : 0..every) {
+                            f32 depth = shore.depth[(row * every + inner_row) * side + column * every + inner_column];
+                            land = land || depth <= 0.0;
+                            sum += depth;
+                        }
+                    }
+                    lag_depth[row * lag_side + column] = if (land) { 0.0 } else { sum / cast::round<f32>(every * every) };
+                }
+            }
+            mut std::darray<i16> lag_water_x = default;
+            mut std::darray<i16> lag_water_z = default;
+            lag_water_x.resize(lag_cells, 0);
+            lag_water_z.resize(lag_cells, 0);
+            for (usize index : 0..lag_cells) {
+                if (lag_depth[index] <= 0.0)
+                    lag_water_x[index] = cast::truncate<i16>(water::shore::no_cell);
+            }
+            water::shore::nearest_cells(lag_side, mut lag_water_x, mut lag_water_z);
+            mut std::darray<f32> slow = default;
+            mut std::darray<f32> arrival = default;
+            slow.resize(lag_cells, 0.0);
+            arrival.resize(lag_cells, 0.0);
+            std::array<f32, 2> wave_lengths = [water::shore::short_waves, water::shore::long_waves];
+            for (usize length : 0..cast<usize>(water::shore::lengths)) {
+                // (the open sea is the deepest water the map knows, `deep`: a long wave feels even that a little)
+                f32 felt_open = std::math::exp(2.0 * std::math::pow(std::math::tau * water::shore::deep / wave_lengths[length], 0.75).min(10.0));
+                f32 open_speed = std::math::pow((felt_open - 1.0) / (felt_open + 1.0), 2.0 / 3.0);
+                for (usize index : 0..lag_cells) {
+                    if (lag_depth[index] <= 0.0) {
+                        slow[index] = 0.0;
+                    } else {
+                        f32 felt = std::math::exp(2.0 * std::math::pow(std::math::tau * lag_depth[index] / wave_lengths[length], 0.75).min(10.0));
+                        slow[index] = (open_speed / std::math::pow((felt - 1.0) / (felt + 1.0), 2.0 / 3.0).max(1.0e-3)).clamp(1.0, water::shore::slowest);
+                    }
+                }
+                for (u32 way : 0..water::shore::ways) {
+                    std::math::radians heading = std::math::deg(45.0 * cast::round<f32>(way));
+                    water::shore::lag_of(slow.as_span(), lag_side, standing.cell * cast::round<f32>(every),
+                        std::math::vec2::make(std::math::cos(heading), std::math::sin(heading)), mut arrival, mut shore.lag,
+                        (cast<usize>(way) * cast<usize>(water::shore::lengths) + length) * lag_cells, lag_water_x, lag_water_z);
+                }
+            }
+        }
+
+        // The land that throws waves back. For every cell the nearest land cell (how many cells along x and z: down
+        // the rows and back, each cell from the neighbours already done), then how steeply the ground falls off in
+        // front of that land towards the cell: the depth a cell out from it. Steep land throws waves back, the more
+        // the steeper; less of them the further out, and nothing where the nearest land is another from one cell to
+        // the next (between two walls, where each one's waves would end at a line)
+        mut std::darray<i16> land_x = default;
+        mut std::darray<i16> land_z = default;
+        land_x.resize(cells, 0);
+        land_z.resize(cells, 0);
+        i32 unknown = water::shore::no_cell;
+        for (usize index : 0..cells) {
+            if (shore.depth[index] > 0.0)
+                land_x[index] = cast::truncate<i16>(unknown);
+        }
+        water::shore::nearest_cells(side, mut land_x, mut land_z);
+        mut std::darray<f32> thrown = default;
+        thrown.resize(cells, 0.0);
+        f32 reach_cells = water::shore::thrown_reach / standing.cell;
+        for (usize row : 0..side) {
+            for (usize column : 0..side) {
+                usize index = row * side + column;
+                i32 to_x = cast<i32>(land_x[index]);
+                i32 to_z = cast<i32>(land_z[index]);
+                if (to_x >= unknown || (to_x == 0 && to_z == 0))
+                    continue;
+                f32 away = std::math::sqrt(cast::round<f32>(to_x * to_x + to_z * to_z));
+                if (away > reach_cells)
+                    continue;
+                // (the nearest land of the cells next to this one: another one's than this cell's, further apart
+                // than neighbours' are along one wall)
+                mut bool between_walls = false;
+                if (column + 1 < side && cast<i32>(land_x[index + 1]) < unknown) {
+                    i32 apart_x = cast<i32>(land_x[index + 1]) + 1 - to_x;
+                    i32 apart_z = cast<i32>(land_z[index + 1]) - to_z;
+                    between_walls = between_walls || apart_x * apart_x + apart_z * apart_z > 9;
+                }
+                if (row + 1 < side && cast<i32>(land_x[index + side]) < unknown) {
+                    i32 apart_x = cast<i32>(land_x[index + side]) - to_x;
+                    i32 apart_z = cast<i32>(land_z[index + side]) + 1 - to_z;
+                    between_walls = between_walls || apart_x * apart_x + apart_z * apart_z > 9;
+                }
+                if (between_walls)
+                    continue;
+                // the depth a cell back from the land's cell, towards this one
+                i32 off_column = cast::truncate<i32>(column) + to_x - cast::truncate<i32>(std::math::round(cast::round<f32>(to_x) / away));
+                i32 off_row = cast::truncate<i32>(row) + to_z - cast::truncate<i32>(std::math::round(cast::round<f32>(to_z) / away));
+                if (off_column < 0 || off_row < 0 || off_column >= cast::truncate<i32>(side) || off_row >= cast::truncate<i32>(side))
+                    continue;
+                f32 falls_off = shore.depth[cast::truncate<usize>(off_row) * side + cast::truncate<usize>(off_column)] / standing.cell;
+                thrown[index] = water::shore::thrown_most * water::shore::ease(water::shore::steep_from, water::shore::steep_wall, falls_off)
+                    * (1.0 - water::shore::ease(0.25 * reach_cells, reach_cells, away));
+            }
+        }
+        // (evened out over the cells around, twice: the waves thrown back fade in and out instead of ending at a
+        // cell's edge; land takes part with what the water next to it has, so they are whole right up to a wall)
+        mut std::darray<f32> evened = default;
+        evened.resize(cells, 0.0);
+        for (u32 pass : 0..2) {
+            for (usize row : 0..side) {
+                for (usize column : 0..side) {
+                    mut f32 sum = 0.0;
+                    mut f32 count = 0.0;
+                    mut f32 highest = 0.0;
+                    usize first_row = if (row > 0) { row - 1 } else { row };
+                    usize first_column = if (column > 0) { column - 1 } else { column };
+                    for (usize beside_row : first_row..(row + 2).min(side)) {
+                        for (usize beside_column : first_column..(column + 2).min(side)) {
+                            usize beside = beside_row * side + beside_column;
+                            if (shore.depth[beside] > 0.0) {
+                                sum += thrown[beside];
+                                count += 1.0;
+                                highest = highest.max(thrown[beside]);
+                            }
+                        }
+                    }
+                    usize index = row * side + column;
+                    evened[index] = if (shore.depth[index] > 0.0) { sum / count.max(1.0) } else { highest };
+                }
+            }
+            for (usize index : 0..cells) {
+                if (shore.depth[index] > 0.0 || pass == 1)
+                    thrown[index] = evened[index];
+            }
+        }
+        // The sea runs on over land (felt_depth), and it is the sea of the water before that land: land within
+        // ashore_reach of water, and water too shallow to carry a wave of its own (under bank_depth), have the
+        // shelter of the nearest water that is deep enough, for each way
+        mut std::darray<i16> deep_x = default;
+        mut std::darray<i16> deep_z = default;
+        deep_x.resize(cells, 0);
+        deep_z.resize(cells, 0);
+        for (usize index : 0..cells) {
+            if (shore.depth[index] < water::shore::bank_depth)
+                deep_x[index] = cast::truncate<i16>(unknown);
+        }
+        water::shore::nearest_cells(side, mut deep_x, mut deep_z);
+        // (a dozen cells at least: a wide flat behind a reef keeps what the reef lets through)
+        i32 before_cells = cast::truncate<i32>(water::shore::ashore_reach / standing.cell).max(12);
+        for (usize row : 0..side) {
+            for (usize column : 0..side) {
+                usize index = row * side + column;
+                i32 to_x = cast<i32>(deep_x[index]);
+                i32 to_z = cast<i32>(deep_z[index]);
+                if (shore.depth[index] >= water::shore::bank_depth || to_x >= unknown || to_x * to_x + to_z * to_z > before_cells * before_cells)
+                    continue;
+                usize before_it = cast::truncate<usize>(cast::truncate<i32>(row) + to_z) * side + cast::truncate<usize>(cast::truncate<i32>(column) + to_x);
+                for (usize way : 0..cast<usize>(water::shore::ways))
+                    shore.open[way * cells + index] = shore.open[way * cells + before_it];
+            }
+        }
+        // the way to the shoreline: from water to the nearest land (above), from land to the nearest water
+        mut std::darray<i16> water_x = default;
+        mut std::darray<i16> water_z = default;
+        water_x.resize(cells, 0);
+        water_z.resize(cells, 0);
+        for (usize index : 0..cells) {
+            if (shore.depth[index] <= 0.0)
+                water_x[index] = cast::truncate<i16>(unknown);
+        }
+        water::shore::nearest_cells(side, mut water_x, mut water_z);
+        shore.wall.resize(cells * 4, 128);
+        f32 per_cell = standing.cell / water::shore::thrown_reach * 127.0;
+        for (usize index : 0..cells) {
+            mut f32 wall_x = 0.0;
+            mut f32 wall_z = 0.0;
+            // (a cell of land: the way to the nearest water instead, the waterline it moves with)
+            bool on_land = shore.depth[index] <= 0.0;
+            i32 to_x = cast<i32>(if (on_land) { water_x[index] } else { land_x[index] });
+            i32 to_z = cast<i32>(if (on_land) { water_z[index] } else { land_z[index] });
+            if (to_x < unknown && (to_x != 0 || to_z != 0)) {
+                // (to the shore's edge: half a cell before the other cell's middle)
+                f32 away = std::math::sqrt(cast::round<f32>(to_x * to_x + to_z * to_z));
+                f32 to_edge = (away - 0.5).max(0.0) / away;
+                wall_x = cast::round<f32>(to_x) * to_edge * per_cell;
+                wall_z = cast::round<f32>(to_z) * to_edge * per_cell;
+            }
+            shore.wall[index * 4] = cast::truncate<u8>(cast::truncate<u32>((128.0 + wall_x + 0.5).clamp(1.0, 255.0)));
+            shore.wall[index * 4 + 1] = cast::truncate<u8>(cast::truncate<u32>((128.0 + wall_z + 0.5).clamp(1.0, 255.0)));
+            shore.wall[index * 4 + 2] = cast::truncate<u8>(cast::truncate<u32>((thrown[index] * 255.0 + 0.5).clamp(0.0, 255.0)));
+            shore.wall[index * 4 + 3] = 0;
+        }
+        return shore;
+    }
+
+
+    GLT::render::water_calm calm_of(water::shore::map& shore, std::math::vec2 first_towards, std::math::vec2 second_towards, f32 usual,
+        u32 second_from, f32 first_length, f32 second_length, f32 run_up) {
+
+        usize cells = cast<usize>(shore.side) * cast<usize>(shore.side);
+        mut GLT::render::water_calm calm = GLT::render::water_calm{ .center = shore.center, .half_size = shore.half_size, .side = shore.side,
+            .second_from = second_from };
+        calm.first.resize(cells, 255);
+        calm.second.resize(cells, 255);
+        if (shore.open.length() < cells * cast<usize>(water::shore::ways))
+            return calm;
+        (u32 first_way, u32 first_other, f32 first_share) = water::shore::ways_of(first_towards);
+        (u32 second_way, u32 second_other, f32 second_share) = water::shore::ways_of(second_towards);
+        bool has_first = std::math::length(first_towards) > 1.0e-6;
+        bool has_second = std::math::length(second_towards) > 1.0e-6;
+        // (the depth the waves feel, the first ones and the others each by their length: where it is less than they
+        // need they give way, as much as it is less. Kept as the cell's depth, which is what the material and the
+        // breakers go by, the others' in the wall's fourth byte; deeper water keeps its own)
+        f32 needed = (usual * water::shore_room).max(0.2);
+        std::darray<f32> felt = water::shore::felt_depth(shore, needed, usual * 2.0, if (has_first) { first_length } else { second_length }, run_up);
+        std::darray<f32> felt_by_others = water::shore::felt_depth(shore, needed, usual * 2.0, if (has_second) { second_length } else { first_length }, run_up);
+        calm.deep = water::shore::deep;
+        calm.depth.resize(cells, 255);
+        calm.ashore.resize(cells, 0);
+        for (usize index : 0..cells) {
+            if (shore.depth[index] <= 0.0)
+                calm.ashore[index] = 255;
+        }
+        if (shore.wall.length() >= cells * 4) {
+            calm.wall_reach = water::shore::thrown_reach;
+            calm.wall = shore.wall.clone();
+        }
+        for (usize index : 0..cells) {
+            f32 by_depth = (felt[index] / needed).clamp(0.0, 1.0);
+            f32 others_by_depth = (felt_by_others[index] / needed).clamp(0.0, 1.0);
+            mut f32 first = 1.0;
+            mut f32 second = 1.0;
+            if (has_first) {
+                first = std::math::lerp(cast::round<f32>(shore.open[cast<usize>(first_way) * cells + index]),
+                    cast::round<f32>(shore.open[cast<usize>(first_other) * cells + index]), first_share) / 255.0;
+            }
+            if (has_second) {
+                second = std::math::lerp(cast::round<f32>(shore.open[cast<usize>(second_way) * cells + index]),
+                    cast::round<f32>(shore.open[cast<usize>(second_other) * cells + index]), second_share) / 255.0;
+            }
+            calm.first[index] = cast::truncate<u8>(cast::truncate<u32>((first.max(water::shore::swell_left) * by_depth * 255.0 + 0.5).clamp(0.0, 255.0)));
+            calm.second[index] = cast::truncate<u8>(cast::truncate<u32>((second.max(water::shore::wind_left) * others_by_depth * 255.0 + 0.5).clamp(0.0, 255.0)));
+            calm.depth[index] = cast::truncate<u8>(cast::truncate<u32>(
+                (std::math::sqrt((shore.depth[index].max(felt[index]) / water::shore::deep).clamp(0.0, 1.0)) * 255.0 + 0.5).clamp(0.0, 255.0)));
+            if (calm.wall.length() >= cells * 4) {
+                calm.wall[index * 4 + 3] = cast::truncate<u8>(cast::truncate<u32>(
+                    (std::math::sqrt((shore.depth[index].max(felt_by_others[index]) / water::shore::deep).clamp(0.0, 1.0)) * 255.0 + 0.5).clamp(0.0, 255.0)));
+            }
+        }
+
+        // How far behind the open sea's the waves run, and the slope of that: for the first waves and for the others,
+        // each read between the two ways it runs between and between the short and the long waves by its length (by
+        // how many times longer: a wave twice as long feels the ground twice as deep)
+        usize lag_side = cast<usize>(shore.lag_side);
+        usize lag_cells = lag_side * lag_side;
+        if (lag_side < 2 || shore.lag.length() < lag_cells * cast<usize>(water::shore::ways) * cast<usize>(water::shore::lengths))
+            return calm;
+        calm.lag_side = shore.lag_side;
+        calm.lag.resize(lag_cells * 4, 0);
+        calm.turn.resize(lag_cells * 4, 128);
+        mut std::darray<f32> behind = default;
+        behind.resize(lag_cells, 0.0);
+        f32 lag_cell = shore.half_size * 2.0 / cast::round<f32>(lag_side);
+        f32 between_lengths = std::math::log(water::shore::long_waves / water::shore::short_waves);
+        std::array<(bool, u32, u32, f32, f32), 2> groups = [(has_first, first_way, first_other, first_share, first_length),
+            (has_second, second_way, second_other, second_share, second_length)];
+        mut usize group = 0;
+        for ((bool has, u32 way, u32 other, f32 of_other, f32 length) : groups) {
+            if (has) {
+                f32 of_long = (std::math::log(length.max(0.1) / water::shore::short_waves) / between_lengths).clamp(0.0, 1.0);
+                usize in_way = cast<usize>(way) * cast<usize>(water::shore::lengths) * lag_cells;
+                usize in_other = cast<usize>(other) * cast<usize>(water::shore::lengths) * lag_cells;
+                for (usize index : 0..lag_cells) {
+                    f32 this_way = std::math::lerp(cast::round<f32>(shore.lag[in_way + index]), cast::round<f32>(shore.lag[in_way + lag_cells + index]), of_long);
+                    f32 that_way = std::math::lerp(cast::round<f32>(shore.lag[in_other + index]), cast::round<f32>(shore.lag[in_other + lag_cells + index]),
+                        of_long);
+                    f32 steps = std::math::lerp(this_way, that_way, of_other);
+                    u32 whole = cast::truncate<u32>((steps + 0.5).clamp(0.0, 65535.0));
+                    calm.lag[index * 4 + group * 2] = cast::truncate<u8>(whole >> 8);
+                    calm.lag[index * 4 + group * 2 + 1] = cast::truncate<u8>(whole & 255);
+                    behind[index] = cast::round<f32>(whole) / cast::round<f32>(GLT::render::lag_steps);
+                }
+                // the slope, from the cells to both sides (at the square's edge from the cell itself and the one inside)
+                f32 per_slope = 127.0 / cast::round<f32>(GLT::render::most_turn);
+                for (usize row : 0..lag_side) {
+                    for (usize column : 0..lag_side) {
+                        usize index = row * lag_side + column;
+                        usize left = if (column > 0) { index - 1 } else { index };
+                        usize right = if (column + 1 < lag_side) { index + 1 } else { index };
+                        usize up = if (row > 0) { index - lag_side } else { index };
+                        usize down = if (row + 1 < lag_side) { index + lag_side } else { index };
+                        f32 along_x = (behind[right] - behind[left]) / (lag_cell * cast::round<f32>(right - left));
+                        f32 along_z = (behind[down] - behind[up]) / (lag_cell * cast::round<f32>((down - up) / lag_side));
+                        calm.turn[index * 4 + group * 2] = cast::truncate<u8>(cast::truncate<u32>((128.0 + along_x * per_slope + 0.5).clamp(1.0, 255.0)));
+                        calm.turn[index * 4 + group * 2 + 1] = cast::truncate<u8>(cast::truncate<u32>((128.0 + along_z * per_slope + 0.5).clamp(1.0, 255.0)));
+                    }
+                }
+            }
+            group += 1;
+        }
+        return calm;
+    }
+
+
+    std::image::rgba8 picture(water::shore::map& shore, GLT::render::water_calm& calm, std::math::vec2 first_towards, std::math::vec2 second_towards) {
+
+        usize cells = cast<usize>(shore.side) * cast<usize>(shore.side);
+        mut std::image::rgba8 image = std::image::rgba8::filled(shore.side, shore.side, 255, 255, 255, 255);
+        if (shore.open.length() < cells * cast<usize>(water::shore::ways) || calm.depth.length() < cells)
+            return image;
+        (u32 first_way, u32 first_other, f32 first_share) = water::shore::ways_of(first_towards);
+        (u32 second_way, u32 second_other, f32 second_share) = water::shore::ways_of(second_towards);
+        bool has_first = std::math::length(first_towards) > 1.0e-6;
+        bool has_second = std::math::length(second_towards) > 1.0e-6;
+        for (usize index : 0..cells) {
+            mut f32 first = 255.0;
+            mut f32 second = 255.0;
+            if (has_first) {
+                first = std::math::lerp(cast::round<f32>(shore.open[cast<usize>(first_way) * cells + index]),
+                    cast::round<f32>(shore.open[cast<usize>(first_other) * cells + index]), first_share);
+            }
+            if (has_second) {
+                second = std::math::lerp(cast::round<f32>(shore.open[cast<usize>(second_way) * cells + index]),
+                    cast::round<f32>(shore.open[cast<usize>(second_other) * cells + index]), second_share);
+            }
+            image.pixels[index * 4] = cast::truncate<u8>(cast::truncate<u32>((first.max(water::shore::swell_left * 255.0) + 0.5).clamp(0.0, 255.0)));
+            image.pixels[index * 4 + 1] = cast::truncate<u8>(cast::truncate<u32>((second.max(water::shore::wind_left * 255.0) + 0.5).clamp(0.0, 255.0)));
+            image.pixels[index * 4 + 2] = calm.depth[index];
+            image.pixels[index * 4 + 3] = cast::truncate<u8>(cast::truncate<u32>(
+                ((shore.distance[index] / water::shore::far) * 255.0 + 0.5).clamp(0.0, 255.0)));
+        }
+        return image;
+    }
+}

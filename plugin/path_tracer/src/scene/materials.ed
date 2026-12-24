@@ -111,7 +111,8 @@ namespace path_tracer {
             std::string opacity_text = path_tracer::compose_hit(defines, material,
                 std::embed_text("../../shader/opacity.rahit"), "path_tracer/opacity.rahit");
             radiance_hit = std::some(path_tracer::compile_text(g, mut c, opacity_text.as_str(), name, shaders::stage::any_hit)?);
-            std::string shadow_text = path_tracer::compose_hit(defines, material,
+            // (SHADOW_RAY: a material that works much for its look can leave that out where only its shadow is asked for)
+            std::string shadow_text = path_tracer::compose_hit(std::format(f"{defines}#define SHADOW_RAY 1\n").as_str(), material,
                 std::embed_text("../../shader/shadow.rahit"), "path_tracer/shadow.rahit");
             shadow_hit = std::some(path_tracer::compile_text(g, mut c, shadow_text.as_str(), name, shaders::stage::any_hit)?);
         }
@@ -247,6 +248,24 @@ namespace path_tracer {
         mut path_tracer::render_state& s, mut path_tracer::instance_context& ctx,
         GLT::render::texture_data& t, mut bool& uploaded) {
 
+        // a render feature's texture: its image in place of the texel the library has under its name
+        for (usize i : 0..s.published.length()) {
+            if (s.published[i].name.as_str() != t.name()) { continue; }
+            for (mut path_tracer::feature_image& known : s.feature_images) {
+                if (known.name.as_str() != t.name()) { continue; }
+                if (known.view != s.published[i].view || known.generation != s.published[i].generation) {
+                    s.table.remove_sampled_image(known.index);
+                    known.index = s.table.add_sampled_image(s.published[i].view);
+                    known.view = s.published[i].view;
+                    known.generation = s.published[i].generation;
+                }
+                return std::ok(known.index);
+            }
+            u32 index = s.table.add_sampled_image(s.published[i].view);
+            s.feature_images.push(path_tracer::feature_image{ .name = s.published[i].name.clone(), .view = s.published[i].view,
+                .generation = s.published[i].generation, .index = index });
+            return std::ok(index);
+        }
         match (s.textures.get_mut(t.serial())) {
             std::some(found) => {
                 found.used = ctx.frame;
@@ -350,15 +369,17 @@ namespace path_tracer {
         std::option<std::shared_ptr<GLT::render::material_instance>> wanted, u32 size) {
 
         s.background_active = false;
+        s.sky_lights = false;
         std::shared_ptr<GLT::render::material_instance> chosen = match (move wanted) {
             std::some(m) => move m,
             std::none => return std::ok(),
         };
         GLT::render::material_instance& m = *chosen;
         if (m.broken()) { return std::ok(); }   // the library says what is wrong with it
-        if (m.settings().domain != GLT::render::material_domain::background) {
+        bool sky = m.settings().domain == GLT::render::material_domain::sky;
+        if (m.settings().domain == GLT::render::material_domain::surface) {
             ctx.reports.report(m.base().name(), m.base().serial(), "path_tracer",
-                "isn't a background material (domain = background): the environment's background stays black");
+                "isn't a background or sky material (domain = background or sky): the environment's background stays black");
             return std::ok();
         }
         // the pipeline of its variant, compiled the first time
@@ -376,7 +397,7 @@ namespace path_tracer {
                     vk::set_layout<GLT::platform::vulkan> made_set = vk::set_layout<GLT::platform::vulkan>::make(g, bindings.as_span())?;
                     std::array<u64, 2> sets = [s.table.layout(), made_set.handle()];
                     s.background_layout = std::some(vk::pipeline_layout<GLT::platform::vulkan>::make(g, sets.as_span(),
-                        cast::truncate<u32>(std::size_of<path_tracer::background_constants>()))?);
+                        cast::truncate<u32>(std::size_of<GLT::render::background_constants>()))?);
                     s.background_set = std::some(move made_set);
                 }
                 mut std::string source = std::string::from(path_tracer::shader_header);
@@ -416,7 +437,11 @@ namespace path_tracer {
         for (u8 b : block) { key = std::stable_hash::step(key, cast<u64>(b)); }
         key = std::stable_hash::step(key, cast<u64>(side));
         s.background_active = true;
-        if (key == s.background_key && !s.background_pending) { return std::ok(); }
+        s.sky_lights = sky;
+        if (key == s.background_key && !s.background_pending) {
+            s.background_pending = sky;     // drawn every frame
+            return std::ok();
+        }
         // a cube of that size (a new one when the size changes)
         bool fits = match (s.background_cube) {
             std::some(cube) => cube.desc().width == side,
@@ -697,8 +722,10 @@ namespace path_tracer {
                     | if (s.variant_any_hit[v]) { vk::VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR }
                       else { vk::VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR });
                 // (the caustics map's rays from the sun see only what may let light through, another renderer's lighting
-                // only the rest: the masks' bits)
-                u8 mask = cast::truncate<u8>(if (s.variant_refracts[v]) { path_tracer::instance_mask_refracts } else { path_tracer::instance_mask_opaque });
+                // only the rest, a render feature's scene view nothing blended either: the masks' bits)
+                u8 mask = cast::truncate<u8>(if (s.variant_refracts[v]) { path_tracer::instance_mask_refracts }
+                    else if ((flags & path_tracer::instance_blended) != 0) { path_tracer::instance_mask_blended }
+                    else { path_tracer::instance_mask_opaque });
                 s.structure_instances.push(vk::structure_instance::make(placed_rows, structure, index, mask,
                     path_tracer::variant_hit_base + cast::truncate<u32>(v) * path_tracer::ray_types, instance_flags));
                 s.triangles += cast<u64>(triangles);

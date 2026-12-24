@@ -29,6 +29,11 @@ namespace water {
     // ripples only the normals show
     compile_time u32 wave_count = 22;
 
+    // The water must be this many times as deep as the sea's higher waves stand over it (water::sea::usual), or the
+    // waves have to give way: a wave breaks when it is 0.78 of the depth high from trough to crest. For the ocean's
+    // shore (src/shore), the material and the renderer's volume
+    compile_time f32 shore_room = 2.6;
+
     // Of the waves, the swell's (when there is a swell)
     compile_time u32 swell_count = 3;
 
@@ -40,6 +45,13 @@ namespace water {
     compile_time u32 wind_count_alone = 16;
 
     compile_time u32 ripple_count = 16;
+
+    // The waves that focus the sun's light on what is under the water (a renderer's caustics): many more than the
+    // surface's own, from `longest_lens` down to `shortest_lens` meters, every way around the wind. A few waves a
+    // length make a ruled pattern of light; the sea's is a net with no two meshes alike
+    compile_time u32 lens_count = 64;
+    compile_time f64 longest_lens = 24.0;
+    compile_time f64 shortest_lens = 0.08;
 
     compile_time f64 gravity = 9.81;
 
@@ -100,10 +112,17 @@ namespace water {
 
         std::darray<water::wave>                    waves = default;        // move the surface
         std::darray<water::wave>                    ripples = default;      // only the normals
+        std::darray<water::wave>                    lenses = default;       // only the caustics (lens_count, the longest first)
         std::darray<water::breaker>                 breakers = default;     // the trains that break
         f32                                         breaking = 0.0;         // the share of their groups that do
         f32                                         chop = 0.0;             // how far crests lean: a wave's sideways move per meter of height
         f32                                         heights = 0.0;          // the waves' heights added up (the highest a crest can be)
+        f32                                         usual = 0.0;            // how high its higher waves stand over the level (m): 1.41
+                                                                            // times the root of the waves' heights squared and added up
+        u32                                         swell_waves = 0;        // how many of `waves`, the first ones, are the swell
+        // where the land leaves less of the waves (src/shore: the shares of the swell and of the others over the
+        // ocean's square; none: the open sea everywhere)
+        std::option<std::shared_ptr<GLT::render::water_calm>> calm = std::none;
         f32                                         peak_length = 0.0;      // m, the wavelength with the most energy
     }
 
@@ -141,12 +160,15 @@ namespace water {
         @std::ui::tooltip{ .text = "How far out the mesh shows the waves: cells across a ring (a multiple of 4, 16 to 256). A wave starts to rise a sixteenth of this many of its lengths from the camera (128: a 10 m wave from 80 m). Twice as far costs four times the triangles" }
         u32                                         resolution = 128;
         @std::ui::group{ .name = "Waves" }
+        @std::ui::tooltip{ .text = "In a world with a wind of its own (Wind on the world's entity, or weather) that wind makes the waves, and the two values below wait. Off: this ocean keeps its own wind" }
+        bool                                        follow_wind = true;
+        @std::ui::group{ .name = "Waves" }
         @std::ui::unit{ .text = "m/s" }
-        @std::ui::tooltip{ .text = "The wind making the waves, 10 m above the water" }
+        @std::ui::tooltip{ .text = "The wind making the waves, 10 m above the water (while the world has no wind)" }
         f32                                         wind_speed = 9.0;
         @std::ui::group{ .name = "Waves" }
         @std::ui::unit{ .text = "deg" }
-        @std::ui::tooltip{ .text = "Where the wind blows to, from +x towards +z" }
+        @std::ui::tooltip{ .text = "Where the wind blows to, from +x towards +z (while the world has no wind)" }
         f32                                         wind_direction = 30.0;
         @std::ui::group{ .name = "Waves" }
         @std::ui::unit{ .text = "km" }
@@ -182,6 +204,12 @@ namespace water {
         @std::ui::range{ .min = 0.0, .max = 12.0 }
         @std::ui::tooltip{ .text = "How high the breaking waves stand at a group's top, crest to trough (they are about nine times as long)" }
         f32                                         breaker_height = 1.6;
+
+        @std::ui::group{ .name = "Waves" }
+        @std::ui::range{ .min = 0.0, .max = 3.0 }
+        @std::ui::step{ .value = 0.05 }
+        @std::ui::tooltip{ .text = "How far the waves carry on where the water gets too shallow for them, and over the land: at 1 a swell reaches a steep shore nearly whole and washes over what is lower than its crests, at 2 twice as far (0: the waves give way with the water's own depth and the waterline stays where it is)" }
+        f32                                         run_up = 1.0;
 
         @std::ui::group{ .name = "Waves" }
         @std::ui::step{ .value = 0.01 }
@@ -234,6 +262,46 @@ namespace water {
         @std::ui::tooltip{ .text = "How bright the light the waves focus on what is under the water is" }
         f32                                         caustics = 1.0;
 
+        @std::ui::group{ .name = "Splashes" }
+        @std::ui::tooltip{ .text = "What moves in this water makes waves, foam and spray by itself: a wake, the ring and the crown of a splash, white water at walls. Off: the water is left alone, and that part costs nothing" }
+        bool                                        stirred = true;
+        @std::ui::group{ .name = "Splashes" }
+        @std::ui::range{ .min = 0.0, .max = 4.0 }
+        @std::ui::step{ .value = 0.05 }
+        @std::ui::tooltip{ .text = "How much water a body throws up when it hits the sea (0: none). A body's own Stirring component scales it once more" }
+        f32                                         splashing = 1.0;
+        @std::ui::group{ .name = "Splashes" }
+        @std::ui::unit{ .text = "m/s" }
+        @std::ui::range{ .min = 0.2, .max = 12.0 }
+        @std::ui::step{ .value = 0.1 }
+        @std::ui::tooltip{ .text = "How fast a body has to meet the water before any of it is thrown up: all of its speed up and down, a quarter of its speed along the water. Lower: a boat throws spray at every wave" }
+        f32                                         splash_from = 1.8;
+        @std::ui::group{ .name = "Splashes" }
+        @std::ui::range{ .min = 0.25, .max = 3.0 }
+        @std::ui::step{ .value = 0.05 }
+        @std::ui::tooltip{ .text = "How hard the water is thrown: higher flies higher and further" }
+        f32                                         splash_force = 1.0;
+        @std::ui::group{ .name = "Splashes" }
+        @std::ui::range{ .min = 0.25, .max = 4.0 }
+        @std::ui::step{ .value = 0.05 }
+        @std::ui::tooltip{ .text = "How big the spray's drops and its mist are" }
+        f32                                         drop_size = 1.0;
+        @std::ui::group{ .name = "Splashes" }
+        @std::ui::range{ .min = 0.0, .max = 4.0 }
+        @std::ui::step{ .value = 0.05 }
+        @std::ui::tooltip{ .text = "How much spray the sea itself throws up where it hits walls, rocks and steep shores (0: none)" }
+        f32                                         wall_splashing = 1.0;
+        @std::ui::group{ .name = "Splashes" }
+        @std::ui::range{ .min = 0.0, .max = 3.0 }
+        @std::ui::step{ .value = 0.05 }
+        @std::ui::tooltip{ .text = "How high the waves are that bodies make: a boat's wake, the ring around a splash" }
+        f32                                         body_waves = 1.0;
+        @std::ui::group{ .name = "Splashes" }
+        @std::ui::range{ .min = 0.0, .max = 3.0 }
+        @std::ui::step{ .value = 0.05 }
+        @std::ui::tooltip{ .text = "How much white water bodies leave where they hit the sea or churn through it" }
+        f32                                         body_foam = 1.0;
+
         bool operator==(water::ocean& other) = default;
     }
 
@@ -254,6 +322,10 @@ namespace water {
 
     // The waves of `o`'s wind and water (the same ocean always gives the same waves)
     water::sea sea_of(water::ocean& o);
+
+    // What `s`'s waves come to with their heights as they are: how far its crests lean (`choppiness` of what would fold
+    // them over), its heights added up and its usual height
+    void measure(mut water::sea& s, f32 choppiness);
 
     // Whether `a` and `b` make the same waves (everything sea_of reads)
     bool same_waves(water::ocean& a, water::ocean& b);
@@ -277,6 +349,14 @@ namespace water {
 
     // The wind sea's energy at `omega` (JONSWAP, m²·s) for wind `speed` (m/s) over `fetch` meters
     f64 spectrum(f64 omega, f64 speed, f64 fetch);
+
+    // Where the waves `first` up to (not with) `last` of `s` run to together, on (x, z): each wave's way counted by its
+    // height squared. Zero when none of them has a height
+    std::math::vec2 towards(water::sea& s, usize first, usize last);
+
+    // How long the waves `first` up to (not with) `last` of `s` are together (m): each wave's length counted by its
+    // height squared. 0 when none of them has a height
+    f32 length_of(water::sea& s, usize first, usize last);
 
     // The surface over the world point (x, z) after `seconds` of the waves' time (the plugin's clock times the ocean's
     // speed), relative to the water level: the waves' points are found that end up over (x, z)

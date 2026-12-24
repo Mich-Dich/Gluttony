@@ -28,6 +28,12 @@ namespace path_tracer {
     std::result<path_tracer::gpu_mesh, std::string> make_mesh(vk::device<GLT::platform::vulkan>& g,
         GLT::render::geometry_data& data, u64 serial);
 
+    // make_mesh's two halves: a geometry's vertices as the shaders read them, which takes any thread a few tens of
+    // milliseconds for a terrain tile, and those on the GPU
+    std::result<path_tracer::mesh_data, std::string> read_mesh(GLT::render::geometry_data& data);
+    std::result<path_tracer::gpu_mesh, std::string> upload_mesh(vk::device<GLT::platform::vulkan>& g, path_tracer::mesh_data& read,
+        u64 serial);
+
 
     // Records building the structures of the meshes in s.unbuilt into `command_buffer` (scratch from the slot's buffer,
     // grown when needed), a barrier after them, and the query of their compacted sizes

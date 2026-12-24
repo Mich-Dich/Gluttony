@@ -1,0 +1,210 @@
+
+import std;
+import engine::inspect::marks;
+import engine::inspect::registry;
+import engine::render::scene;
+import almanac;
+import weather;
+import air;
+import fall;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The sky of a world: the component sky::day (day, hour, place, the planet and its star) and, with sky::weather, what they do to the
+// world every pass (sky::update):
+//
+//     the first directional light     becomes the sun, and the moon when the sun is down: where it is, its colour and strength
+//     the surroundings                the sky material "sky:atmosphere" and the weather's haze as fog
+//                                     (GLT::render::forced_environment: the world's own environment stays as it is)
+//     the wind                        the weather's (GLT::wind::forced), when the world has a sky::weather
+//     rain and snow                   entities around the camera that show them (src/fall)
+//
+// Game code changes the two components (or reads sky::now): `world.get_mut<sky::weather>(e).preset = ...`. Script graphs
+// do it with Set component. How the sky looks is the render feature's and the material's (src/feature, shader/)
+
+namespace sky {
+
+    // CONSTANTS =======================================================================================================
+
+    // The plugin's sky material (shader/atmosphere.material)
+    compile_time std::static_str material_name = "sky:atmosphere";
+
+    // How bright a moonlit thing is of a sunlit one: far more than in nature (1 in 400000), so a night can be played
+    compile_time f32 moon_share = 0.006;
+
+    // COMPONENTS ======================================================================================================
+
+    // The sky over a world, on any entity (the first found counts; it is the whole world's, wherever the entity is): which
+    // day and hour it is, where on the planet, and what planet around what star (the Earth and the sun, as it is made). The
+    // first directional light of the world becomes its sun
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "sky.day" }
+    @GLT::inspect::label{ .text = "Sky" }
+    struct day {
+
+        @std::ui::group{ .name = "Time" }
+        @std::ui::label{ .text = "Hour" }
+        @std::ui::range{ .min = 0.0, .max = 24.0 }
+        @std::ui::tooltip{ .text = "The hour of the day by the sun: it stands highest at 12" }
+        f32                                         time = 10.0;
+        @std::ui::group{ .name = "Time" }
+        @std::ui::label{ .text = "Day of the year" }
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::tooltip{ .text = "On the Earth 1: January 1st, 80: spring begins, 172: midsummer, 355: midwinter (in the north). A year of another length: the same shares of it" }
+        u32                                         date = 172;
+        @std::ui::group{ .name = "Time" }
+        @std::ui::label{ .text = "Day length" }
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::unit{ .text = "min" }
+        @std::ui::tooltip{ .text = "Minutes a whole day takes while the game runs (0: time stands still, 1440: as in nature)" }
+        f32                                         day_length = 0.0;
+
+        @std::ui::group{ .name = "Place" }
+        @std::ui::range{ .min = -90.0, .max = 90.0 }
+        @std::ui::unit{ .text = "deg" }
+        @std::ui::tooltip{ .text = "0: the equator, 50: middle Europe, 90: the north pole. It decides how high the sun gets" }
+        f32                                         latitude = 45.0;
+        @std::ui::group{ .name = "Place" }
+        @std::ui::unit{ .text = "deg" }
+        @std::ui::tooltip{ .text = "Where north is: 0 is -z, 90 is +x" }
+        f32                                         north = 0.0;
+        @std::ui::group{ .name = "Place" }
+        @std::ui::label{ .text = "Ground" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "The height of the ground or the sea: the air is thickest there" }
+        f32                                         ground = 0.0;
+
+        @std::ui::group{ .name = "Planet" }
+        @std::ui::label{ .text = "Axis tilt" }
+        @std::ui::range{ .min = 0.0, .max = 180.0 }
+        @std::ui::unit{ .text = "deg" }
+        @std::ui::tooltip{ .text = "How far the planet's axis leans: it makes the seasons. 0: none, 23.4: the Earth, 98: Uranus, which rolls along" }
+        f32                                         tilt = 23.44;
+        @std::ui::group{ .name = "Orbit" }
+        @std::ui::label{ .text = "Days in a year" }
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::tooltip{ .text = "How many days the planet takes around its star" }
+        u32                                         year = 365;
+        @std::ui::group{ .name = "Orbit" }
+        @std::ui::label{ .text = "Near end" }
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::unit{ .text = "M km" }
+        @std::ui::tooltip{ .text = "How far the star is at the orbit's closest point, in million km. The Earth: 147.1. The same as the far end: a circle, the star always looks as large" }
+        f32                                         nearest = 147.1;
+        @std::ui::group{ .name = "Orbit" }
+        @std::ui::label{ .text = "Far end" }
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::unit{ .text = "M km" }
+        @std::ui::tooltip{ .text = "How far the star is at the orbit's farthest point, in million km. The Earth: 152.1. Three times the near end: the star grows to three times its size and shrinks again over the year" }
+        f32                                         farthest = 152.1;
+        @std::ui::group{ .name = "Orbit" }
+        @std::ui::label{ .text = "Nearest on day" }
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::tooltip{ .text = "The day of the year the planet is closest to its star (the Earth: 3). It is farthest half a year later" }
+        u32                                         nearest_day = 3;
+
+        @std::ui::group{ .name = "Star" }
+        @std::ui::label{ .text = "Size" }
+        @std::ui::step{ .value = 0.05 }
+        @std::ui::unit{ .text = "suns" }
+        @std::ui::tooltip{ .text = "The star's width in widths of our sun: how large it looks follows from this and the distance" }
+        f32                                         star_size = 1.0;
+        @std::ui::group{ .name = "Star" }
+        @std::ui::label{ .text = "Colour" }
+        @std::ui::tooltip{ .text = "The colour of its light before the air: white is our sun, orange a small cool star, light blue a hot one. The sky takes it on" }
+        std::math::vec3                             star_color = std::math::vec3::make(1.0, 1.0, 1.0);
+        @std::ui::group{ .name = "Star" }
+        @std::ui::label{ .text = "Sunlight" }
+        @std::ui::step{ .value = 0.1 }
+        @std::ui::tooltip{ .text = "How strong the star is at the Earth's distance (149.6 million km), before the air (a directional light's intensity). The sky's light follows it" }
+        f32                                         sunlight = 5.0;
+        @std::ui::group{ .name = "Star" }
+        @std::ui::label{ .text = "Dimmer far away" }
+        @std::ui::tooltip{ .text = "Twice as far from the star, a quarter of its light. Off: the distance only changes how large it looks" }
+        bool                                        dims = true;
+
+        @std::ui::group{ .name = "Moon and stars" }
+        @std::ui::label{ .text = "Moonlight" }
+        @std::ui::range{ .min = 0.0, .max = 10.0 }
+        @std::ui::tooltip{ .text = "Times the moon's light (1: a full moon one can see by)" }
+        f32                                         moonlight = 1.0;
+        @std::ui::group{ .name = "Moon and stars" }
+        @std::ui::label{ .text = "Moon's size" }
+        @std::ui::range{ .min = 0.0, .max = 30.0 }
+        @std::ui::unit{ .text = "deg" }
+        @std::ui::tooltip{ .text = "How large the moon looks (0.52: ours, 0: there is none to see)" }
+        f32                                         moon_size = 0.52;
+        @std::ui::group{ .name = "Moon and stars" }
+        @std::ui::label{ .text = "Moon's month" }
+        @std::ui::step{ .value = 0.1 }
+        @std::ui::unit{ .text = "days" }
+        @std::ui::tooltip{ .text = "Days from one new moon to the next" }
+        f32                                         moon_month = 29.53;
+        @std::ui::group{ .name = "Moon and stars" }
+        @std::ui::label{ .text = "Moon's age" }
+        @std::ui::step{ .value = 0.5 }
+        @std::ui::unit{ .text = "days" }
+        @std::ui::tooltip{ .text = "Days since the last new moon when the year began: it moves the full moons through the year" }
+        f32                                         moon_age = 21.5;
+        @std::ui::group{ .name = "Moon and stars" }
+        @std::ui::range{ .min = 0.0, .max = 5.0 }
+        @std::ui::tooltip{ .text = "How bright the stars are (0: none)" }
+        f32                                         stars = 1.0;
+
+        @std::ui::group{ .name = "World" }
+        @std::ui::label{ .text = "Turns the light" }
+        @std::ui::tooltip{ .text = "The world's first directional light is the sun, and the moon at night. Off: the light stays as it is" }
+        bool                                        turns_light = true;
+        @std::ui::group{ .name = "World" }
+        @std::ui::label{ .text = "Draws the sky" }
+        @std::ui::tooltip{ .text = "The world shows this sky and its haze in place of the Environment's sky and fog (which stay as they are)" }
+        bool                                        draws = true;
+    }
+
+    // RESOURCES =======================================================================================================
+
+    // The sky of a world as it is this pass (sky::update makes it; none: the world has no sky::day)
+    @std::ecs::resource
+    struct now {
+
+        sky::almanac::heavens                       heavens = default;
+        sky::conditions                             weather = default;
+        sky::air::haze                              haze = default;
+        sky::falling                                fall = default;
+        f64                                         hours = 0.0;            // since the first day's start: the clock
+        f32                                         ground = 0.0;           // m
+        f32                                         sunlight = 0.0;         // before the air
+        f32                                         moonlight = 0.0;
+        std::math::vec3                             star_color = std::math::vec3::make(1.0, 1.0, 1.0);
+        f32                                         moon_size = 0.52;       // degrees
+        f32                                         stars = 0.0;
+        // for sky::update: what it wrote last, to tell what somebody else changed
+        f32                                         wrote_time = -1.0;
+        u32                                         wrote_date = 0;
+        sky::weather_preset                         wrote_preset = sky::weather_preset::custom;
+        sky::weather_blend                          blend = default;
+        bool                                        made_wind = false;
+        bool                                        made_surroundings = false;
+        bool                                        told_no_sun = false;
+    }
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers the component types of this module in `world`
+    void register_sky(mut std::ecs::world& world);
+
+    // One pass of `world`'s sky, `seconds` after the last. `running`: the game runs, so the clock does (the editor's
+    // world keeps its hour) and the weather changes as slowly as it says. `edited`: it is an editor's world, which shows
+    // the weather only when that is to be shown while editing. Without a sky::day the world gets its own surroundings back,
+    // without a sky::weather its own wind
+    void update(mut std::ecs::world& world, f32 seconds, bool running, bool edited);
+
+    // The light of the sun or the moon at the camera, whichever is up (black: neither): from where, and rgb
+    (std::math::vec3, std::math::vec3) light_of(sky::now& n);
+
+    // The world as it is without its sky: takes away what sky::update set
+    void leave(mut std::ecs::world& world);
+
+}

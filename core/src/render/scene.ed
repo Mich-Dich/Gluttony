@@ -125,6 +125,19 @@ namespace GLT::render {
     }
 
 
+    std::option<GLT::render::environment> environment_now(mut std::ecs::world& world) {
+
+        if (world.has_resource<GLT::render::forced_environment>()) {
+            return std::some(world.resource<GLT::render::forced_environment>().surroundings.clone());
+        }
+        mut std::option<GLT::render::environment> found = std::none;
+        world.each([mut &found](std::ecs::entity e, GLT::render::environment& env) {
+            if (found.is_none()) { found = std::some(env.clone()); }
+        });
+        return found;
+    }
+
+
     void register_components(mut std::ecs::world& world) {
 
         world.register_component<GLT::render::geometry>();

@@ -30,10 +30,16 @@ ctx.events.poster().post(GLT::audio::stop_sounds{ .sound = std::string::from("mu
 - A sound changed on disk is reloaded by the asset registry. Voices that are playing go on with the old samples; the next start plays the new ones.
 - Streamed sounds play at their own pitch: a stream can't change it. A streamed sound loops between its file's own loop points, or over the whole sound. Loop points set in the import options reach a streamed sound only when it is kept as PCM; a streamed QOA sound loops whole, and one kept as the file's own bytes keeps the file's loop.
 
+## The wind
+
+In a world with a wind (`GLT::wind`) the wind at the camera is heard while the session runs: std's wind synth, its
+strength following the wind there, gusts included (silent under 1 m/s, as loud as it gets at 30 m/s). The wind's `sound`
+(0 to 1) says how loud; under water there is none. Walls don't shelter from it yet.
+
 `GLT_AUDIO_VERBOSE=1` prints what plays and how many voices play every second.
 
 ## Tests
 
 `edaxc test` here plays assets through the plugin's player into an offline mixer, with no sound card involved:
-playing, volume, stopping, streaming, reloading. `core`'s `sounds_test` checks the assets and `engine_factory_test`
+playing, volume, stopping, streaming, reloading, the wind. `core`'s `sounds_test` checks the assets and `engine_factory_test`
 checks the import.

@@ -8,7 +8,7 @@ This page is the introduction. The full explanation of every part lives in the w
 
 ## Highlights
 
-- **Plugin core:** the engine is a shared library (`libcore.so`) that the program and every plugin link, so a plugin calls the engine's functions and uses its state (`GLT::application`) as the engine does itself. The engine runs the plugins the project chose, activates them in phases and hands them a shared set of services (the asset registry, materials, input actions, inspectors). Some plugins fill a *target*, a part of the engine exactly one plugin provides (renderer, world, physics, audio, game loop); the rest are extensions, any number of them.
+- **Plugin core:** the engine is one program, `engine`, that every plugin links (Edax: `g.add_plugin_host`), so a plugin calls the engine's functions and uses its state (`GLT::application`) as the engine does itself. The engine runs the plugins the project chose, activates them in phases and hands them a shared set of services (the asset registry, materials, input actions, inspectors). Some plugins fill a *target*, a part of the engine exactly one plugin provides (renderer, world, physics, audio, game loop); the rest are extensions, any number of them.
 - **Assets:** meshes, textures, materials and instances are binary files of the project's content, kept by the Edax standard library's asset registry: ids that survive moves, references that keep assets loaded, hot reload. Images, models of every format assimp reads and text materials are imported into them.
 - **Sessions:** every playable instance has its own ECS world, events, clock and players. The editor edits one session and plays copies of it, several at once for multiplayer tests.
 - **Forward+ renderer:** clustered light culling, metallic-roughness shading, shadows (sun cascades, spot and point lights in one atlas), backgrounds drawn by materials (a sky gradient, or the space_sky pack's stars), automatic exposure, bloom and AgX tonemapping, a material system with GLSL surface functions, textures, instances and hot reload. It draws into a window or offscreen into the editor.
@@ -22,7 +22,7 @@ This page is the introduction. The full explanation of every part lives in the w
 
 | Folder | Content |
 |---|---|
-| `core/` | The engine, `libcore.so` (`src/`), and the small program that starts it (`src/entry_point.ed`): the application (starts and stops the systems), plugin system, sessions, input actions, render system, materials, world spaces |
+| `core/` | The engine, the program `engine` (`src/`, its entry point and the list of its modules in `src/entry_point.ed`): the application (starts and stops the systems), plugin system, sessions, input actions, render system, materials, world spaces |
 | `plugin/game_loop/` | The loop: it owns the pass, calls the engine's systems in its order and decides how often a pass runs (the pass limit) |
 | `plugin/editor/` | The editor, with the mesh editor (preview, checks, GPU statistics, optimizing) |
 | `plugin/forward_plus/` | The Forward+ renderer |
@@ -31,6 +31,7 @@ This page is the introduction. The full explanation of every part lives in the w
 | `plugin/assimp_factory/` | Imports models of every format assimp reads as meshes |
 | `plugin/mesh_optimizer/` | Mesh statistics, optimizing, simplification, meshlets and cluster hierarchies (meshoptimizer); the engine's mesh processing service |
 | `plugin/water/` | Squares of ocean with wind waves, waves that curl over and crash, boat wakes, presets (a storm among them) and the surface on the CPU for what floats |
+| `plugin/realistic_sky/` | Sun, moon and stars by date, hour and place, the light the air makes of them, and a weather that sets haze and wind |
 | `plugin/terrain/` | Procedural terrain from layered noise (a sea floor for now), with a height field collider |
 | `asset_pack/space_sky/` | Stars, a galactic band and nebulae as a background material (copy it into the engine's `asset_pack/` folder) |
 | `launcher/` | The launcher |
@@ -71,9 +72,9 @@ world = world/main.world                         # relative to content/; empty: 
 
 Asset packs go next to the plugins: `build/engine/debug/asset_pack/<pack>/` (copied there by hand from this repository's `asset_pack/`, or any other pack). The engine reads their `.material`, `.minst` and image files when it starts and again when one changes, and adds them to the material library as `<pack>:<path without the extension>`; nothing is copied into the project. The world's background is a material: the World's Environment says which one (`engine:sky` by default, `space_sky:starfield` with that pack).
 
-The engine reads the plugins in its `plugin` folder (`core/src/plugin_system/catalog`: the same code the launcher's plugin screen uses) and runs, for each target, the plugin the project names, else one it picks itself (the renderer with the highest priority, else the first by name), then every extension named and whatever they depend on. Plugins it doesn't run stay unloaded. A plugin says what it fills with `target` in its `GLT::api::plugin_info` (`""` for an extension). In the editor, a `.world` from Content dropped on the Scene (or double-clicked) opens in place of the open one.
+The engine reads the plugins in its `plugin` folder (`core/src/plugin_system/catalog`: the launcher's plugin screen asks the engine for the same list: `engine --list-plugins <file>`) and runs, for each target, the plugin the project names, else one it picks itself (the renderer with the highest priority, else the first by name), then every extension named and whatever they depend on. Plugins it doesn't run stay unloaded. A plugin says what it fills with `target` in its `GLT::api::plugin_info` (`""` for an extension). In the editor, a `.world` from Content dropped on the Scene (or double-clicked) opens in place of the open one.
 
-The launcher is built the same way from `launcher/`. `edaxc test` in `core/`, `plugin/world/`, `plugin/engine_factory/`, `plugin/assimp_factory/`, `plugin/mesh_optimizer/`, `plugin/water/` and `plugin/terrain/` runs the tests that need no window.
+The launcher is built the same way from `launcher/`. `edaxc test` in `core/`, `plugin/world/`, `plugin/engine_factory/`, `plugin/assimp_factory/`, `plugin/mesh_optimizer/`, `plugin/water/`, `plugin/realistic_sky/` and `plugin/terrain/` runs the tests that need no window.
 
 ## Documentation
 

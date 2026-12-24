@@ -1,0 +1,274 @@
+
+import std;
+import engine::game::clock;
+import engine::input::runtime;
+import engine::render::scene;
+import engine::wind::wind;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace screens {
+
+    // CONSTANTS =======================================================================================================
+
+    // Metres a second in a knot
+    private compile_time f32                            knot = 0.514444;
+
+    // How much of a new speed and of a new pass rate is taken each pass (the rest stays: the numbers don't flicker),
+    // and the speed above which a step is taken for a jump (a body set somewhere else), not for movement (m/s)
+    private compile_time f32                            smoothing = 0.2;
+    private compile_time f32                            jump_speed = 2000.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // A direction over the ground as a compass heading in degrees: 0 north (-z), 90 east (+x)
+    private f64 heading_of(f32 east, f32 south) {
+
+        if (east == 0.0 && south == 0.0) { return 0.0; }
+        f64 degrees = cast<f64>(cast<f32>(std::math::to_degrees(std::math::atan2(east, -south))));
+        return if (degrees < 0.0) { degrees + 360.0 } else { degrees };
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_screens(mut std::ecs::world& world) {
+
+        world.register_component<screens::screen>();
+        if (!world.has_resource<screens::values>()) { world.set_resource(screens::values{}); }
+        if (!world.has_resource<screens::spoken>()) { world.set_resource(screens::spoken{}); }
+        if (!world.has_resource<screens::memory>()) { world.set_resource(screens::memory{}); }
+    }
+
+
+    void set_text(mut std::ecs::world& world, std::str name, std::str text) {
+
+        if (!world.has_resource<screens::values>()) { world.set_resource(screens::values{}); }
+        world.resource_mut<screens::values>().set_text(name, text);
+    }
+
+
+    void set_number(mut std::ecs::world& world, std::str name, f64 number) {
+
+        if (!world.has_resource<screens::values>()) { world.set_resource(screens::values{}); }
+        world.resource_mut<screens::values>().set_number(name, number);
+    }
+
+
+    void show(mut std::ecs::world& world, std::ecs::entity on) {
+
+        bool hidden = match (world.find<screens::screen>(on)) {
+            std::some(found) => !found.shown,
+            std::none => false,
+        };
+        if (hidden) { world.get_mut<screens::screen>(on).shown = true; }
+    }
+
+
+    void hide(mut std::ecs::world& world, std::ecs::entity on) {
+
+        if (screens::is_shown(world, on)) { world.get_mut<screens::screen>(on).shown = false; }
+    }
+
+
+    bool is_shown(std::ecs::world& world, std::ecs::entity on) {
+
+        return match (world.find<screens::screen>(on)) {
+            std::some(found) => found.shown,
+            std::none => false,
+        };
+    }
+
+
+    bool happened(std::ecs::world& world, std::str action) {
+
+        if (!world.has_resource<screens::spoken>()) { return false; }
+        for (screens::said& one : world.resource<screens::spoken>().now) {
+            if (one.action.as_str() == action) { return true; }
+        }
+        return false;
+    }
+
+
+    std::darray<screens::said> all_said(std::ecs::world& world) {
+
+        if (!world.has_resource<screens::spoken>()) { return std::darray<screens::said>{}; }
+        return world.resource<screens::spoken>().now.clone();
+    }
+
+
+    bool update(mut std::ecs::world& world, f32 seconds) {
+
+        if (!world.has_resource<screens::spoken>() || !world.has_resource<GLT::game::session_clock>()) { return false; }
+        if (!world.resource<GLT::game::session_clock>().simulating) { return false; }
+        mut screens::memory kept = world.take_resource<screens::memory>().value_or(screens::memory{});
+
+        // what was said since the last pass: the plugin's own actions carried out, all of it for the game to ask about
+        mut bool quit = false;
+        {
+            std::darray<screens::said> heard = std::take(mut world.resource_mut<screens::spoken>().coming);
+            for (screens::said& one : heard) {
+                if (one.action.as_str() == screens::hide_action) { screens::hide(mut world, one.screen); }
+                if (one.action.as_str() == screens::quit_action) { quit = true; }
+            }
+            world.resource_mut<screens::spoken>().now = move heard;
+        }
+
+        // the screens an input action shows and hides (player 1's: the one whose keys the window has)
+        mut std::darray<std::ecs::entity> with_screens = default;
+        world.each([mut &with_screens](std::ecs::entity e, screens::screen& s) { with_screens.push(e); });
+        if (world.has_resource<GLT::input::players>()) {
+            for (std::ecs::entity e : with_screens) {
+                std::string toggle = world.get<screens::screen>(e).toggle.clone();
+                if (toggle.is_empty()) { continue; }
+                if (world.resource<GLT::input::players>().happened(0, toggle.as_str(), GLT::input::action_event::started)) {
+                    bool shown = world.get<screens::screen>(e).shown;
+                    world.get_mut<screens::screen>(e).shown = !shown;
+                }
+            }
+        }
+
+        // an exclusive screen takes the game's actions but the ones that hide such screens; a pausing one stops the game
+        mut bool exclusive = false;
+        mut bool pausing = false;
+        mut std::darray<std::string> still_allowed = default;
+        for (std::ecs::entity e : with_screens) {
+            screens::screen& s = world.get<screens::screen>(e);
+            if (!s.shown || s.widget.is_empty()) { continue; }
+            if (s.pauses) { pausing = true; }
+            if (s.input == screens::input_share::exclusive) {
+                exclusive = true;
+                if (!s.toggle.is_empty()) { still_allowed.push(s.toggle.clone()); }
+            }
+        }
+        if (world.has_resource<GLT::input::players>()) {
+            if (exclusive) {
+                world.resource_mut<GLT::input::players>().limit_to(0, still_allowed.as_span());
+                kept.limited = true;
+            } else if (kept.limited) {
+                world.resource_mut<GLT::input::players>().unlimit(0);
+                kept.limited = false;
+            }
+        }
+        if (pausing && !world.resource<GLT::game::session_clock>().paused) {
+            world.resource_mut<GLT::game::session_clock>().paused = true;
+            kept.paused = true;
+        } else if (!pausing && kept.paused) {
+            world.resource_mut<GLT::game::session_clock>().paused = false;
+            kept.paused = false;
+        }
+
+        // the plugin's own values
+        GLT::game::session_clock clock = world.resource<GLT::game::session_clock>();
+        if (seconds > 0.0) { kept.passes_a_second += (1.0 / seconds - kept.passes_a_second) * smoothing; }
+        mut std::option<std::math::mat4x3> player_place = std::none;
+        world.each([mut &player_place](std::ecs::entity e, GLT::input::possessed& p, GLT::render::transform& t) {
+            if (p.player == 0 && player_place.is_none()) { player_place = std::some(t.world); }
+        });
+        mut f64 heading = 0.0;
+        mut f64 height = 0.0;
+        match (player_place) {
+            std::some(place) => {
+                match (kept.player_at) {
+                    std::some(before) => {
+                        if (clock.running() && seconds > 0.0) {
+                            f32 moved = std::math::length(place.c3 - before) / seconds;
+                            if (moved < jump_speed) { kept.speed += (moved - kept.speed) * smoothing; }
+                        }
+                    },
+                    std::none => {},
+                }
+                kept.player_at = std::some(place.c3);
+                heading = screens::heading_of(-place.c2.x, -place.c2.z);
+                height = cast<f64>(place.c3.y);
+            },
+            std::none => {
+                kept.player_at = std::none;
+                kept.speed = 0.0;
+            },
+        }
+        mut f64 wind_speed = 0.0;
+        mut f64 wind_from = 0.0;
+        if (world.has_resource<GLT::wind::state>()) {
+            wind_speed = cast<f64>(world.resource<GLT::wind::state>().speed);
+            // (a wind is named by where it comes from, the opposite of where it blows to)
+            std::math::vec3 blows = GLT::wind::prevailing(world, 10.0);
+            wind_from = screens::heading_of(-blows.x, -blows.z);
+        }
+        {
+            mut screens::values& shown = world.resource_mut<screens::values>();
+            shown.set_number("game.time", std::math::floor(clock.elapsed));
+            shown.set_number("game.fps", std::math::round(cast<f64>(kept.passes_a_second)));
+            shown.set_number("game.paused", if (clock.paused) { 1.0 } else { 0.0 });
+            shown.set_number("player.speed", std::math::round(cast<f64>(kept.speed) * 10.0) / 10.0);
+            shown.set_number("player.knots", std::math::round(cast<f64>(kept.speed / knot) * 10.0) / 10.0);
+            shown.set_number("player.heading", std::math::round(heading));
+            shown.set_number("player.height", std::math::round(height * 10.0) / 10.0);
+            shown.set_number("wind.speed", std::math::round(wind_speed * 10.0) / 10.0);
+            shown.set_number("wind.heading", std::math::round(wind_from));
+        }
+        world.set_resource(move kept);
+        return quit;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct values {
+
+        void set_text(std::str name, std::str text) mut {
+
+            // a text that is a number counts as one: a bar fills by it, a widget is shown by it
+            match (text.trim().parse<f64>()) {
+                std::some(number) => {
+                    this.set_number(name, number);
+                    return;
+                },
+                std::none => {},
+            }
+            for (mut screens::value& known : list.as_mut_span()) {
+                if (known.name.as_str() != name) { continue; }
+                if (known.is_number || known.text.as_str() != text) {
+                    known.text = std::string::from(text);
+                    known.is_number = false;
+                    changes += 1;
+                }
+                return;
+            }
+            list.push(screens::value{ .name = std::string::from(name), .text = std::string::from(text) });
+            changes += 1;
+        }
+
+
+        void set_number(std::str name, f64 number) mut {
+
+            for (mut screens::value& known : list.as_mut_span()) {
+                if (known.name.as_str() != name) { continue; }
+                if (!known.is_number || known.number != number) {
+                    known.number = number;
+                    known.is_number = true;
+                    changes += 1;
+                }
+                return;
+            }
+            list.push(screens::value{ .name = std::string::from(name), .number = number, .is_number = true });
+            changes += 1;
+        }
+
+
+        std::option<screens::value&> find(std::str name) {
+
+            for (screens::value& known : list) {
+                if (known.name.as_str() == name) { return std::some(known); }
+            }
+            return std::none;
+        }
+    }
+
+}

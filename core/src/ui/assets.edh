@@ -1,0 +1,66 @@
+
+import std;
+import asset::templates;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The files a game's interface is made of, as assets: a widget file (.gwidget: a screen or a piece of one, read by
+// std::ui::retained::tree) and a design file (.gdesign: a palette and looks, read by std::ui::retained::design). Both
+// are text. The Content browser makes them from the templates here and the editor's widget and design windows change
+// them. A widget file can place other widget files in its widgets (`file = "ui/health_bar.gwidget";`): read_widget_file
+// fills those. Roadmap: docs/roadmap/ui.md
+namespace GLT::ui {
+
+    // CONSTANTS =======================================================================================================
+
+    // The extensions of a widget file and a design file, without the dot
+    compile_time std::static_str                    widget_extension = "gwidget";
+    compile_time std::static_str                    design_extension = "gdesign";
+
+    // How deep widget files are placed in each other: a file that places itself, directly or through others, ends here
+    compile_time usize                              max_placed_depth = 8;
+
+    // The image every project has without a file: the engine's logo (white on clear, so a tint colours it)
+    compile_time std::static_str                    logo_image = "logo";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The theme the engine's own design is made in: the look chosen for Gluttony's tools (style.cfg in the user's
+    // config folder, which the launcher and the editor write), the standard look without one. So the engine's loading
+    // screen has the colours the tools have. A project's own design never depends on it
+    std::ui::theme engine_theme();
+
+    // The engine's loading screen as a widget file: what a project without one of its own shows, and what the
+    // "Loading screen" template starts from
+    std::static_str engine_loading_screen();
+
+    // The widget file `named` (relative to `content`) as a tree, with the widget files placed in it filled; why not
+    // when it can't be read or used. A placed file that can't be used leaves its widget empty and is logged
+    std::result<std::ui::retained::tree, std::string> read_widget_file(std::str named, std::filesystem::path& content);
+
+    // Fills every widget of `screen` that names a widget file and isn't filled yet with that file's widgets (and the
+    // files those place, max_placed_depth deep), read from `content`. What can't be used is left empty; the result
+    // says why, one line per file ("ui/bar.gwidget: line 3: ...")
+    std::darray<std::string> place_widget_files(mut std::ui::retained::tree& screen, std::filesystem::path& content);
+
+    // The pixels of the image a widget calls `name`: the engine's logo for logo_image, else the PNG file `name`
+    // relative to `content`; why not when it can't be read
+    std::result<std::image::rgba8, std::string> read_image(std::str name, std::filesystem::path& content);
+
+    // The Content browser's templates for the interface: "Widget" (a small screen to start from), "Loading screen"
+    // (the engine's, to change) and "Design" (a palette and a look to start from)
+    void register_interface_templates(mut GLT::asset::template_registry& templates);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

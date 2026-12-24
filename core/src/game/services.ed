@@ -23,6 +23,9 @@ import animation::clip;
 import animation::animator;
 import animation::graph;
 import animation::ik;
+import wind::wind;
+import wind::force;
+import ui::assets;
 
 
 
@@ -83,6 +86,7 @@ namespace GLT::game {
             GLT::procmesh::register_graph_templates(mut out.templates);
             GLT::script::register_script_graph_templates(mut out.templates);
             GLT::input::register_input_templates(mut out.templates);
+            GLT::ui::register_interface_templates(mut out.templates);
             GLT::procmesh::register_builtin_nodes(mut out.generators);
             GLT::audio::register_sounds(mut out.assets);
             GLT::animation::register_animation(mut out.assets);
@@ -138,6 +142,7 @@ namespace GLT::game {
             GLT::inspect::register_component<GLT::render::camera>(mut out.inspectors);
             GLT::inspect::register_component<GLT::render::post_process>(mut out.inspectors);
             GLT::inspect::register_component<GLT::render::environment>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::wind::settings>(mut out.inspectors);
             GLT::inspect::register_managed_component<GLT::world::member>(mut out.inspectors);
             GLT::inspect::register_component<GLT::world::observer>(mut out.inspectors);
             GLT::inspect::register_component<GLT::world::region_grid>(mut out.inspectors);
@@ -173,6 +178,7 @@ namespace GLT::game {
             });
             GLT::inspect::register_component<GLT::physics::collider>(mut out.inspectors);
             GLT::inspect::register_component<GLT::physics::rigid_body>(mut out.inspectors);
+            GLT::inspect::register_component<GLT::wind::response>(mut out.inspectors);
             GLT::inspect::register_component_with<GLT::physics::joint>(mut out.inspectors, [](
                 std::any_mut scope_at, std::any_mut world_at, std::ecs::entity e) -> std::ui::edit {
 

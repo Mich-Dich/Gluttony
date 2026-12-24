@@ -40,6 +40,13 @@ namespace forward_plus {
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
+    // Whether the shader `name` is one of the forward pass's, which have a sky material's light bound (common.glsl)
+    private bool has_sky_light(std::str name) {
+
+        return name == "forward_plus/forward.frag" || name == "forward_plus/sky.frag" || name == "forward_plus/particle.vert";
+    }
+
+
     // The sphere around a skinned mesh posed by `rows` (three per joint): a skinned vertex is a weighted mean of the
     // vertex moved by each of its joints, so it lies in the box around every joint's copy of the rest box (`box`)
     private std::math::vec4 posed_sphere(std::math::aabb<f32> box, std::span<std::math::vec4> rows) {
@@ -81,6 +88,7 @@ namespace forward_plus {
         mut std::string source = std::string::from(forward_plus::shader_header);
         source.push_str(if (vertex) { "#define STAGE_VERTEX 1\n" } else { "#define STAGE_FRAGMENT 1\n" });
         source.push_str(defines);
+        if (forward_plus::has_sky_light(body_name)) { source.push_str("#define SKY_LIGHT_BOUND 1\n"); }
         forward_plus::append_file(mut source, "engine:contract", GLT::render::surface_contract().as_str());
         forward_plus::append_file(mut source, "forward_plus/common.glsl", std::embed_text("../../shader/common.glsl"));
         forward_plus::append_file(mut source, "forward_plus/textures.glsl", std::embed_text("../../shader/textures.glsl"));
@@ -189,6 +197,24 @@ namespace forward_plus {
         mut forward_plus::draw_context& ctx,
         GLT::render::texture_data& t, mut bool& uploaded) {
 
+        // a render feature's texture: its image in place of the texel the library has under its name
+        for (usize i : 0..s.published.length()) {
+            if (s.published[i].name.as_str() != t.name()) { continue; }
+            for (mut forward_plus::feature_image& known : s.feature_images) {
+                if (known.name.as_str() != t.name()) { continue; }
+                if (known.view != s.published[i].view || known.generation != s.published[i].generation) {
+                    s.table.remove_sampled_image(known.index);
+                    known.index = s.table.add_sampled_image(s.published[i].view);
+                    known.view = s.published[i].view;
+                    known.generation = s.published[i].generation;
+                }
+                return std::ok(known.index);
+            }
+            u32 index = s.table.add_sampled_image(s.published[i].view);
+            s.feature_images.push(forward_plus::feature_image{ .name = s.published[i].name.clone(), .view = s.published[i].view,
+                .generation = s.published[i].generation, .index = index });
+            return std::ok(index);
+        }
         match (s.textures.get_mut(t.serial())) {
             std::some(found) => {
                 found.used = ctx.frame;
@@ -300,9 +326,64 @@ namespace forward_plus {
         std::str name, shaders::stage stage) {
 
         mut std::string source = std::string::from(forward_plus::shader_header);
+        if (forward_plus::has_sky_light(name)) { source.push_str("#define SKY_LIGHT_BOUND 1\n"); }
+        forward_plus::append_file(mut source, "engine:contract", GLT::render::surface_contract().as_str());
         forward_plus::append_file(mut source, "forward_plus/common.glsl", std::embed_text("../../shader/common.glsl"));
         forward_plus::append_file(mut source, name, body);
         return forward_plus::compile_text(g, mut c, source.as_str(), name, stage);
+    }
+
+
+    // The pipeline that draws the sky with material `m`'s own code (shader/sky.frag), compiled the first time, is
+    // s.sky_pipeline then; false when it doesn't compile
+    private std::result<bool, std::string> ready_sky(vk::device<GLT::platform::vulkan>& g, mut forward_plus::render_state& s,
+        mut forward_plus::draw_context& ctx, GLT::render::material_instance& m) {
+
+        u64 id = m.shader_key();
+        match (s.sky_variant_of.get(id)) {
+            std::some(state) => match (state) {
+                forward_plus::variant_state::ready(i) => {
+                    s.sky_pipeline = i;
+                    return std::ok(true);
+                },
+                forward_plus::variant_state::failed => return std::ok(false),
+            },
+            std::none => {},
+        }
+        mut std::string source = std::string::from(forward_plus::shader_header);
+        source.push_str("#define STAGE_FRAGMENT 1\n#define SKY_LIGHT_BOUND 1\n");
+        source.push_str(s.device_defines.as_str());
+        source.push_str(m.defines().as_str());
+        forward_plus::append_file(mut source, "engine:contract", GLT::render::surface_contract().as_str());
+        forward_plus::append_file(mut source, "forward_plus/common.glsl", std::embed_text("../../shader/common.glsl"));
+        forward_plus::append_file(mut source, "forward_plus/textures.glsl", std::embed_text("../../shader/textures.glsl"));
+        source.push_str(m.glsl().as_str());
+        forward_plus::append_file(mut source, "forward_plus/sky.frag", std::embed_text("../../shader/sky.frag"));
+        std::str name = m.base().name();
+        match (forward_plus::compile_text(g, mut ctx.compiler, source.as_str(), name, shaders::stage::fragment)) {
+            std::ok(fragment) => {
+                mut vk::graphics_pipeline_desc desc = vk::graphics_pipeline_desc{
+                    .layout = s.draw_layout.handle(),
+                    .vertex = s.sky_vertex,
+                    .fragment = fragment.handle(),
+                    .depth_test = true,
+                    .depth_write = false,
+                    .depth_compare = vk::VK_COMPARE_OP_LESS_OR_EQUAL,
+                    .depth_format = forward_plus::depth_format
+                };
+                desc.add_color(forward_plus::hdr_format);
+                s.sky_pipelines.push(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, desc, 0)?);
+                s.sky_pipeline = s.sky_pipelines.length() - 1;
+                s.sky_variant_of.insert(id, forward_plus::variant_state::ready(s.sky_pipeline));
+                return std::ok(true);
+            },
+            std::error(message) => {
+                s.sky_variant_of.insert(id, forward_plus::variant_state::failed);
+                std::log::warn(f"forward+: sky {name} doesn't compile: {message.as_str()}");
+                ctx.reports.report(name, m.base().serial(), "forward_plus", message.as_str());
+                return std::ok(false);
+            },
+        }
     }
 
 
@@ -312,15 +393,17 @@ namespace forward_plus {
         std::option<std::shared_ptr<GLT::render::material_instance>> wanted, u32 size) {
 
         s.background_active = false;
+        s.sky_lights = false;
         std::shared_ptr<GLT::render::material_instance> chosen = match (move wanted) {
             std::some(m) => move m,
             std::none => return std::ok(),
         };
         GLT::render::material_instance& m = *chosen;
         if (m.broken()) { return std::ok(); }   // the library says what is wrong with it
-        if (m.settings().domain != GLT::render::material_domain::background) {
+        bool sky = m.settings().domain == GLT::render::material_domain::sky;
+        if (m.settings().domain == GLT::render::material_domain::surface) {
             ctx.reports.report(m.base().name(), m.base().serial(), "forward_plus",
-                "isn't a background material (domain = background): the environment's background stays black");
+                "isn't a background or sky material (domain = background or sky): the environment's background stays black");
             return std::ok();
         }
         // the pipeline of its variant, compiled the first time
@@ -338,7 +421,7 @@ namespace forward_plus {
                     vk::set_layout<GLT::platform::vulkan> made_set = vk::set_layout<GLT::platform::vulkan>::make(g, bindings.as_span())?;
                     std::array<u64, 2> sets = [s.table.layout(), made_set.handle()];
                     s.background_layout = std::some(vk::pipeline_layout<GLT::platform::vulkan>::make(g, sets.as_span(),
-                        cast::truncate<u32>(std::size_of<forward_plus::background_constants>()))?);
+                        cast::truncate<u32>(std::size_of<GLT::render::background_constants>()))?);
                     s.background_set = std::some(move made_set);
                 }
                 mut std::string source = std::string::from(forward_plus::shader_header);
@@ -375,12 +458,18 @@ namespace forward_plus {
         mut std::darray<u8> block = default;
         mut bool uploaded = false;
         _ = forward_plus::append_block(g, mut s, mut ctx, m, mut block, mut uploaded)?;
-        u32 side = size.clamp(16, 4096);
+        // (a sky is drawn itself; its cube is for the light it sends)
+        if (sky && !forward_plus::ready_sky(g, mut s, mut ctx, m)?) { return std::ok(); }
+        u32 side = if (sky) { forward_plus::sky_cube_size } else { size.clamp(16, 4096) };
         mut u64 key = 1469598103934665603 ^ id;
         for (u8 b : block) { key = std::stable_hash::step(key, cast<u64>(b)); }
         key = std::stable_hash::step(key, cast<u64>(side));
         s.background_active = true;
-        if (key == s.background_key && !s.background_pending) { return std::ok(); }
+        s.sky_lights = sky;
+        if (key == s.background_key && !s.background_pending) {
+            s.background_pending = sky;     // drawn every frame
+            return std::ok();
+        }
         // a cube of that size (a new one when the size changes)
         bool fits = match (s.background_cube) {
             std::some(cube) => cube.desc().width == side,

@@ -23,8 +23,20 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer li
 struct shading_vertex {
     vec4 normal_u;              // xyz the normal (0: none), w the uv's u
     vec4 tangent;               // xyz the tangent, w the bitangent's sign (0: none)
-    vec4 v_color;               // x the uv's v, y the colour (unorm8 x 4 as bits)
+    vec4 v_color;               // x the uv's v; y and z the colour as bits: four half floats (red and green, blue and alpha)
 };
+
+// A vertex's colour as its mesh has it: any numbers, not only 0 to 1 (a material's vertex() may read sizes or counts
+// from it, as the water's rings do, and hand others on to its surface())
+vec4 vertex_color(shading_vertex s) {
+    return vec4(unpackHalf2x16(floatBitsToUint(s.v_color.y)), unpackHalf2x16(floatBitsToUint(s.v_color.z)));
+}
+
+// The bits of a colour for a shading_vertex's y and z
+vec2 vertex_color_bits(vec4 color) {
+    vec4 kept = clamp(color, vec4(-65000.0), vec4(65000.0));
+    return vec2(uintBitsToFloat(packHalf2x16(kept.rg)), uintBitsToFloat(packHalf2x16(kept.ba)));
+}
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer vertex_list {
     shading_vertex items[];
@@ -48,7 +60,8 @@ const uint INSTANCE_EMITTER = 64u;      // its emitting triangles are lights (in
 const uint HIT_SAMPLED_LIGHT = 128u;    // payload only: the triangle hit is one the lights sample
 const uint INSTANCE_REFRACTS = 256u;    // its material may let light through (transmission)
 const uint MASK_REFRACTS = 2u;          // the structures' instance mask of what may let light through (only this bit; the
-                                        // others have every other bit)
+                                        // others have every other bit, but for the next)
+const uint MASK_BLENDED = 4u;           // and of what is blended over the image (translucent, additive, particles; only this bit)
 const uint HIT_BACK_FACE = 512u;        // payload only: the ray hit the mesh's back (it leaves the inside)
 
 // Each triangle's light of an emitting part: rgb what it sends out, a 1 where the lights sample it
@@ -181,7 +194,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer fr
     vec4 camera_world;          // xyz: where the camera is in its tile of the world (the materials' camera_world)
     vec4 camera_tile;           // xyz: which tile
     vec4 ambient_above;         // rgb times the intensity; w 1 when the sky cube is the sky (0: sky_color)
-    vec4 ambient_below;
+    vec4 ambient_below;         // w: how much of the fog's own light is a sky material's behind it
     vec4 sky_color;             // the camera's clear colour
     vec4 sun;                   // cos of the disc's half size, its brightness, its light (-1: none), tan of the half size
     light_list lights;
@@ -209,6 +222,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer fr
     uint pad_0;
     reservoir_list reservoirs;  // this frame's, one per pixel
     reservoir_list previous_reservoirs;
+    wind_field wind;            // the world's wind (the contract's wind_at)
     mat4 previous_view_projection;  // last frame's camera (at its origin)
     emitter_list emitters;      // this frame's emitting parts
     uint emitter_count;
@@ -226,7 +240,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer fr
     uint lighting_flags;        // LIGHTING_* (another renderer's lighting: HOSTED_LIGHTING)
     lighting_list lighting;     // a lighting texel per pixel of the host's image
     uint lighting_width;        // its pixels across
-    uint lighting_pad;
+    float water_level;          // the nearest body of water's level relative to the camera (far below without one)
 };
 
 // What a radiance ray brings back: the surface it hit (t < 0: nothing, the sky) as its material decided
@@ -259,6 +273,9 @@ struct shadow_payload {
     uint visible;
     vec3 through;
     vec3 optical;
+    float before;       // the way the light has behind it where the ray starts (the first part of a bent way)
+    uint bent;          // 1: the ray follows the light inside the water or glass it leaves (else: its way outside)
+    uint crossed;       // the boundaries of water and glass it went through
 };
 
 // RANDOM NUMBERS ------------------------------------------------------------------------------------------------------

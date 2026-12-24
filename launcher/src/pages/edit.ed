@@ -175,7 +175,9 @@ namespace GLT::launcher::pages {
 
         std::ui::styled::section(mut s, "04", "plugins");
         match (GLT::launcher::engine_for(st.engines.as_span(), st.draft.engine, st.settings.default_engine)) {
-            std::some(e) => {
+            std::some(e) => if (!st.engines[e].catalog_problem.is_empty()) {
+                std::ui::styled::line(mut s, st.engines[e].catalog_problem.as_str(), std::ui::styled::mono(12.0, t.warn));
+            } else {
                 GLT::catalog::selection chosen = GLT::catalog::resolve(st.engines[e].catalog.as_span(), st.draft.plugins.as_span());
                 auto targets = GLT::catalog::targets();
                 for (usize ti : 0..targets.length()) {
@@ -195,6 +197,7 @@ namespace GLT::launcher::pages {
                 std::string more = std::format(f"> {extensions} extensions with what they need");
                 std::ui::styled::line(mut s, more.as_str(), std::ui::styled::mono(11.0, t.faint));
                 if (std::ui::styled::button(mut s, std::ui::icon::settings, "Choose plugins…", std::ui::variant::ghost, 0.0)) {
+                    GLT::launcher::refresh_engine(mut st.engines[e]);
                     st.current = GLT::launcher::page::plugins;
                 }
             },

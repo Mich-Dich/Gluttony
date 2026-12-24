@@ -111,6 +111,8 @@ namespace physics_plugin {
 
         void overlap_sphere(std::math::vec3<f64> center, f32 radius, u64 layers, mut std::darray<std::ecs::entity>& out) override;
 
+        void cast_points(std::span<GLT::physics::moving_point> points, u64 layers, mut std::darray<GLT::physics::point_met>& out) override;
+
         bool has_body(std::ecs::entity e) override;
 
         u32 body_count() override;

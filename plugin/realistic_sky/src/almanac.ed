@@ -1,0 +1,112 @@
+
+import std;
+
+
+
+namespace sky::almanac {
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private f64 sine(f64 degrees) { return std::math::sin(std::math::deg_f64(degrees)); }
+
+
+    private f64 cosine(f64 degrees) { return std::math::cos(std::math::deg_f64(degrees)); }
+
+
+    // The place on the stars' sphere at `along` degrees of the sun's yearly path, for an axis that leans by `lean` degrees: x
+    // towards the zero meridian, z the pole
+    private std::math::vec3<f64> on_the_path(f64 along, f64 lean) {
+
+        f64 x = sky::almanac::cosine(along);
+        f64 off = sky::almanac::sine(along);
+        return std::math::vec3<f64>::make(x, off * sky::almanac::cosine(lean), off * sky::almanac::sine(lean));
+    }
+
+
+    // How round `home`'s way is not: 0 a circle, towards 1 ever longer
+    private f64 stretch_of(sky::almanac::planet& home) {
+
+        f64 near = home.nearest.min(home.farthest).max(1.0e-3);
+        f64 far = home.nearest.max(home.farthest).max(1.0e-3);
+        return ((far - near) / (far + near)).clamp(0.0, 0.98);
+    }
+
+
+    // Where on its way `home` is `days` after the first day's noon: the angle at the middle of the ellipse, from the nearest
+    // point (radians; Kepler's equation, by Newton's steps)
+    private f64 way_gone(sky::almanac::planet& home, f64 days) {
+
+        f64 stretch = sky::almanac::stretch_of(home);
+        f64 turns = (days - (home.nearest_day - 1.0)) / home.year.max(1.0);
+        f64 even = (turns - std::math::floor(turns + 0.5)) * 360.0 * std::math::pi_f64 / 180.0;
+        // (a long ellipse: from its far end the steps can't miss)
+        mut f64 gone = if (stretch < 0.7) { even } else if (even < 0.0) { -std::math::pi_f64 } else { std::math::pi_f64 };
+        for (u32 step : 0..24) {
+            f64 off = gone - stretch * std::math::sin(std::math::rad_f64(gone)) - even;
+            gone -= off / (1.0 - stretch * std::math::cos(std::math::rad_f64(gone)));
+        }
+        return gone;
+    }
+
+
+    // The same as the angle at the star (degrees)
+    private f64 seen_from_star(sky::almanac::planet& home, f64 days) {
+
+        f64 stretch = sky::almanac::stretch_of(home);
+        f64 gone = sky::almanac::way_gone(home, days);
+        f64 beside = std::math::sqrt(1.0 - stretch * stretch) * std::math::sin(std::math::rad_f64(gone));
+        f64 ahead = std::math::cos(std::math::rad_f64(gone)) - stretch;
+        return cast<f64>(std::math::widen(std::math::atan2(cast::round<f32>(beside), cast::round<f32>(ahead)))) * 180.0 / std::math::pi_f64;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    sky::almanac::heavens at(sky::almanac::planet& home, f64 day, f64 hours, f32 latitude, f32 north, f32 moon_age) {
+
+        // the sun's place on its yearly path: how far the planet came around it since spring began
+        f64 days = day - 1.0 + (hours - 12.0) / 24.0;
+        f64 sun_along = sky::almanac::seen_from_star(home, days) - sky::almanac::seen_from_star(home, sky::almanac::spring * home.year);
+        std::math::vec3<f64> sun = sky::almanac::on_the_path(sun_along, home.tilt);
+        f64 middle = (home.nearest.max(1.0e-3) + home.farthest.max(1.0e-3)) * 0.5;
+        f64 distance = middle * (1.0 - sky::almanac::stretch_of(home) * std::math::cos(std::math::rad_f64(sky::almanac::way_gone(home, days))));
+        f64 across = (home.star_radius.max(0.0) * sky::almanac::sun_radius / distance).min(1.0);
+        f64 age = cast<f64>(moon_age) + day - 1.0 + hours / 24.0;
+        f64 ahead = 360.0 * age / home.moon_month.max(0.01);
+        std::math::vec3<f64> moon = sky::almanac::on_the_path(sun_along + ahead, home.tilt);
+
+        // the sphere's turn: the sun is on the meridian (due south from the north) at 12
+        std::math::radians_f64 turn = std::math::widen(std::math::atan2(cast::round<f32>(sun.y), cast::round<f32>(sun.x)))
+            + std::math::deg_f64((hours - 12.0) * 15.0);                                // the star time
+        f64 turn_cos = std::math::cos(turn);
+        f64 turn_sin = std::math::sin(turn);
+        f64 up_share = sky::almanac::sine(cast<f64>(latitude));
+        f64 level_share = sky::almanac::cosine(cast<f64>(latitude));
+        std::math::vec3 northwards = std::math::vec3::make(std::math::sin(std::math::deg(north)), 0.0, -std::math::cos(std::math::deg(north)));
+        std::math::vec3 eastwards = std::math::vec3::make(std::math::cos(std::math::deg(north)), 0.0, std::math::sin(std::math::deg(north)));
+        auto seen = [turn_cos, turn_sin, up_share, level_share, northwards, eastwards](std::math::vec3<f64> at) {
+            // (towards the meridian, west of it, the pole)
+            f64 meridian = at.x * turn_cos + at.y * turn_sin;
+            f64 west = at.x * turn_sin - at.y * turn_cos;
+            f64 up = up_share * at.z + level_share * meridian;
+            f64 to_north = level_share * at.z - up_share * meridian;
+            std::math::vec3 way = eastwards * cast::round<f32>(-west) + northwards * cast::round<f32>(to_north) + std::math::vec3::unit_y() * cast::round<f32>(up);
+            return std::math::normalize(way);
+        };
+        return sky::almanac::heavens{
+            .to_sun = seen(sun),
+            .to_moon = seen(moon),
+            .to_pole = seen(std::math::vec3<f64>::make(0.0, 0.0, 1.0)),
+            .to_zero = seen(std::math::vec3<f64>::make(1.0, 0.0, 0.0)),
+            .moon_lit = cast::round<f32>(0.5 - 0.5 * sky::almanac::cosine(ahead)),
+            .distance = distance,
+            .sun_size = 2.0 * cast<f32>(std::math::asin(cast::round<f32>(across))) * 180.0 / std::math::pi
+        };
+    }
+
+
+    f32 height_of(std::math::vec3 direction) {
+
+        return cast<f32>(std::math::asin(direction.y.clamp(-1.0, 1.0))) * 180.0 / std::math::pi;
+    }
+
+}

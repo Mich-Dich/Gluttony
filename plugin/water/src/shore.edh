@@ -1,0 +1,128 @@
+import std;
+import engine::render::water;
+import ocean;
+import stir;
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What an ocean knows of the land in it. The sea's waves are sums of waves that run across the whole square as if it
+// were open water; this is what makes them know better: a map of the square, made once from what stands still in it
+// (the terrain, rocks, quays: the same colliders the stirred water takes as walls), that says for every cell how deep
+// the water is, how far the nearest land is, and how much of a sea arrives there from each of eight ways (land in its
+// way shelters the water behind it, a bank under shallow water lets some of it through, and the shelter fills in
+// again further on, as a real sea's does because its waves do not all run one way).
+//
+// The map is the land's alone: it is baked when what stands in the ocean changes, not while a game runs. What the sea
+// does with it changes with the sea: `calm_of` works out, for the ways the swell and the wind's waves run now and for
+// how high they are, the share of them there is over every cell (less in shelter, and none left at the waterline: a
+// wave can't be higher than the water under it lets it). The material reads that as a texture (`picture`), core's
+// water_height and the plugin's water::sample read the same shares, so what floats lies on what is drawn.
+//
+// The map also knows how the land turns the waves. Waves run slower the shallower the water is under them, so a crest
+// that comes in askew swings round until it lies along the shore, and behind land the crests come in around its ends.
+// For each of the eight ways and for a short and a long wave the map has, over a coarser grid, how far behind the open
+// sea's such a wave runs there (its `lag`: its crests are followed in from the square's edges, slowed by the depth
+// under them, and whichever way round the land is quickest counts). calm_of reads the swell's and the wind's waves'
+// lag between those for the ways and lengths they have now, and the slope of it, which is what turns a wave.
+//
+// And where land stands steeply in deep enough water (a quay, a mole, a cliff) it throws the waves back: per cell the
+// way to the nearest such land and the share of a wave that comes back from it there (`wall`; a beach takes the waves
+// instead, they break on it). The waves thrown back are the sea's own, mirrored in the wall, which the material and
+// the CPU's surfaces add where the map says so.
+//
+// The waterline is no fixed line. A wave gives way to shallow water only as fast as it runs: before a shore that
+// rises steeply it arrives nearly whole, and it runs on over the land, as far as its crests are higher than the
+// ground, and draws back. So calm_of does not go by the water's own depth but by the depth the waves feel, which
+// near a steep shore and on the land behind it is more than is under them; over a flat beach it is the water's own,
+// and the waves are low when they get there. The drawn surface simply goes on over the land with what is left of the
+// waves: where a crest is higher than the ground there is water on it.
+
+namespace water::shore {
+
+    // CONSTANTS =======================================================================================================
+
+    // The ways the map knows the sea's shelter for: way `i` runs towards (cos(i * 45°), sin(i * 45°)) on (x, z)
+    compile_time u32 ways = 8;
+
+    // The deepest water and the furthest land the map tells apart (m): deeper and further are these
+    compile_time f32 deep = 32.0;
+    compile_time f32 far = 48.0;
+
+    // The material's texture of an ocean's shore (`picture`; the plugin adds ":" and the ocean's entity), and those
+    // of the waves' lag, of its slope and of the land that throws waves back (a GLT::render::water_calm's lag, turn
+    // and wall as they are)
+    compile_time std::static_str texture = "water:shore";
+    compile_time std::static_str lag_texture = "water:lag";
+    compile_time std::static_str turn_texture = "water:turn";
+    compile_time std::static_str wall_texture = "water:wall";
+
+    // The lengths of the waves the map knows the lag of (m): a sea's waves are read between them by their length
+    compile_time u32 lengths = 2;
+    compile_time f32 short_waves = 12.0;
+    compile_time f32 long_waves = 72.0;
+
+    // How many of the map's cells a cell of the lag's grid is across
+    compile_time u32 lag_every = 2;
+
+    // How far from land that throws waves back they are still there (m), and the share of a wave the steepest land
+    // throws back
+    compile_time f32 thrown_reach = 40.0;
+    compile_time f32 thrown_most = 0.7;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // An ocean's shore: `side` x `side` cells of `cell` meters over the square around `center` (world x, z), rows along
+    // z and x fastest. Per cell: `depth`, the still water over the ground (m, 0 on land, `deep` where no ground is
+    // known); `ground`, how high land stands over the still water (m, 0 for water); `distance` to the nearest land
+    // (m, `far` at most); and `open`, for each of the eight ways (way * side *
+    // side + cell) how much of a sea that runs that way arrives, 0 to 255 of 255.
+    // `lag`: over `lag_side` x `lag_side` cells of the same square, for each way and each of the lengths
+    // ((way * lengths + length) * lag_side * lag_side + cell; short waves first) how far behind the open sea's such
+    // a wave runs there, in steps of 1 / GLT::render::lag_steps meters. `wall`: four bytes per cell of the map, as a
+    // GLT::render::water_calm's wall (the way to the nearest land that throws waves back and the share it does)
+    struct map {
+
+        std::math::vec2<f64>                        center = default;
+        f32                                         half_size = 0.0;
+        f32                                         cell = 1.0;
+        u32                                         side = 0;
+        std::darray<f32>                            depth = default;
+        std::darray<f32>                            ground = default;
+        std::darray<f32>                            distance = default;
+        std::darray<u8>                             open = default;
+        u32                                         lag_side = 0;
+        std::darray<u16>                            lag = default;
+        std::darray<u8>                             wall = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The shore of what stands in `standing` (a raster over the ocean's square, water::stir::make_raster and stand_...)
+    water::shore::map bake(water::stir::raster& standing);
+
+    // What `shore` does to a sea's waves: to its first waves (those before `second_from`, which run towards
+    // `first_towards` on (x, z) and are about `first_length` meters long) and to the others (towards `second_towards`,
+    // `second_length` long); a zero way: no such waves. How much of them there is over each cell (`usual`: how high
+    // the sea's higher waves stand (m, water::sea::usual), which says how shallow the water may get before the waves
+    // have to give way; even in full shelter a little is left, a harbour's water is not glass), how far behind they
+    // run and how that turns them, the depth they feel (the first waves' as the cells' depth, the others' in the
+    // walls' fourth byte: long waves carry on further than short ones), and the land that throws them back.
+    // `run_up`: how far the waves carry on where the water gets too shallow for them and over land (1: as far as
+    // water::shore has it, twice that with 2; 0: they give way with the water's own depth, and the waterline stays)
+    GLT::render::water_calm calm_of(water::shore::map& shore, std::math::vec2 first_towards, std::math::vec2 second_towards, f32 usual,
+        u32 second_from, f32 first_length, f32 second_length, f32 run_up);
+
+    // `shore` as the material's texture, for a sea whose first waves run towards `first_towards` and whose others
+    // towards `second_towards`, `calm` being calm_of for that sea: how much of the first the land's shelter leaves in
+    // red, of the others in green (the material takes the depth's share off itself, as calm_of does), the depth the
+    // waves feel in blue (`calm`'s: the root of depth / deep) and the distance to land in alpha (distance / far)
+    std::image::rgba8 picture(water::shore::map& shore, GLT::render::water_calm& calm, std::math::vec2 first_towards, std::math::vec2 second_towards);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+}

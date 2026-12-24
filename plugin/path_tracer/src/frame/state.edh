@@ -3,6 +3,8 @@ import std;
 import engine::platform::window_types;
 import engine::render::scene;
 import engine::render::material;
+import engine::render::feature_host;
+import engine::wind::wind;
 import engine::plugin_system::i_renderer;
 
 
@@ -74,7 +76,8 @@ namespace path_tracer {
     compile_time u32                                caustics_photons = 1024;    // rays from the sun along a side of the square they start on
     compile_time f32                                caustics_spread = 1.5;      // that square's side over the map's
     compile_time u32                                instance_mask_refracts = 2; // the structures' instance mask of what may let light through (only this bit)
-    compile_time u32                                instance_mask_opaque = 0xfd;    // and of everything else (every other bit)
+    compile_time u32                                instance_mask_blended = 4;  // of what is blended over the image and the particles (only this bit)
+    compile_time u32                                instance_mask_opaque = 0xf9;    // and of everything else (every other bit)
 
     compile_time u64                                texture_idle_frames = 240;  // a texture no instance used for this many frames is freed
 
@@ -89,7 +92,9 @@ namespace path_tracer {
 
         std::math::vec4                             normal_u = default;     // xyz the normal (0: none), w the uv's u
         std::math::vec4                             tangent = default;      // w the bitangent's sign (0: none)
-        std::math::vec4                             v_color = default;      // x the uv's v, y the colour's bits (unorm8 x 4)
+        // x the uv's v; y and z the colour's bits: four half floats (red and green, blue and alpha), so a colour that
+        // holds other numbers than 0 to 1 keeps them
+        std::math::vec4                             v_color = default;
     }
 
 
@@ -169,6 +174,7 @@ namespace path_tracer {
         u32                                         pad_0 = 0;
         u64                                         reservoirs = 0;         // this frame's, one per pixel (0: none)
         u64                                         previous_reservoirs = 0;
+        GLT::wind::shader_field                     wind = default;         // the world's wind (the contract's wind_at)
         std::math::mat4                             previous_view_projection = default; // last frame's camera (at its origin)
         u64                                         emitters = 0;           // this frame's gpu_emitter, one per emitting part
         u32                                         emitter_count = 0;
@@ -188,7 +194,9 @@ namespace path_tracer {
         u32                                         lighting_flags = 0;     // lighting_* (another renderer's lighting)
         u64                                         lighting = 0;           // its lighting_texel per pixel of its image
         u32                                         lighting_width = 0;     // its pixels across
-        u32                                         lighting_pad = 0;
+        // the nearest body of water's level relative to the camera (far below without one): under it the sun's light
+        // came down bent
+        f32                                         water_level = -1.0e30;
     }
 
 
@@ -286,6 +294,12 @@ namespace path_tracer {
     struct trace_constants {
 
         u64                                         frame = 0;
+        u32                                         view_texels = 0;        // a scene view of a render feature is traced (its side; 0: the image)
+        f32                                         view_range = 0.0;       // m along its direction
+        std::math::vec4                             view_corner = default;  // the first texel's corner on the side it starts at, relative to the camera
+        std::math::vec4                             view_across = default;  // from there along the rows (all of them),
+        std::math::vec4                             view_down = default;    // from one row to the last,
+        std::math::vec4                             view_direction = default;   // and where it looks
     }
 
 
@@ -305,16 +319,6 @@ namespace path_tracer {
         u32                                         pad_0 = 0;
         u32                                         pad_1 = 0;
         u32                                         pad_2 = 0;
-    }
-
-
-    // The push constants of the background's drawing into its cube (core's GLT::render::background_bake_main): the
-    // parameter block's address and the texels along a face's side. 16 bytes
-    struct background_constants {
-
-        u64                                         block = 0;
-        u32                                         size = 0;
-        u32                                         pad = 0;
     }
 
 
@@ -474,6 +478,28 @@ namespace path_tracer {
     }
 
 
+    // A geometry read for the rays, not on the GPU yet (read_mesh)
+    struct mesh_data {
+
+        usize                                       count = 0;              // its vertices
+        std::darray<f32>                            positions = default;
+        std::darray<path_tracer::gpu_vertex>        vertices = default;
+        std::darray<u32>                            indices = default;      // a triangle list
+        std::darray<GLT::render::submesh>           parts = default;
+        std::darray<u32>                            skin = default;         // read_skin's (empty: none)
+        u32                                         joint_count = 0;
+    }
+
+
+    // One the mesh thread read for an entity: `number` tells it from a later one of the same entity
+    struct mesh_read {
+
+        std::ecs::entity                            entity = default;
+        u64                                         number = 0;
+        std::result<path_tracer::mesh_data, std::string> data;
+    }
+
+
     // Where an entity is drawn this frame (relative to the camera) and was last frame (relative to that frame's camera),
     // with what, per material slot
     struct placement {
@@ -552,6 +578,16 @@ namespace path_tracer {
 
         ready(usize),
         failed,
+    }
+
+
+    // A texture a render feature published, in the table: the host keeps the image, this which one the index is of
+    struct feature_image {
+
+        std::string                                 name = default;
+        u64                                         view = 0;
+        u64                                         generation = 0;
+        u32                                         index = 0;
     }
 
 
@@ -660,6 +696,10 @@ namespace path_tracer {
         vk::shader<GLT::platform::vulkan>           line_fragment;
         std::darray<vk::pipeline<GLT::platform::vulkan>> lines = default;      // per target format, as finishes
         vk::gpu_image<GLT::platform::vulkan>        sky_cube;
+        // a texel of each format the image's trace writes and one of a scene view's: the traces share a pipeline, so each binds
+        // these where the other one writes (rgba16f, rgba32f, r32f)
+        std::darray<vk::gpu_image<GLT::platform::vulkan>> spare_targets = default;
+        bool                                        spares_ready = false;   // they are in VK_IMAGE_LAYOUT_GENERAL
         // the environment's background material, drawn into a cube when it changes (sky = material): the cube's set (a
         // storage image), the layout of the drawing (the table, that set, background_constants), a pipeline per
         // material variant, the cube, the parameter block it was drawn with and what it holds
@@ -672,6 +712,12 @@ namespace path_tracer {
         u64                                         background_key = 0;         // what the cube holds (0: nothing yet)
         usize                                       background_pipeline = 0;    // the pipeline that draws it
         bool                                        background_pending = false; // to be drawn before the next trace
+        std::math::vec4                             sky_to_sun = default;       // the first directional light, as sky_input has it
+        std::math::vec4                             sky_sunlight = default;
+        std::math::vec4                             sky_camera_world = default;
+        std::math::vec4                             sky_camera_tile = default;
+        f32                                         sky_time = 0.0;
+        bool                                        sky_lights = false;         // it is a sky material: drawn every frame, no ambient colours beside it
         bool                                        background_active = false;  // the cube is the sky this frame
         std::darray<path_tracer::frame_slot>        slots = default;
         vk::pipeline_layout<GLT::platform::vulkan>  deform_layout;      // the bindless textures, deform_constants
@@ -706,6 +752,9 @@ namespace path_tracer {
         std::darray<bool>                           variant_any_hit = default;
         std::darray<bool>                           variant_refracts = default;     // its code sets o.transmission
         std::hash_map<u64, path_tracer::variant_state> variant_of = std::hash_map<u64, path_tracer::variant_state>::with_capacity(32);
+        // what the render features published this frame, and the table's entries of it
+        std::darray<GLT::render::published_texture> published = default;
+        std::darray<path_tracer::feature_image>              feature_images = default;
         std::hash_map<u64, path_tracer::gpu_texture> textures = std::hash_map<u64, path_tracer::gpu_texture>::with_capacity(64);
         std::string                                 device_defines = default;
         std::darray<path_tracer::gpu_mesh>          shapes = default;   // the previews' sphere, cube and plane

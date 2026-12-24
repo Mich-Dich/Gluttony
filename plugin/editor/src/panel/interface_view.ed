@@ -1,0 +1,471 @@
+
+import std;
+import app::state;
+import ui::skin;
+import ui::widgets;
+import settings_page::rows;
+import engine::inspect::registry;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // How much smaller and larger than its screen a preview can be drawn, and one wheel step
+    private compile_time f32                            least_zoom = 0.05;
+    private compile_time f32                            most_zoom = 8.0;
+    private compile_time f32                            zoom_step = 1.12;
+
+    // The squares behind a preview (panel pixels) and the room kept around a preview that fits its panel
+    private compile_time f32                            square_size = 16.0;
+    private compile_time f32                            canvas_margin = 28.0;
+
+    // The room a row leaves between two of its widgets at density 1: a row's own label is this much narrower than a
+    // form row's, so the fields of both start at the same place
+    private compile_time f32                            row_gap = 4.0;
+
+    // Where the pointer is for widgets that don't follow it
+    private compile_time f32                            nowhere = -100000.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The roles a colour field offers, in the order of their labels (the first two: none and a colour of its own)
+    private std::array<std::ui::retained::color_role, 21> ink_roles() {
+
+        return [std::ui::retained::color_role::unset, std::ui::retained::color_role::fixed, std::ui::retained::color_role::background,
+            std::ui::retained::color_role::surface, std::ui::retained::color_role::surface_raised, std::ui::retained::color_role::surface_sunken,
+            std::ui::retained::color_role::chrome, std::ui::retained::color_role::primary, std::ui::retained::color_role::primary_hover,
+            std::ui::retained::color_role::primary_pressed, std::ui::retained::color_role::on_primary, std::ui::retained::color_role::text,
+            std::ui::retained::color_role::text_muted, std::ui::retained::color_role::text_faint, std::ui::retained::color_role::border,
+            std::ui::retained::color_role::line, std::ui::retained::color_role::focus, std::ui::retained::color_role::success,
+            std::ui::retained::color_role::warning, std::ui::retained::color_role::danger, std::ui::retained::color_role::shadow];
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void row_label(mut std::ui::immediate::scope& row, std::str label) {
+
+        f32 height = row.theme().controls.row_height * row.theme().density;
+        f32 full = row.available_width();
+        std::ui::text_style style = row.theme().style(std::ui::text_role::body, row.theme().colors.text);
+        f32 wanted = {
+            mut std::ui::painter measuring = row.painter();
+            measuring.measure(label, style).x + 12.0
+        };
+        f32 width = ((full * 0.3).max(wanted).min(full * 0.5) - row_gap * row.theme().density).round();
+        std::ui::rect box = row.allocate(std::ui::vec2{ .x = width, .y = height });
+        mut std::ui::painter p = row.painter();
+        f32 line = p.faces.line_height(style);
+        p.text(std::ui::vec2{ .x = box.x, .y = box.y + ((height - line) * 0.5).round() }, label, style);
+    }
+
+
+    GLT::editor::header_asked interface_header(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, std::ui::icon symbol, std::str title,
+        std::str about, bool dirty, u64 id) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        mut GLT::editor::header_asked asked = default;
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = (50.0 * k).round() });
+        f32 save_width = (92.0 * k).round();
+        f32 steps_width = (76.0 * k).round();
+        {
+            mut std::ui::painter p = w.painter();
+            f32 tile = (36.0 * k).round();
+            GLT::editor::icon_tile(mut p, t, std::ui::rect{ .x = r.x, .y = r.y + (6.0 * k).round(), .width = tile, .height = tile }, symbol, true);
+            f32 note_width = if (dirty) { GLT::editor::pill_width(mut p, "Not saved") + 12.0 } else { 0.0 };
+            p.list.push_clip(std::ui::rect{ .x = r.x, .y = r.y, .width = (r.width - save_width - steps_width - note_width - 16.0).max(0.0), .height = r.height });
+            p.text(std::ui::vec2{ .x = r.x + tile + 12.0, .y = r.y + (5.0 * k).round() }, title, GLT::editor::ui_strong(16.0, t.text));
+            p.text(std::ui::vec2{ .x = r.x + tile + 12.0, .y = r.y + (28.0 * k).round() }, about, GLT::editor::ui_text(12.0, t.muted));
+            p.list.pop_clip();
+            if (dirty) {
+                GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - save_width - steps_width - note_width - 4.0, .y = r.y + (14.0 * k).round() }, "Not saved", t.warn,
+                    t.warn.with_alpha(0.14));
+            }
+        }
+        {
+            mut std::ui::immediate::scope steps = w.region(std::hash_combine(id, std::hash("header steps")),
+                std::ui::rect{ .x = r.right() - save_width - steps_width - 6.0, .y = r.y + (9.0 * k).round(), .width = steps_width, .height = (36.0 * k).round() }, 0.0);
+            mut std::ui::immediate::scope row = steps.row();
+            if (row.icon_button(std::ui::icon::undo, "Takes the last change back (Ctrl+Z)")) { asked.undo = true; }
+            if (row.icon_button(std::ui::icon::redo, "Makes the change taken back again (Ctrl+Y)")) { asked.redo = true; }
+        }
+        {
+            mut std::ui::immediate::scope bar = w.region(std::hash_combine(id, std::hash("header save")),
+                std::ui::rect{ .x = r.right() - save_width, .y = r.y + (9.0 * k).round(), .width = save_width, .height = (40.0 * k).round() }, 0.0);
+            if (GLT::editor::button(mut bar, t, std::ui::icon::save, "Save", dirty, std::hash_combine(id, std::hash("header save button")))) { asked.save = true; }
+            bar.tooltip("Writes it to its file (Ctrl+S); the previews that use it show it at once");
+        }
+        return asked;
+    }
+
+
+    std::darray<GLT::editor::preview_size> preview_sizes() {
+
+        mut std::darray<GLT::editor::preview_size> sizes = default;
+        sizes.push(GLT::editor::preview_size{ .label = "Full HD  1920 x 1080", .width = 1920.0, .height = 1080.0 });
+        sizes.push(GLT::editor::preview_size{ .label = "HD  1280 x 720", .width = 1280.0, .height = 720.0 });
+        sizes.push(GLT::editor::preview_size{ .label = "QHD  2560 x 1440", .width = 2560.0, .height = 1440.0 });
+        sizes.push(GLT::editor::preview_size{ .label = "4K  3840 x 2160", .width = 3840.0, .height = 2160.0 });
+        sizes.push(GLT::editor::preview_size{ .label = "Ultrawide  3440 x 1440", .width = 3440.0, .height = 1440.0 });
+        sizes.push(GLT::editor::preview_size{ .label = "Handheld  1280 x 800", .width = 1280.0, .height = 800.0 });
+        sizes.push(GLT::editor::preview_size{ .label = "Phone upright  1080 x 1920", .width = 1080.0, .height = 1920.0 });
+        sizes.push(GLT::editor::preview_size{ .label = "Small widget  480 x 270", .width = 480.0, .height = 270.0 });
+        return sizes;
+    }
+
+
+    std::ui::vec2 screen_of(GLT::editor::interface_view& view) {
+
+        std::darray<GLT::editor::preview_size> sizes = GLT::editor::preview_sizes();
+        if (view.size < sizes.length()) { return std::ui::vec2{ .x = sizes[view.size].width, .y = sizes[view.size].height }; }
+        return std::ui::vec2{ .x = view.own_width.max(16.0), .y = view.own_height.max(16.0) };
+    }
+
+
+    bool view_settings(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::editor::interface_view& view, bool pointer, u64 id) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        mut bool resized = false;
+        mut std::ui::immediate::scope keyed = w.id(id);
+        mut std::ui::immediate::scope row = keyed.row();
+        std::darray<GLT::editor::preview_size> sizes = GLT::editor::preview_sizes();
+        mut std::darray<std::str> labels = default;
+        for (GLT::editor::preview_size& size : sizes) { labels.push(size.label); }
+        labels.push("Own size");
+        mut usize chosen = view.size.min(sizes.length());
+        if (row.width(std::ui::px((210.0 * k).round())).combo("", mut chosen, labels.as_span())) {
+            view.size = chosen;
+            view.zoom = 0.0;
+            view.pan = std::ui::vec2{};
+            resized = true;
+        }
+        row.tooltip("The screen size the widgets are laid out at");
+        if (view.size >= sizes.length()) {
+            if (row.width(std::ui::px((76.0 * k).round())).drag("", mut view.own_width, 1.0)) { resized = true; }
+            if (row.width(std::ui::px((76.0 * k).round())).drag("", mut view.own_height, 1.0)) { resized = true; }
+            view.own_width = view.own_width.clamp(16.0, 8192.0);
+            view.own_height = view.own_height.clamp(16.0, 8192.0);
+        }
+        std::array<std::str, 4> behind = ["Design", "Squares", "Black", "White"];
+        mut usize backdrop = view.backdrop.min(3);
+        if (row.width(std::ui::px((112.0 * k).round())).combo("", mut backdrop, behind.as_span())) { view.backdrop = backdrop; }
+        row.tooltip("What is behind the widgets: the design's background, squares (to see what is clear), black or white");
+        if (GLT::editor::button(mut row, t, std::ui::icon::maximize, "Fit", false, std::hash_combine(id, std::hash("fit")))) {
+            view.zoom = 0.0;
+            view.pan = std::ui::vec2{};
+        }
+        row.tooltip("Shows the whole screen again (the wheel zooms, the middle button moves)");
+        if (pointer) {
+            std::array<std::str, 2> modes = ["Pick", "Try"];
+            mut usize mode = if (view.interact) { 1 } else { 0 };
+            if (GLT::editor::segmented(mut row, t, modes.as_span(), mut mode, std::hash_combine(id, std::hash("pointer")))) { view.interact = mode == 1; }
+            row.tooltip("Pick: a click picks the widget under the pointer. Try: the widgets follow the pointer and the keyboard as in the game");
+        }
+        return resized;
+    }
+
+
+    GLT::editor::canvas_result interface_canvas(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ui::retained::tree& shown,
+        std::ui::retained::design& look, mut GLT::editor::interface_view& view, u64 id) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        mut GLT::editor::canvas_result result = default;
+        result.canvas = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = w.available_height().max(120.0) });
+        std::ui::rect canvas = result.canvas;
+        if (canvas.is_empty()) { return result; }
+        std::ui::immediate::response over = w.interact(id, canvas);
+        result.hovered = over.state.hovered;
+        result.clicked = over.clicked;
+        std::ui::vec2 screen_size = GLT::editor::screen_of(view);
+
+        // how large: so the screen fits (never larger than it is), or as the wheel left it
+        f32 margin = (canvas_margin * k).round();
+        f32 fitting = ((canvas.width - margin * 2.0) / screen_size.x).min((canvas.height - margin * 2.0) / screen_size.y).clamp(least_zoom, 1.0);
+        mut f32 scale = if (view.zoom > 0.0) { view.zoom } else { fitting };
+        std::ui::vec2 cursor = w.ctx.in.cursor;
+        if (over.state.hovered && w.ctx.in.scroll != 0.0) {
+            // around the pointer: what is under it stays there
+            f32 wanted = (scale * zoom_step.pow(w.ctx.in.scroll)).clamp(least_zoom, most_zoom);
+            std::ui::vec2 middle = canvas.center();
+            std::ui::vec2 from_middle = std::ui::vec2{ .x = cursor.x - middle.x - view.pan.x, .y = cursor.y - middle.y - view.pan.y };
+            view.pan = std::ui::vec2{ .x = view.pan.x - from_middle.x * (wanted / scale - 1.0), .y = view.pan.y - from_middle.y * (wanted / scale - 1.0) };
+            view.zoom = wanted;
+            scale = wanted;
+            w.take_scroll();
+        }
+        if (over.state.hovered && w.ctx.in.middle_pressed) {
+            view.panning = true;
+            view.pan_at = cursor;
+        }
+        if (view.panning && w.ctx.in.middle_down) {
+            view.pan = std::ui::vec2{ .x = view.pan.x + cursor.x - view.pan_at.x, .y = view.pan.y + cursor.y - view.pan_at.y };
+            view.pan_at = cursor;
+        } else {
+            view.panning = false;
+        }
+        result.scale = scale;
+        result.screen = std::ui::rect{
+            .x = (canvas.center().x - screen_size.x * scale * 0.5 + view.pan.x).round(),
+            .y = (canvas.center().y - screen_size.y * scale * 0.5 + view.pan.y).round(),
+            .width = screen_size.x * scale,
+            .height = screen_size.y * scale,
+        };
+        result.point = std::ui::vec2{ .x = (cursor.x - result.screen.x) / scale, .y = (cursor.y - result.screen.y) / scale };
+
+        // the widgets, laid out at the screen's own size
+        mut std::ui::input fed = std::ui::input{ .dt = w.ctx.in.dt, .cursor = std::ui::vec2{ .x = nowhere, .y = nowhere } };
+        if (view.interact && over.state.hovered && !view.panning) {
+            fed.cursor = result.point;
+            fed.mouse_down = w.ctx.in.mouse_down;
+            fed.mouse_pressed = w.ctx.in.mouse_pressed;
+            fed.mouse_released = w.ctx.in.mouse_released;
+            fed.keys = w.ctx.in.keys.clone();
+        }
+        mut std::ui::painter p = w.painter();
+        shown.update(fed, std::ui::rect{ .width = screen_size.x, .height = screen_size.y }, mut p.faces, look);
+        mut std::ui::draw_list drawn = default;
+        drawn.begin(screen_size);
+        shown.draw(mut drawn, mut p.faces, look);
+
+        // what is behind them, then they, as large as the view says
+        p.list.push_clip(canvas);
+        p.list.fill(canvas, t.sunken, 0.0);
+        std::ui::rect screen = result.screen;
+        match (view.backdrop) {
+            1 => {
+                p.list.fill(screen, std::ui::color::hex(0x2A2D33), 0.0);
+                p.list.push_clip(screen);
+                std::ui::rect seen = screen.intersection(canvas);
+                usize first_column = cast::truncate<usize>(((seen.x - screen.x) / square_size).floor().max(0.0));
+                usize first_row = cast::truncate<usize>(((seen.y - screen.y) / square_size).floor().max(0.0));
+                usize columns = cast::truncate<usize>((seen.width / square_size).ceil()) + 1;
+                usize rows = cast::truncate<usize>((seen.height / square_size).ceil()) + 1;
+                for (usize row : first_row..first_row + rows) {
+                    for (usize column : first_column..first_column + columns) {
+                        if ((row + column) % 2 == 0) { continue; }
+                        p.list.fill(std::ui::rect{
+                            .x = screen.x + cast::round<f32>(column) * square_size,
+                            .y = screen.y + cast::round<f32>(row) * square_size,
+                            .width = square_size,
+                            .height = square_size,
+                        }, std::ui::color::hex(0x3A3E46), 0.0);
+                    }
+                }
+                p.list.pop_clip();
+            },
+            2 => p.list.fill(screen, std::ui::color::black(), 0.0),
+            3 => p.list.fill(screen, std::ui::color::white(), 0.0),
+            _ => p.list.fill(screen, look.theme.colors.background, 0.0),
+        }
+        p.list.push_clip(screen);
+        p.list.add_scaled(drawn, scale, std::ui::vec2{ .x = screen.x, .y = screen.y });
+        p.list.pop_clip();
+        p.list.stroke(screen.expanded(1.0), t.line_strong, 0.0, 1.0);
+        std::string size_note = std::format(f"{cast::truncate<i32>(screen_size.x.round())} x {cast::truncate<i32>(screen_size.y.round())}   ·   {cast::truncate<i32>((scale * 100.0).round())} %");
+        p.text(std::ui::vec2{ .x = screen.x, .y = screen.y - (20.0 * k).round() }, size_note.as_str(), GLT::editor::ui_text(11.5, t.muted));
+        p.list.pop_clip();
+        return result;
+    }
+
+
+    void mark_box(mut std::ui::painter& p, GLT::editor::canvas_result& on, std::ui::rect box, std::ui::color ink, f32 width, std::str tag) {
+
+        if (box.is_empty()) { return; }
+        std::ui::rect marked = std::ui::rect{
+            .x = (on.screen.x + box.x * on.scale).round(),
+            .y = (on.screen.y + box.y * on.scale).round(),
+            .width = (box.width * on.scale).round().max(2.0),
+            .height = (box.height * on.scale).round().max(2.0),
+        };
+        p.list.push_clip(on.canvas);
+        p.list.stroke(marked, ink, 2.0, width);
+        if (!tag.is_empty()) {
+            std::ui::text_style lettering = GLT::editor::ui_text(11.0, std::ui::color::white());
+            f32 wide = p.measure(tag, lettering).x + 12.0;
+            mut std::ui::rect label = std::ui::rect{ .x = marked.x, .y = marked.y - 20.0, .width = wide, .height = 18.0 };
+            if (label.y < on.canvas.y) { label.y = marked.y + 2.0; }
+            p.list.fill(label, ink, 3.0);
+            p.text(std::ui::vec2{ .x = label.x + 6.0, .y = label.y + 2.0 }, tag, lettering);
+        }
+        p.list.pop_clip();
+    }
+
+
+    std::ui::retained::design preview_design(GLT::editor::state& st, std::str path) {
+
+        std::str named = if (path.is_empty()) { st.loading.design_file.as_str() } else { path };
+        if (!named.is_empty()) {
+            match (std::filesystem::read_text(st.content_root / named)) {
+                std::ok(text) => match (std::ui::retained::design::parse(text.as_str())) {
+                    std::ok(read) => return move read,
+                    std::error(_) => {},
+                },
+                std::error(_) => {},
+            }
+        }
+        return std::ui::retained::design::standard(st.look.theme());
+    }
+
+
+    bool length_field(mut std::ui::immediate::scope& w, std::str label, mut std::ui::length& value, u64 id) {
+
+        mut std::ui::immediate::scope keyed = w.id(id);
+        mut std::ui::immediate::scope row = keyed.row();
+        std::array<std::str, 4> kinds = ["Fit the content", "Fill what is left", "Pixels", "Percent"];
+        mut usize kind = match (value.kind) {
+            std::ui::length_kind::fit => 0,
+            std::ui::length_kind::fill => 1,
+            std::ui::length_kind::px => 2,
+            std::ui::length_kind::percent => 3,
+        };
+        mut bool changed = false;
+        GLT::editor::row_label(mut row, label);
+        if (row.width(std::ui::fill(1.0)).combo("", mut kind, kinds.as_span())) {
+            value = match (kind) {
+                0 => std::ui::fit,
+                1 => std::ui::fill(1.0),
+                2 => std::ui::px(if (value.kind == std::ui::length_kind::px) { value.value } else { 160.0 }),
+                _ => std::ui::percent(50.0),
+            };
+            changed = true;
+        }
+        if (value.kind != std::ui::length_kind::fit) {
+            f64 speed = if (value.kind == std::ui::length_kind::fill) { 0.02 } else { 0.5 };
+            if (row.width(std::ui::px(72.0)).drag("", mut value.value, speed)) {
+                value.value = value.value.max(0.0);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+
+    bool ink_field(mut std::ui::immediate::scope& w, std::str label, mut std::ui::retained::ink& value, std::ui::palette& colors, bool may_be_unset, u64 id) {
+
+        mut std::ui::immediate::scope keyed = w.id(id);
+        mut std::ui::immediate::scope row = keyed.row();
+        std::array<std::ui::retained::color_role, 21> roles = GLT::editor::ink_roles();
+        std::array<std::str, 21> labels = [if (may_be_unset) { "The look's" } else { "None" }, "Own colour", "Background", "Surface", "Surface raised",
+            "Surface sunken", "Chrome", "Primary", "Primary hover", "Primary pressed", "On primary", "Text", "Text muted", "Text faint", "Border", "Line",
+            "Focus", "Success", "Warning", "Danger", "Shadow"];
+        mut usize chosen = 0;
+        for (usize listed : 0..roles.length()) {
+            if (roles[listed] == value.role) { chosen = listed; }
+        }
+        mut bool changed = false;
+        GLT::editor::row_label(mut row, label);
+        if (row.width(std::ui::fill(1.0)).combo("", mut chosen, labels.as_span())) {
+            if (roles[chosen] == std::ui::retained::color_role::fixed && value.role != std::ui::retained::color_role::fixed) {
+                // its own colour starts as what it showed
+                value.fixed = if (value.is_set()) { value.color_in(colors).with_alpha(1.0) } else { colors.primary };
+            }
+            value.role = roles[chosen];
+            changed = true;
+        }
+        f32 swatch_height = row.theme().controls.row_height * row.theme().density;
+        std::ui::rect swatch = row.allocate(std::ui::vec2{ .x = 30.0, .y = swatch_height }).shrunk(3.0);
+        if (value.role == std::ui::retained::color_role::fixed) {
+            if (row.color_picker("own colour", swatch, mut value.fixed, false, false)) { changed = true; }
+        } else {
+            mut std::ui::painter p = row.painter();
+            if (value.is_set()) {
+                p.list.fill(swatch, value.color_in(colors).with_alpha(1.0), 4.0);
+            } else {
+                // none: a clear swatch with a stroke through it
+                p.list.stroke(swatch.shrunk(0.5), colors.border, 4.0, 1.0);
+                p.list.line(std::ui::vec2{ .x = swatch.x + 4.0, .y = swatch.bottom() - 4.0 }, std::ui::vec2{ .x = swatch.right() - 4.0, .y = swatch.y + 4.0 }, 1.0, colors.border);
+            }
+        }
+        if (value.is_set()) {
+            if (row.width(std::ui::px(56.0)).drag("", mut value.alpha, 0.005)) {
+                value.alpha = value.alpha.clamp(0.0, 1.0);
+                changed = true;
+            }
+            row.tooltip("How opaque it is drawn (0 clear, 1 solid)");
+        }
+        return changed;
+    }
+
+
+    bool edges_field(mut std::ui::immediate::scope& w, std::str label, mut std::ui::retained::edges& value, u64 id) {
+
+        mut std::ui::immediate::scope keyed = w.id(id);
+        mut std::ui::immediate::scope row = keyed.row();
+        GLT::editor::row_label(mut row, label);
+        mut bool changed = row.width(std::ui::fill(1.0)).drag("", mut value.left, 0.5);
+        changed = row.width(std::ui::fill(1.0)).drag("", mut value.top, 0.5) || changed;
+        changed = row.width(std::ui::fill(1.0)).drag("", mut value.right, 0.5) || changed;
+        changed = row.width(std::ui::fill(1.0)).drag("", mut value.bottom, 0.5) || changed;
+        row.tooltip("Left, top, right, bottom (pixels)");
+        return changed;
+    }
+
+
+    bool own_number_field(mut std::ui::immediate::scope& w, std::str label, mut f32& value, f32 own_start, f64 speed, u64 id) {
+
+        mut std::ui::immediate::scope keyed = w.id(id);
+        mut std::ui::immediate::scope row = keyed.row();
+        mut bool own = value >= 0.0;
+        mut bool changed = false;
+        if (row.checkbox(label, mut own)) {
+            value = if (own) { own_start } else { -1.0 };
+            changed = true;
+        }
+        row.tooltip("Off: the look's. On: a number of its own");
+        if (own) {
+            if (row.width(std::ui::px(84.0)).drag("", mut value, speed)) {
+                value = value.max(0.0);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+
+    bool name_field(mut std::ui::immediate::scope& w, std::str label, mut std::string& value, std::span<std::string> choices, std::str none_label, u64 id) {
+
+        mut std::ui::immediate::scope keyed = w.id(id);
+        mut usize chosen = 0;
+        for (usize listed : 0..choices.length()) {
+            if (choices[listed] == value) { chosen = listed + 1; }
+        }
+        // a name that isn't among the choices (a file that is gone) stays, shown as it is
+        bool unknown = chosen == 0 && !value.is_empty();
+        std::string kept = value.clone();
+        mut bool picked = false;
+        {
+            mut std::darray<std::str> shown = default;
+            shown.push(none_label);
+            for (usize listed : 0..choices.length()) { shown.push(choices[listed].as_str()); }
+            if (unknown) {
+                shown.push(kept.as_str());
+                chosen = shown.length() - 1;
+            }
+            picked = keyed.combo(label, mut chosen, shown.as_span());
+        }
+        if (!picked || chosen > choices.length()) { return false; }
+        value = if (chosen == 0) { std::string{} } else { choices[chosen - 1].clone() };
+        return true;
+    }
+
+
+    std::string interface_title(std::str path) {
+
+        return GLT::inspect::label_of(std::filesystem::path::from(path).stem());
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+}

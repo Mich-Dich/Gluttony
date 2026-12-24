@@ -4,8 +4,12 @@ import engine::game::session;
 import engine::game::session_manager;
 import engine::render::scene;
 import engine::render::shapes;
+import engine::render::particles;
 import engine::world::space;
 import engine::physics::body;
+import engine::render::water;
+import engine::wind::wind;
+import engine::wind::force;
 import simulation;
 
 
@@ -14,7 +18,8 @@ import simulation;
 // written back, contacts as events, queries, an entity moved by hand, a collider removed, a region a million meters
 // from the origin (the transforms stay in its frame, the bodies are in world space), step hooks pushing bodies at points,
 // a moved center of mass and a scaled inertia, hull and height field colliders, joints, and transforms drawn between
-// steps. `edaxc test` in plugin/physics runs it
+// steps, the engine's wind pushing bodies (a crate slid, held and asleep, a hull turned), and small things on their way
+// (an emitter's particles) stopped by what has a collider. `edaxc test` in plugin/physics runs it
 
 
 // A world as a session has it, with the sample's region far away
@@ -625,6 +630,204 @@ void compound_pieces() {
 }
 
 
+// `world`'s wind: steady, `speed` m/s to +x at the height of a crate on the floor (10 m over a ground 9.5 m down)
+void blow(mut std::ecs::world& world, f32 speed) {
+
+    world.set_resource(GLT::wind::forced{ .wind = GLT::wind::settings{ .direction = 0.0, .speed = speed, .gustiness = 0.0,
+        .veer = 0.0, .ground = -9.5 } });
+    GLT::wind::update(mut world, 0.0);
+}
+
+
+void wind_on_bodies() {
+
+    mut std::ecs::world world = session_world();
+    mut std::event::router events = std::event::router::make();
+    mut physics_plugin::jolt_simulation sim = physics_plugin::jolt_simulation::make(world).expect("a simulation");
+    std::ecs::entity floor = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, -0.5, 0.0)) },
+        GLT::physics::collider{ .half_extent = std::math::vec3::make(200.0, 0.5, 200.0) });
+    std::ecs::entity crate = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 0.5, 0.0)) },
+        GLT::physics::collider{}, GLT::physics::rigid_body{ .mass = 50.0 });
+
+    // no wind, then one that friction holds (half its weight): the crate falls asleep and stays asleep
+    run(mut sim, mut world, mut events, 2.0);
+    run_time check (sim.active_body_count() == 0) else "a crate at rest falls asleep";
+    blow(mut world, 10.0);
+    mut u32 awake = 0;
+    for (u32 i : 0..240) {
+        run(mut sim, mut world, mut events, 1.0 / 60.0);
+        awake += sim.active_body_count();
+    }
+    f32 held = world.get<GLT::render::transform>(crate).world.c3.x;
+    std::println(f"wind 10 m/s: the crate at {held}, awake in {awake} of 240 steps");
+    run_time check (held.abs() < 0.01 && awake == 0) else "a wind that friction holds leaves it asleep";
+
+    // a gale stronger than its friction slides it, and it lies still again when the wind drops
+    blow(mut world, 45.0);
+    run(mut sim, mut world, mut events, 2.0);
+    f32 slid = world.get<GLT::render::transform>(crate).world.c3.x;
+    std::println(f"wind 45 m/s: the crate at {slid}");
+    run_time check (slid > 3.0) else "a gale slides it";
+    blow(mut world, 0.0);
+    run(mut sim, mut world, mut events, 5.0);
+    run_time check (sim.active_body_count() == 0) else "at rest and asleep once the wind is gone";
+
+    // a tall thin crate topples in a wind that would not slide it
+    std::ecs::entity tall = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 1.5, 40.0)) },
+        GLT::physics::collider{ .half_extent = std::math::vec3::make(0.15, 1.5, 0.5) }, GLT::physics::rigid_body{ .mass = 50.0 });
+    run(mut sim, mut world, mut events, 2.0);
+    blow(mut world, 11.0);
+    run(mut sim, mut world, mut events, 6.0);
+    std::println(f"wind 11 m/s: the tall crate's middle at {height_of(world, tall)}");
+    run_time check (height_of(world, tall) < 0.5) else "a tall thin crate topples";
+
+    // a hull adrift (no gravity, no ground): it drifts with the wind, and with its weight at one end swings that end
+    // into the wind
+    blow(mut world, 10.0);
+    std::ecs::entity hull = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 50.0, 0.0)) },
+        GLT::physics::collider{ .half_extent = std::math::vec3::make(1.5, 1.0, 6.0) },
+        GLT::physics::rigid_body{ .mass = 2000.0, .gravity_factor = 0.0, .angular_damping = 0.0, .linear_damping = 0.0,
+            .center_of_mass_offset = std::math::vec3::make(0.0, 0.0, -2.0) });
+    run(mut sim, mut world, mut events, 8.0);
+    std::math::mat4x3 swung = world.get<GLT::render::transform>(hull).world;
+    GLT::physics::body_state adrift = sim.state_of(hull).expect("a state");
+    std::println(f"hull: x {swung.c3.x}, speed {adrift.linear.x}, its light end points to {swung.c2.x} {swung.c2.z}");
+    run_time check (adrift.linear.x > 2.0 && adrift.linear.x < 10.0) else "the hull drifts downwind";
+    run_time check (swung.c2.x > 0.5) else "its light end swings downwind";
+}
+
+
+// How many of an emitter's particles are inside the box of `half` around `center` (by more than a centimeter)
+usize inside_box(std::ecs::world& world, std::ecs::entity emitter, std::math::vec3 center, std::math::vec3 half) {
+
+    mut usize found = 0;
+    for (GLT::render::particle& drop : world.get<GLT::render::particle_state>(emitter).particles) {
+        std::math::vec3 off = drop.position - center;
+        if (off.x.abs() < half.x - 0.01 && off.y.abs() < half.y - 0.01 && off.z.abs() < half.z - 0.01)
+            found += 1;
+    }
+    return found;
+}
+
+
+// One pass of a session whose simulation is in the world (as the plugin keeps it): the bodies, then the particles
+void pass_with_particles(mut std::ecs::world& world, mut std::event::router& events, f32 seconds) {
+
+    mut GLT::physics::scene scene = world.take_resource<GLT::physics::scene>().expect("the simulation");
+    GLT::physics::run_pass(mut world, mut events, mut *scene.simulation, seconds, true);
+    world.set_resource(move scene);
+    GLT::render::update_particles(mut world, seconds, seconds, true);
+    world.update();
+}
+
+
+void particles_meet_colliders() {
+
+    mut std::ecs::world world = session_world();
+    mut std::event::router events = std::event::router::make();
+    std::unique_ptr<physics_plugin::jolt_simulation> made =
+        std::unique_ptr<physics_plugin::jolt_simulation>::make(physics_plugin::jolt_simulation::make(world).expect("a simulation"));
+    world.set_resource(GLT::physics::scene{ .simulation = move made });
+    // a still crate two meters wide around the origin, a sensor over it, and a slab that code moves along x
+    std::ecs::entity crate = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::identity() },
+        GLT::physics::collider{ .half_extent = std::math::vec3::make(1.0, 1.0, 1.0) });
+    world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 2.2, 0.0)) },
+        GLT::physics::collider{ .half_extent = std::math::vec3::make(1.0, 0.2, 1.0), .sensor = true });
+    std::ecs::entity slab = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(10.0, 0.0, 20.0)) },
+        GLT::physics::collider{ .half_extent = std::math::vec3::make(1.0, 0.5, 1.0) },
+        GLT::physics::rigid_body{ .motion = GLT::physics::motion::kinematic });
+    for (u32 moved : 0..30) {
+        world.get_mut<GLT::render::transform>(slab).world = std::math::mat4x3::translation(
+            std::math::vec3::make(10.0 + cast::round<f32>(moved + 1) * 2.0 / 60.0, 0.0, 20.0));
+        pass_with_particles(mut world, mut events, 1.0 / 60.0);
+    }
+
+    // points on their way: down onto the crate (through the sensor), past it, one that starts inside it 20 cm from
+    // its side, and one down onto the moving slab
+    std::array<GLT::physics::moving_point, 4> ways = [
+        GLT::physics::moving_point{ .from = std::math::vec3<f64>::make(0.0, 3.0, 0.0), .motion = std::math::vec3::make(0.0, -4.0, 0.0) },
+        GLT::physics::moving_point{ .from = std::math::vec3<f64>::make(5.0, 3.0, 0.0), .motion = std::math::vec3::make(0.0, -4.0, 0.0) },
+        GLT::physics::moving_point{ .from = std::math::vec3<f64>::make(0.8, 0.0, 0.0), .motion = std::math::vec3::make(-0.1, 0.0, 0.0) },
+        GLT::physics::moving_point{ .from = std::math::vec3<f64>::make(11.0, 3.0, 20.0), .motion = std::math::vec3::make(0.0, -4.0, 0.0) }];
+    mut std::darray<GLT::physics::point_met> answers = default;
+    (*world.resource<GLT::physics::scene>().simulation).cast_points(ways.as_span(), GLT::physics::all_layers, mut answers);
+    run_time check (answers.length() == 4) else "an answer per point";
+    std::println(f"points: onto the crate at {answers[0].fraction} of the way; from inside it {answers[2].inside} m to get out along {answers[2].normal.x}; the slab moves at {answers[3].velocity.x} m/s");
+    run_time check (answers[0].met && answers[0].entity == crate && (answers[0].fraction - 0.5).abs() < 0.01 && answers[0].normal.y > 0.99)
+        else "the point from above meets the crate's top, not the sensor over it";
+    run_time check (answers[0].inside == 0.0 && std::math::length(answers[0].velocity) < 0.001) else "from outside, and the crate stands still";
+    run_time check (!answers[1].met) else "the point past the crate meets nothing";
+    run_time check (answers[2].met && answers[2].fraction == 0.0 && answers[2].normal.x > 0.99 && (answers[2].inside - 0.2).abs() < 0.01
+        && (answers[2].point.x - 1.0).abs() < 0.01) else "the point inside the crate gets out through its nearest side";
+    run_time check (answers[3].met && answers[3].entity == slab && (answers[3].velocity.x - 2.0).abs() < 0.1)
+        else "the slab's own speed comes with what meets it";
+
+    // drops falling onto the crate: with `collide` none gets into it, they come off its top and run down its sides;
+    // without it they fall through
+    std::array<bool, 2> stopped_or_not = [true, false];
+    for (bool stopped : stopped_or_not) {
+        std::ecs::entity rain = world.spawn(
+            GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 3.0, 0.0)) },
+            GLT::render::particle_emitter{ .rate = 120.0, .max_particles = 2000, .lifetime = 1.5, .lifetime_spread = 0.0,
+                .shape = GLT::render::emitter_shape::disc, .extent = std::math::vec3::make(1.4, 0.0, 0.0),
+                .direction = std::math::vec3::make(0.0, -1.0, 0.0), .spread = std::math::deg(5.0), .speed = 3.0, .gravity = 1.0, .drag = 0.0,
+                .collide = stopped });
+        mut usize inside = 0;
+        mut usize most = 0;
+        for (u32 passes : 0..120) {
+            pass_with_particles(mut world, mut events, 1.0 / 60.0);
+            inside = inside.max(inside_box(world, rain, std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(1.0, 1.0, 1.0)));
+            most = most.max(world.get<GLT::render::particle_state>(rain).particles.length());
+        }
+        std::println(f"drops onto the crate, collide {stopped}: {most} alive at most, {inside} inside the crate at most");
+        if (stopped) {
+            run_time check (most > 100 && inside == 0) else "no drop gets into the crate";
+        } else {
+            run_time check (inside > 20) else "without collide the drops fall through the crate";
+        }
+        world.destroy(rain);
+        world.update();
+    }
+
+    // drops hanging in the air in a row, and the slab driven over them: it pushes them out of its way, none ends up in it
+    world.get_mut<GLT::render::transform>(slab).world = std::math::mat4x3::translation(std::math::vec3::make(-6.0, 5.0, 20.0));
+    pass_with_particles(mut world, mut events, 1.0 / 60.0);
+    std::ecs::entity hanging = world.spawn(
+        GLT::render::transform{ .world = std::math::mat4x3::identity() },
+        GLT::render::particle_emitter{ .emitting = false, .rate = 0.0, .max_particles = 100, .lifetime = 100.0, .gravity = 0.0, .drag = 0.0,
+            .collide = true },
+        GLT::render::particle_state{});
+    for (u32 number : 0..40) {
+        world.get_mut_unmarked<GLT::render::particle_state>(hanging).particles.push(GLT::render::particle{
+            .position = std::math::vec3::make(-2.0 + 0.1 * cast::round<f32>(number), 5.0 + 0.3 * std::math::sin(std::math::rad(cast::round<f32>(number))), 20.0),
+            .life = 100.0 });
+    }
+    mut usize swallowed = 0;
+    for (u32 moved : 0..240) {
+        f32 slab_x = -6.0 + cast::round<f32>(moved + 1) * 3.0 / 60.0;
+        world.get_mut<GLT::render::transform>(slab).world = std::math::mat4x3::translation(std::math::vec3::make(slab_x, 5.0, 20.0));
+        pass_with_particles(mut world, mut events, 1.0 / 60.0);
+        // (the body is where the last pass put it: a step behind its transform)
+        swallowed = swallowed.max(inside_box(world, hanging, std::math::vec3::make(slab_x - 3.0 / 60.0, 5.0, 20.0), std::math::vec3::make(0.95, 0.45, 0.95)));
+    }
+    mut usize pushed = 0;
+    for (GLT::render::particle& drop : world.get<GLT::render::particle_state>(hanging).particles) {
+        if (std::math::abs(drop.position.y - 5.0) > 0.45 || drop.position.x > 2.5)
+            pushed += 1;
+    }
+    std::println(f"a slab driven over 40 hanging drops: {swallowed} inside it at most, {pushed} pushed out of its way");
+    run_time check (swallowed == 0) else "no drop ends up inside the slab that moves over it";
+    run_time check (pushed == 40) else "every drop was pushed out of the slab's way";
+}
+
+
 i32 main() {
 
     falls_and_rests();
@@ -637,6 +840,8 @@ i32 main() {
     compound_pieces();
     joints();
     interpolated();
+    wind_on_bodies();
+    particles_meet_colliders();
     std::println("physics: all passed");
     return 0;
 }

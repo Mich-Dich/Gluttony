@@ -1,0 +1,96 @@
+// Rain that lands ("sky:splash"): small crowns of droplets where the cover says the rain gets to, on roofs and railings as on the
+// ground. Every quad lives a third of a second, then it is somewhere else. src/fall makes the entity
+
+material {
+    blend = translucent;
+    shading = lit;
+    two_sided = true;
+}
+
+parameters {
+    texture state = "sky:state"         { group = "Tables"; usage = linear; wrap = clamp; filter = nearest; }
+    texture cover = "sky:cover"         { group = "Tables"; usage = linear; wrap = clamp; filter = nearest; }
+    texture cover_far = "sky:cover_far" { group = "Tables"; usage = linear; wrap = clamp; filter = nearest; }
+    float   kind = 3                    { group = "Kind"; min = 3; max = 3; }
+    float   size = 0.075                { group = "Splashes"; min = 0.01; max = 0.5; description = "How wide a splash gets (m)"; }
+    float   opacity = 0.7               { group = "Splashes"; min = 0; max = 1; }
+}
+
+const float SIDE = 32.0;
+
+float speckle(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+// The place under `q` (meters across the falling direction, from the camera) where the rain lands
+vec3 landing(vec2 q, vec3 right, vec3 down, vec3 along, out float met) {
+    vec3 start = right * q.x + down * q.y;
+    vec3 at = cover_place(14, start);
+    met = sample_texture_level(params.cover, at.xy, 0.0).x;
+    return start + along * (met - at.z);
+}
+
+void vertex(inout vertex_data v) {
+    vec4 own = v.color;
+    vec4 fall = state_of(6);
+    vec4 amounts = state_of(7);
+    vec4 eye = state_of(20);
+    float age = fall.w / (0.26 + 0.12 * own.y) + own.z * 7.0;
+    float life = fract(age);
+    float round_of = mod(floor(age), 1021.0);
+    v.world_position = vec3(0.0);               // (every corner at one point: nothing to draw)
+    v.color = vec4(0.0);
+    if (own.w >= amounts.x) {
+        return;
+    }
+    // the cover's own axes (its rows hold them over its width)
+    vec3 right = normalize(state_of(14).xyz);
+    vec3 down = normalize(state_of(15).xyz);
+    vec2 place = vec2(speckle(vec3(own.x * 913.0, own.w * 719.0, round_of)), speckle(vec3(own.y * 631.0, round_of + 0.5, own.w * 877.0)));
+    vec2 q = mod(place * SIDE - eye.xy, SIDE) - SIDE * 0.5;
+    float met;
+    vec3 p = landing(q, right, down, fall.xyz, met);
+    float away = length(p);
+    if (met <= 0.0 || met >= eye.z * 0.999 || away > 14.0 || away < 0.4 || p.y < amounts.z) {
+        return;
+    }
+    // what it lands on has to be about level there
+    float beside_met;
+    const float STEP = 0.13;
+    vec3 a = landing(q + vec2(STEP, 0.0), right, down, fall.xyz, beside_met) - p;
+    vec3 b = landing(q + vec2(0.0, STEP), right, down, fall.xyz, beside_met) - p;
+    vec3 n = normalize(cross(a, b));
+    n = n.y < 0.0 ? -n : n;
+    if (n.y < 0.6) {
+        return;
+    }
+    vec3 to_camera = -p / away;
+    vec3 across = normalize(cross(vec3(0.0, 1.0, 0.0), to_camera));
+    float size = params.size * (0.6 + 0.8 * own.x);
+    v.world_position = p + n * 0.004 + across * (v.uv.x - 0.5) * size + vec3(0.0, v.uv.y * size, 0.0);
+    v.world_normal = normalize(to_camera + vec3(0.0, 0.9, 0.0));
+    v.color = vec4(own.xy, life, 1.0 - smoothstep(8.0, 14.0, away));
+}
+
+void surface(surface_input i, inout surface_output o) {
+    float life = i.color.z;
+    vec2 at = vec2(i.uv.x * 2.0 - 1.0, i.uv.y);
+    float shape = 0.0;
+    // droplets on their way up and out and down again
+    for (int n = 0; n < 6; n++) {
+        float r = speckle(vec3(i.color.x * 517.0, i.color.y * 311.0, float(n) * 7.7));
+        float out_to = (float(n) / 2.5 - 1.0) * (0.5 + 0.4 * r);
+        vec2 drop = vec2(out_to * life, (1.1 + 1.6 * r) * life * (1.0 - life * (0.95 + 0.3 * r)) + 0.03);
+        shape = max(shape, 1.0 - smoothstep(0.03, 0.085, length((at - drop) * vec2(0.5, 1.0))));
+    }
+    // and the ring they leave, seen flat
+    vec2 ring = vec2(at.x, (at.y - 0.02) * 7.0);
+    shape = max(shape, 0.35 * (1.0 - smoothstep(0.0, 0.16, abs(length(ring) - 0.9 * life))));
+    o.base_color = vec3(0.85, 0.88, 0.92);
+    o.roughness = 1.0;
+    o.specular = 0.0;
+    o.translucency = 0.5;
+    o.opacity = shape * (1.0 - life) * i.color.a * params.opacity;
+}

@@ -2,6 +2,7 @@
 import std;
 import engine::plugin_system::i_renderer;
 import engine::platform::window_types;
+import engine::render::feature_host;
 
 
 
@@ -40,6 +41,9 @@ namespace path_tracer {
         u32                                         height = 0;
         u32                                         flags = 0;
         bool                                        caustics = true;
+        // the share of the caustics' rays along a side that are sent (1: path_tracer::caustics_photons of them; a
+        // host that has its lighting traced at a lower resolution asks for as many fewer)
+        f32                                         caustics_detail = 1.0;
         // a timestamp query of the host's (its VkQueryPool and the query's index; 0: none) written where the scene's
         // structures are done and the rays begin, so the host can tell the two apart in the GPU's time
         u64                                         timer = 0;
@@ -94,6 +98,12 @@ namespace path_tracer {
 
     // FUNCTION DECLARATION ============================================================================================
 
+    // Why rays can't be traced on the device `info` describes, in words for the log and for a settings window; none:
+    // they can. Tracing needs ray tracing hardware, buffer device addresses and descriptor indexing. Ray tracing that
+    // a driver only emulates (std: gpu_info::ray_tracing_emulated) counts as none: it loses the device on a real
+    // scene. GLT_EMULATED_RAY_TRACING=1 lets it count anyway (the tests on a software device)
+    std::option<std::string> ray_tracing_problem(vk::gpu_info& info);
+
     // TEMPLATE DECLARATION ============================================================================================
 
     // CLASS DECLARATION ===============================================================================================
@@ -135,6 +145,9 @@ namespace path_tracer {
 
         // Main thread: what the next frame traces, copied out of the world
         void extract(mut GLT::api::extract_context& ctx) mut;
+
+        // Render thread, hosted: what the host's render features published this frame (the tracer has none of its own then)
+        void set_published(std::darray<GLT::render::published_texture> textures) mut;
 
         // Render thread, hosted: the scene's structures and the lighting `request` asks for recorded into the host's frame
         // `f` (its slot and command buffer), with a barrier after it for the host's fragment and compute shaders. The

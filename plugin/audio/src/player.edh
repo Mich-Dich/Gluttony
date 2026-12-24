@@ -14,6 +14,10 @@ namespace audio_plugin {
 
     // CONSTANTS =======================================================================================================
 
+    // The wind that is as loud as it gets (m/s), and the one nobody hears any more
+    compile_time f32 loudest_wind = 30.0;
+    compile_time f32 faintest_wind = 1.0;
+
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
@@ -46,6 +50,10 @@ namespace audio_plugin {
 
         // Stops the voices of `request`'s sound (or all of them)
         void stop(GLT::audio::stop_sounds& request) mut;
+
+        // The world's wind at the ear, `speed` m/s now (gusts included), `volume` 0 to 1: a howl that rises and gets louder
+        // with it, started when there is something to hear and faded out when there is not. Once per pass
+        void hear_wind(f32 speed, f32 volume) mut;
 
         // Takes the pass's asset changes: reloaded sounds are decoded again at their next start, unloaded ones forgotten
         void assets_changed(std::span<std::asset::change> changes) mut;

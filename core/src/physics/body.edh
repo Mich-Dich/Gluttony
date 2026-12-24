@@ -118,6 +118,31 @@ namespace GLT::physics {
     }
 
 
+    // A small thing on its way through the world for a moment (a particle, a droplet, a spark): from `from` along
+    // `motion`, as far as `motion` is long
+    struct moving_point {
+
+        std::math::vec3<f64>                        from = default;         // world space
+        std::math::vec3                             motion = default;
+    }
+
+
+    // What a moving point met on its way (`met`; without it the rest says nothing): where, the surface's normal there
+    // and how fast the body moves at that place. A point that starts inside a solid body (the body moved over it, or
+    // the point was made in there) meets it at once: `fraction` is 0, `point` is where it gets out by the shortest
+    // way, `normal` points that way and `inside` is how far that is
+    struct point_met {
+
+        bool                                        met = false;
+        std::ecs::entity                            entity = std::ecs::entity::null();
+        f32                                         fraction = 0.0;         // of the way: 0 at the start, 1 at the end
+        std::math::vec3<f64>                        point = default;        // world space
+        std::math::vec3                             normal = default;
+        std::math::vec3                             velocity = default;     // the body's at `point` (m/s)
+        f32                                         inside = 0.0;           // m
+    }
+
+
     // How fast a body moves: m/s and rad/s, world space
     struct velocity {
 
@@ -344,6 +369,10 @@ namespace GLT::physics {
 
         // The entities a sphere at `center` overlaps, added to `out`
         void overlap_sphere(std::math::vec3<f64> center, f32 radius, u64 layers, mut std::darray<std::ecs::entity>& out);
+
+        // Where each of `points` first meets a collider of `layers` on its way (sensors don't stop them): one answer
+        // per point, in their order, added to `out`. For many small things at once (an emitter's particles)
+        void cast_points(std::span<GLT::physics::moving_point> points, u64 layers, mut std::darray<GLT::physics::point_met>& out);
 
         // Whether `e` has a body
         bool has_body(std::ecs::entity e);

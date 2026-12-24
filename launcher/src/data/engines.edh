@@ -22,6 +22,8 @@ namespace GLT::launcher {
         std::string                                             path = default;
         u64                                                     size = 0;
         i64                                                     modified = 0;       // Unix seconds of the last change
+
+        bool operator==(GLT::launcher::plugin_file& other) = default;
     }
 
 
@@ -35,7 +37,11 @@ namespace GLT::launcher {
         std::option<std::filesystem::absolute_path>             repository = std::none;
         bool                                                    found = false;
         std::darray<GLT::launcher::plugin_file>                 plugins = default;
-        std::darray<GLT::catalog::plugin_entry>                 catalog = default;  // what the plugins say about themselves
+        i64                                                     modified = 0;       // of the executable (Unix seconds)
+        // what the plugins say about themselves, as the engine reads them (only it can open them), and why that isn't
+        // known ("": it is)
+        std::darray<GLT::catalog::plugin_entry>                 catalog = default;
+        std::string                                             catalog_problem = default;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -54,6 +60,15 @@ namespace GLT::launcher {
     // The engine in `dir` with its plugins (`found` false when there is no executable)
     GLT::launcher::engine_install read_engine(std::filesystem::absolute_path& dir, bool source_build,
         std::option<std::filesystem::absolute_path> repository);
+
+
+    // Reads `engine` again when its executable or a plugin file changed since (it was built while the launcher is open).
+    // Whether it did
+    bool refresh_engine(mut GLT::launcher::engine_install& engine);
+
+
+    // The plugin files of `engine` it can't open, by name: built by another compiler, or for another build of the engine
+    std::darray<std::string> unreadable_plugins(GLT::launcher::engine_install& engine);
 
 
     // The engine's executable

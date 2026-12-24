@@ -14,6 +14,7 @@ import render::follow;
 import audio::sound;
 import prefab::prefab;
 import game::clock;
+import wind::wind;
 
 // hot code: optimized in every build, debug included
 @std::optimize{ .level = std::build::optimization::speed };
@@ -145,6 +146,35 @@ namespace GLT::script {
 
         @std::ui::tooltip{ .text = "The point (m, the entity's own space): a propeller, an intake" }
         std::math::vec3                             at = default;
+    }
+
+    private struct get_wind_settings {
+
+        @std::ui::tooltip{ .text = "The point (m, the entity's own space): a sail, a mast's top" }
+        std::math::vec3                             at = default;
+    }
+
+    // (each empty: left as the wind is now)
+    private struct set_wind_settings {
+
+        @std::ui::tooltip{ .text = "Where the wind blows to, from +x towards +z (empty: as it is)" }
+        @std::ui::unit{ .text = "deg" }
+        @std::graph::optional
+        f32                                         direction = 0.0;
+        @std::ui::tooltip{ .text = "Its speed 10 m over the ground (empty: as it is)" }
+        @std::ui::range{ .min = 0.0, .max = 60.0 }
+        @std::ui::unit{ .text = "m/s" }
+        @std::graph::optional
+        f32                                         speed = 0.0;
+        @std::ui::tooltip{ .text = "The share of its speed gusts add and take, 0 to 1 (empty: as it is)" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::graph::optional
+        f32                                         gustiness = 0.0;
+        @std::ui::tooltip{ .text = "How far gusts turn it to either side (empty: as it is)" }
+        @std::ui::range{ .min = 0.0, .max = 45.0 }
+        @std::ui::unit{ .text = "deg" }
+        @std::graph::optional
+        f32                                         veer = 0.0;
     }
 
     private struct float_settings {
@@ -415,6 +445,28 @@ namespace GLT::script {
                         call.outputs.push(std::graph::value::number(0.0));
                     },
                 }
+            } else if (k == "get_wind") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                std::math::vec3 local = GLT::script::vector_setting(call, "at").value_or(std::math::vec3::zero());
+                // (in on_physics_step the body is further than its transform)
+                std::math::vec3 wind = match (GLT::script::body_of(this.world, e)) {
+                    std::some(state) => GLT::wind::at(this.world, GLT::script::world_point(state, local)),
+                    std::none => GLT::wind::at_entity(this.world, e, local),
+                };
+                f32 speed = std::math::length(wind);
+                f32 way = if (speed > 0.0) { cast<f32>(std::math::atan2(wind.z, wind.x)) * 180.0 / std::math::pi } else { 0.0 };
+                call.outputs.push(GLT::script::vector_value(wind));
+                call.outputs.push(std::graph::value::number(cast<f64>(speed)));
+                call.outputs.push(std::graph::value::number(cast<f64>(way)));
+            } else if (k == "set_wind") {
+                mut GLT::wind::settings wanted = GLT::wind::settings_now(mut this.world);
+                wanted.direction = GLT::script::number_setting(call, "direction", wanted.direction);
+                wanted.speed = GLT::script::number_setting(call, "speed", wanted.speed).max(0.0);
+                wanted.gustiness = GLT::script::number_setting(call, "gustiness", wanted.gustiness).clamp(0.0, 1.0);
+                wanted.veer = GLT::script::number_setting(call, "veer", wanted.veer).clamp(0.0, 45.0);
+                this.world.set_resource(GLT::wind::forced{ .wind = wanted });
+            } else if (k == "release_wind") {
+                this.world.take_resource<GLT::wind::forced>();
             } else if (k == "float_on_water") {
                 std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
                 f32 wet = GLT::script::float_body(mut this.world, e, call);
@@ -1233,6 +1285,28 @@ namespace GLT::script {
         depth.outputs.push(GLT::script::pin_of("under", "bool", "Whether it is under water"));
         depth.outputs.push(GLT::script::pin_of("surface", "f32", "The surface's height there (world)"));
         lib.add(move depth);
+
+        mut std::graph::node_kind get_wind = GLT::script::kind_of("get_wind", "Get wind", "Wind",
+            "The world's wind at a point of an entity, gusts included (0 in a world without a wind)");
+        get_wind.settings = std::graph::settings_of<GLT::script::get_wind_settings>();
+        get_wind.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
+        get_wind.outputs.push(GLT::script::pin_of("velocity", "vec3<f32>", "m/s in the world"));
+        get_wind.outputs.push(GLT::script::pin_of("speed", "f32", "m/s"));
+        get_wind.outputs.push(GLT::script::pin_of("direction", "f32", "Where it blows to (degrees, from +x towards +z)"));
+        lib.add(move get_wind);
+
+        mut std::graph::node_kind set_wind = GLT::script::kind_of("set_wind", "Set wind", "Wind",
+            "Sets the world's wind from the next pass on, in place of the world's own settings (which stay as they are): bodies, waves, particles, materials and the sound all follow it");
+        set_wind.settings = std::graph::settings_of<GLT::script::set_wind_settings>();
+        set_wind.step_in = true;
+        set_wind.step_outs.push(std::string::from("then"));
+        lib.add(move set_wind);
+
+        mut std::graph::node_kind release_wind = GLT::script::kind_of("release_wind", "Release wind", "Wind",
+            "Gives the wind back to the world's own settings after Set wind");
+        release_wind.step_in = true;
+        release_wind.step_outs.push(std::string::from("then"));
+        lib.add(move release_wind);
 
         mut std::graph::node_kind floats = GLT::script::kind_of("float_on_water", "Float on water", "Physics",
             "Floats an entity's body on the water as a box: sensors in two rows under it carry it, damp its bobbing and hold it against moving through the water (along its longer side easily, across it hard); in on_physics_step");

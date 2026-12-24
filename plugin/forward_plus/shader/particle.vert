@@ -54,6 +54,9 @@ void main() {
 
     // the light it gets: the ambient light (from above and below, half each) and the sun's, half facing it
     vec3 light = (f.ambient.rgb + f.ambient_below.rgb) * 0.5;
+    if (f.sky.y > 0.5) {
+        light = (textureLod(sky_around, vec3(0.0, 1.0, 0.0), 0.0).rgb + textureLod(sky_around, vec3(0.0, -1.0, 0.0), 0.0).rgb) * 0.5 * f.sky.z;
+    }
     int flags = int(in_shape.y + 0.5);
     bool adds = (flags & 1) != 0;
     bool droplet = (flags & 2) != 0;
@@ -86,6 +89,9 @@ void main() {
     }
     vec3 fog_rgb;
     float fogged = fog_amount(f, center, fog_rgb);
+    if (f.sky.y > 0.5) {
+        fog_rgb = mix(fog_rgb, textureLod(sky_blurred, fog_way(center), 1.0).rgb, f.sky.w);
+    }
     rgb = adds ? rgb * (1.0 - fogged) : mix(rgb, fog_rgb, fogged);
     v_color = vec4(rgb * alpha, adds ? 0.0 : alpha);
     v_corner = c;

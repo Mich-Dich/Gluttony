@@ -1,0 +1,392 @@
+import std;
+import physics::body;
+import render::scene;
+import render::water;
+import wind::wind;
+import wind::force;
+
+
+
+// The wind's push on bodies without a physics plugin: what a collider shows the wind, the drag of the air rushing
+// past, which bodies are pushed and which are left alone, what water hides of a body, the points a long body is
+// pushed at (so it turns), and a
+// crate drifting up to the wind's speed, on a stand-in simulation that only adds up pushes and moves its bodies by
+// them. `edaxc test` in core runs it
+
+namespace m = std::math;
+
+// A body of the stand-in simulation: where it is and how it moves, what it was pushed with since its last step (and
+// in the step before: `felt`, `turned`, `pushed`), and how hard it is to turn around y
+struct drifter {
+
+    std::ecs::entity                            entity = std::ecs::entity::null();
+    GLT::physics::body_state                    state = default;
+    f32                                         inertia = 1.0;
+    m::vec3                                     force = default;
+    m::vec3                                     torque = default;
+    u32                                         pushes = 0;
+    m::vec3                                     felt = default;
+    m::vec3                                     turned = default;
+    u32                                         pushed = 0;
+}
+
+
+// A simulation that knows nothing but pushes: a step moves every body by what it was pushed with
+class adrift : GLT::physics::simulation {
+
+    std::darray<drifter> bodies = default;
+    f32 banked = 0.0;
+
+    // A body for `e`: at `position`, `mass` kg, its center of mass `heavy_at` from its origin
+    void put(std::ecs::entity e, m::vec3<f64> position, f32 mass, m::vec3 heavy_at) mut {
+
+        bodies.push(drifter{
+            .entity = e,
+            .state = GLT::physics::body_state{ .position = position, .center_of_mass = position + heavy_at.to<f64>(), .mass = mass },
+            .inertia = mass * 12.0,
+        });
+    }
+
+    // The body of `e` (it has one)
+    drifter of(std::ecs::entity e) {
+
+        for (usize i : 0..bodies.length()) { if (bodies[i].entity == e) { return bodies[i]; } }
+        return drifter{};
+    }
+
+    // Sets how `e`'s body moves
+    void move(std::ecs::entity e, m::vec3 linear, m::vec3 angular) mut {
+
+        for (usize i : 0..bodies.length()) {
+            if (bodies[i].entity == e) {
+                bodies[i].state.linear = linear;
+                bodies[i].state.angular = angular;
+            }
+        }
+    }
+
+    // What the bodies were pushed with becomes what they felt, and they move by it for `seconds`
+    void settle(f32 seconds) mut {
+
+        for (usize i : 0..bodies.length()) {
+            mut drifter b = bodies[i];
+            b.felt = b.force;
+            b.turned = b.torque;
+            b.pushed = b.pushes;
+            b.state.linear = b.state.linear + b.force * (seconds / b.state.mass);
+            b.state.angular = b.state.angular + b.torque * (seconds / b.inertia);
+            m::vec3<f64> moved = (b.state.linear * seconds).to<f64>();
+            b.state.position = b.state.position + moved;
+            b.state.center_of_mass = b.state.center_of_mass + moved;
+            b.force = m::vec3::zero();
+            b.torque = m::vec3::zero();
+            b.pushes = 0;
+            bodies[i] = b;
+        }
+    }
+
+    void begin_pass(mut std::ecs::world& world, mut std::event::router& events, f32 seconds, bool running) mut override {
+
+        if (running) { banked += seconds; }
+    }
+
+    std::option<f32> step_due() override {
+
+        if (banked >= 1.0 / 60.0 - 0.0001) { return std::some(1.0 / 60.0); }
+        return std::none;
+    }
+
+    void step(mut std::event::router& events) mut override {
+
+        settle(1.0 / 60.0);
+        banked -= 1.0 / 60.0;
+    }
+
+    void end_pass(mut std::ecs::world& world) mut override { }
+    void stop(mut std::ecs::world& world) mut override { }
+    std::option<GLT::physics::hit> cast_ray(GLT::physics::ray r) override { return std::none; }
+    void cast_ray_all(GLT::physics::ray r, mut std::darray<GLT::physics::hit>& out) override { }
+    void overlap_sphere(m::vec3<f64> center, f32 radius, u64 layers, mut std::darray<std::ecs::entity>& out) override { }
+    void cast_points(std::span<GLT::physics::moving_point> points, u64 layers, mut std::darray<GLT::physics::point_met>& out) override { }
+
+    bool has_body(std::ecs::entity e) override {
+
+        for (usize i : 0..bodies.length()) { if (bodies[i].entity == e) { return true; } }
+        return false;
+    }
+
+    u32 body_count() override { return cast::truncate<u32>(bodies.length()); }
+    u32 active_body_count() override { return cast::truncate<u32>(bodies.length()); }
+
+    std::option<GLT::physics::body_state> state_of(std::ecs::entity e) override {
+
+        for (usize i : 0..bodies.length()) { if (bodies[i].entity == e) { return std::some(bodies[i].state); } }
+        return std::none;
+    }
+
+    std::option<GLT::physics::velocity> velocity_of(std::ecs::entity e) override { return std::none; }
+    std::option<m::vec3> velocity_at(std::ecs::entity e, m::vec3<f64> at) override { return std::none; }
+    void set_velocity(std::ecs::entity e, GLT::physics::velocity v) mut override { }
+    void add_impulse(std::ecs::entity e, m::vec3 impulse) mut override { }
+    void add_impulse_at(std::ecs::entity e, m::vec3 impulse, m::vec3<f64> at) mut override { }
+    void add_angular_impulse(std::ecs::entity e, m::vec3 impulse) mut override { }
+
+    void add_force(std::ecs::entity e, m::vec3 force) mut override {
+
+        for (usize i : 0..bodies.length()) {
+            if (bodies[i].entity == e) {
+                bodies[i].force = bodies[i].force + force;
+                bodies[i].pushes += 1;
+            }
+        }
+    }
+
+    void add_force_at(std::ecs::entity e, m::vec3 force, m::vec3<f64> at) mut override {
+
+        for (usize i : 0..bodies.length()) {
+            if (bodies[i].entity == e) {
+                m::vec3 arm = (at - bodies[i].state.center_of_mass).to<f32>();
+                bodies[i].force = bodies[i].force + force;
+                bodies[i].torque = bodies[i].torque + m::cross(arm, force);
+                bodies[i].pushes += 1;
+            }
+        }
+    }
+
+    void add_torque(std::ecs::entity e, m::vec3 torque) mut override { }
+    void wake_up(std::ecs::entity e) mut override { }
+    bool has_joint(std::ecs::entity e) override { return false; }
+    void debug_lines(mut std::darray<GLT::physics::debug_line>& out) mut override { }
+}
+
+
+// Whether `a` and `b` are within `slack` of each other
+bool near(f32 a, f32 b, f32 slack) { return m::abs(a - b) <= slack; }
+
+
+// A dynamic box of `half` sizes and `mass` kg at `position` (its center of mass `heavy_at` from its middle), in the
+// world and in the simulation
+std::ecs::entity crate(mut std::ecs::world& world, mut adrift& sea, m::vec3 position, m::vec3 half, f32 mass, m::vec3 heavy_at) {
+
+    std::ecs::entity e = world.spawn(GLT::render::transform{ .world = m::mat4x3::translation(position) },
+        GLT::physics::collider{ .shape = GLT::physics::shape_kind::box, .half_extent = half, .friction = 0.0 },
+        GLT::physics::rigid_body{ .mass = mass });
+    sea.put(e, position.to<f64>(), mass, heavy_at);
+    return e;
+}
+
+
+// One step's push on the bodies, and what they felt of it
+void blow(mut std::ecs::world& world, mut adrift& sea) {
+
+    GLT::wind::push_bodies(mut world, mut sea);
+    sea.settle(0.0);
+}
+
+
+i32 main() {
+
+    // what a collider shows the wind
+    GLT::physics::collider box = GLT::physics::collider{ .shape = GLT::physics::shape_kind::box, .half_extent = m::vec3::make(0.5, 0.5, 0.5) };
+    GLT::wind::outline block = GLT::wind::outline_of(box, std::none, m::vec3::make(2.0, 1.0, 4.0)).expect("a box is pushed");
+    run_time check (near(block.half_extent.x, 1.0, 0.0001) && near(block.half_extent.y, 0.5, 0.0001) && near(block.half_extent.z, 2.0, 0.0001))
+        else "a box as large as its entity's scale makes it";
+    run_time check (near(GLT::wind::area_across(block, m::vec3::make(1.0, 0.0, 0.0)), 4.0, 0.0001)) else "a box from its end: its end's area";
+    run_time check (near(GLT::wind::area_across(block, m::vec3::make(0.0, 0.0, -1.0)), 2.0, 0.0001)) else "from its side";
+    run_time check (near(GLT::wind::area_across(block, m::vec3::make(0.0, 1.0, 0.0)), 8.0, 0.0001)) else "from above";
+    f32 askew = GLT::wind::area_across(block, m::normalize(m::vec3::make(1.0, 0.0, 1.0)));
+    run_time check (near(askew, 4.2426, 0.001)) else f"from a corner: both faces, each by how much it is turned ({askew})";
+    GLT::physics::collider round = GLT::physics::collider{ .shape = GLT::physics::shape_kind::sphere, .radius = 0.5 };
+    GLT::wind::outline ball = GLT::wind::outline_of(round, std::none, m::vec3::one()).expect("a sphere is pushed");
+    run_time check (near(GLT::wind::area_across(ball, m::vec3::make(0.0, 0.0, 1.0)), m::pi * 0.25, 0.0001)) else "a sphere: its disc";
+    GLT::physics::collider post = GLT::physics::collider{ .shape = GLT::physics::shape_kind::cylinder, .radius = 0.5, .half_height = 1.0 };
+    GLT::wind::outline pole = GLT::wind::outline_of(post, std::none, m::vec3::one()).expect("a cylinder is pushed");
+    run_time check (near(GLT::wind::area_across(pole, m::vec3::make(1.0, 0.0, 0.0)), 2.0, 0.0001)
+        && near(GLT::wind::area_across(pole, m::vec3::make(0.0, 1.0, 0.0)), m::pi * 0.25, 0.0001)) else "a cylinder: its side, and its end from above";
+    // (a compound collider: the box around its pieces, moved by the collider's offset)
+    mut GLT::physics::collider_parts hull = GLT::physics::collider_parts{};
+    hull.pieces.push(GLT::physics::collider_piece{ .kind = GLT::physics::piece_kind::box, .center = m::vec3::make(-3.0, 0.0, 0.0),
+        .half_extent = m::vec3::make(1.0, 0.5, 1.0) });
+    mut GLT::physics::collider_piece bow = GLT::physics::collider_piece{ .kind = GLT::physics::piece_kind::convex_hull };
+    bow.points.push(m::vec3::make(6.0, 1.5, 0.0));
+    bow.points.push(m::vec3::make(2.0, -0.5, -1.5));
+    bow.points.push(m::vec3::make(2.0, -0.5, 1.5));
+    hull.pieces.push(move bow);
+    GLT::physics::collider plates = GLT::physics::collider{ .shape = GLT::physics::shape_kind::compound, .offset = m::vec3::make(0.0, 1.0, 0.0) };
+    GLT::wind::outline boat = GLT::wind::outline_of(plates, std::some(hull), m::vec3::one()).expect("a compound with pieces is pushed");
+    run_time check (near(boat.center.x, 1.0, 0.0001) && near(boat.center.y, 1.5, 0.0001) && near(boat.half_extent.x, 5.0, 0.0001)
+        && near(boat.half_extent.y, 1.0, 0.0001) && near(boat.half_extent.z, 1.5, 0.0001))
+        else f"a compound: the box around its pieces ({boat.center.x} {boat.center.y}, {boat.half_extent.x} {boat.half_extent.y} {boat.half_extent.z})";
+    run_time check (GLT::wind::outline_of(plates, std::none, m::vec3::one()).is_none()) else "a compound without pieces is not pushed";
+    GLT::physics::collider shell = GLT::physics::collider{ .shape = GLT::physics::shape_kind::convex_hull };
+    run_time check (GLT::wind::outline_of(shell, std::none, m::vec3::one()).is_none()) else "a collider made of the geometry is not pushed";
+
+    // the drag: half the air's density times the drag number, the area and the square of the speed, along the air
+    m::vec3 pushed = GLT::wind::drag_force(m::vec3::make(10.0, 0.0, 0.0), m::vec3::zero(), 1.0, 1.05);
+    run_time check (near(pushed.x, 64.3125, 0.001) && pushed.y == 0.0 && pushed.z == 0.0) else f"a square meter in 10 m/s: 64.3 N ({pushed.x})";
+    m::vec3 with_it = GLT::wind::drag_force(m::vec3::make(10.0, 0.0, 0.0), m::vec3::make(10.0, -3.0, 0.0), 1.0, 1.05);
+    run_time check (m::length(with_it) == 0.0) else "moving with the wind: no push, whatever it falls";
+    m::vec3 against = GLT::wind::drag_force(m::vec3::make(10.0, 0.0, 0.0), m::vec3::make(-10.0, 0.0, 0.0), 1.0, 1.05);
+    run_time check (near(against.x, 4.0 * 64.3125, 0.01)) else "against it at its speed: four times the push";
+
+    // a world with a steady wind to +x, 10 m/s at 10 m, and bodies 10 m up
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::physics::register_components(mut world);
+    GLT::wind::register_wind(mut world);
+    GLT::wind::register_force(mut world);
+    run_time check (world.has_resource<GLT::physics::step_hooks>() && world.resource<GLT::physics::step_hooks>().hooks.length() == 1
+        && world.resource<GLT::physics::step_hooks>().hooks[0].name.as_str() == GLT::wind::hook_name) else "the wind's step hook is added";
+    mut adrift sea = adrift{};
+    m::vec3 unit = m::vec3::make(0.5, 0.5, 0.5);
+    std::ecs::entity light = crate(mut world, mut sea, m::vec3::make(0.0, 10.0, 0.0), unit, 50.0, m::vec3::zero());
+    blow(mut world, mut sea);
+    run_time check (sea.of(light).pushed == 0) else "a world without wind pushes nothing";
+    GLT::wind::settings steady = GLT::wind::settings{ .direction = 0.0, .speed = 10.0, .gustiness = 0.0, .veer = 0.0 };
+    std::ecs::entity sky = world.spawn(steady);
+    GLT::wind::update(mut world, 0.0);
+    blow(mut world, mut sea);
+    run_time check (sea.of(light).pushed == 1 && near(sea.of(light).felt.x, 64.3125, 0.01) && near(m::length(sea.of(light).turned), 0.0, 0.001))
+        else f"a meter cube in 10 m/s: 64.3 N at its middle ({sea.of(light).felt.x}, {sea.of(light).pushed} pushes)";
+
+    // which bodies are pushed
+    std::ecs::entity still = world.spawn(GLT::render::transform{ .world = m::mat4x3::translation(m::vec3::make(5.0, 10.0, 0.0)) },
+        GLT::physics::collider{ .half_extent = unit });
+    sea.put(still, m::vec3<f64>::make(5.0, 10.0, 0.0), 50.0, m::vec3::zero());
+    std::ecs::entity carried = world.spawn(GLT::render::transform{ .world = m::mat4x3::translation(m::vec3::make(10.0, 10.0, 0.0)) },
+        GLT::physics::collider{ .half_extent = unit }, GLT::physics::rigid_body{ .motion = GLT::physics::motion::kinematic });
+    sea.put(carried, m::vec3<f64>::make(10.0, 10.0, 0.0), 50.0, m::vec3::zero());
+    std::ecs::entity trigger = world.spawn(GLT::render::transform{ .world = m::mat4x3::translation(m::vec3::make(15.0, 10.0, 0.0)) },
+        GLT::physics::collider{ .half_extent = unit, .sensor = true }, GLT::physics::rigid_body{ .mass = 50.0 });
+    sea.put(trigger, m::vec3<f64>::make(15.0, 10.0, 0.0), 50.0, m::vec3::zero());
+    std::ecs::entity calm = crate(mut world, mut sea, m::vec3::make(20.0, 10.0, 0.0), unit, 50.0, m::vec3::zero());
+    world.add(calm, GLT::wind::response{ .pushed = false });
+    std::ecs::entity slick = crate(mut world, mut sea, m::vec3::make(25.0, 10.0, 0.0), unit, 50.0, m::vec3::zero());
+    world.add(slick, GLT::wind::response{ .drag = 0.525, .exposed = 0.6 });
+    // (twice as large through its entity's scale: four times the area)
+    std::ecs::entity large = world.spawn(GLT::render::transform{ .world = m::mat4x3::trs(m::vec3::make(30.0, 10.0, 0.0), m::quat::identity(),
+        m::vec3::make(2.0, 2.0, 2.0)) }, GLT::physics::collider{ .half_extent = unit }, GLT::physics::rigid_body{ .mass = 50.0 });
+    sea.put(large, m::vec3<f64>::make(30.0, 10.0, 0.0), 50.0, m::vec3::zero());
+    blow(mut world, mut sea);
+    run_time check (sea.of(still).pushed == 0 && sea.of(carried).pushed == 0 && sea.of(trigger).pushed == 0)
+        else "what stands still, what is moved by its transform and a sensor are not pushed";
+    run_time check (sea.of(calm).pushed == 0) else "a body whose response says no is not pushed";
+    run_time check (near(sea.of(slick).felt.x, 64.3125 * 0.5 * 0.6, 0.01)) else f"its own drag and exposed share count ({sea.of(slick).felt.x})";
+    run_time check (near(sea.of(large).felt.x, 64.3125 * 4.0, 0.05)) else f"a scaled entity shows its scaled side ({sea.of(large).felt.x})";
+
+    // the wind's own push setting: 0 pushes nothing, 2 twice as hard
+    world.get_mut<GLT::wind::settings>(sky).push = 0.0;
+    GLT::wind::update(mut world, 0.0);
+    blow(mut world, mut sea);
+    run_time check (sea.of(light).pushed == 0) else "a wind that does not push";
+    world.get_mut<GLT::wind::settings>(sky).push = 2.0;
+    GLT::wind::update(mut world, 0.0);
+    blow(mut world, mut sea);
+    run_time check (near(sea.of(light).felt.x, 2.0 * 64.3125, 0.01)) else "a wind that pushes twice as hard";
+    world.get_mut<GLT::wind::settings>(sky).push = 1.0;
+
+    // what the ground holds: half of its friction, half of what its narrowest side stands, a hundredth for the rest
+    GLT::wind::outline standing = GLT::wind::outline{ .half_extent = m::vec3::make(0.15, 1.5, 0.5) };
+    run_time check (near(GLT::wind::share_held(standing, m::quat::identity(), 0.5, false), 0.05, 0.0001)) else "a tall thin box: it tips first";
+    run_time check (near(GLT::wind::share_held(standing, m::quat::rotation_z(m::deg(90.0)), 0.5, false), 0.25, 0.0001))
+        else "lying on its side: half its friction";
+    run_time check (GLT::wind::share_held(standing, m::quat::identity(), 0.5, true) == GLT::wind::rest_share
+        && GLT::wind::share_held(ball, m::quat::identity(), 0.5, false) == GLT::wind::rest_share) else "what a joint holds, and a ball";
+
+    // at rest and pushed by less than that: left alone; moving, turning or without weight: pushed
+    world.get_mut<GLT::wind::settings>(sky).speed = 3.0;
+    GLT::wind::update(mut world, 0.0);
+    std::ecs::entity heavy = crate(mut world, mut sea, m::vec3::make(40.0, 10.0, 0.0), unit, 5000.0, m::vec3::zero());
+    blow(mut world, mut sea);
+    run_time check (sea.of(heavy).pushed == 0) else "a heavy crate at rest in a breeze is left alone";
+    run_time check (sea.of(light).pushed == 1) else "a light one is pushed";
+    sea.move(heavy, m::vec3::make(0.0, 0.0, 0.1), m::vec3::zero());
+    blow(mut world, mut sea);
+    run_time check (sea.of(heavy).pushed == 1) else "once it moves it is pushed";
+    sea.move(heavy, m::vec3::zero(), m::vec3::make(0.0, 0.5, 0.0));
+    blow(mut world, mut sea);
+    run_time check (sea.of(heavy).pushed == 1) else "and while it turns";
+    sea.move(heavy, m::vec3::zero(), m::vec3::zero());
+    world.get_mut<GLT::physics::rigid_body>(heavy).gravity_factor = 0.0;
+    blow(mut world, mut sea);
+    run_time check (sea.of(heavy).pushed == 1) else "a body without weight is held by nothing";
+    world.get_mut<GLT::physics::rigid_body>(heavy).gravity_factor = 1.0;
+    world.get_mut<GLT::physics::collider>(light).friction = 0.5;
+    blow(mut world, mut sea);
+    run_time check (sea.of(light).pushed == 0) else "a light crate whose friction holds it is left alone";
+    world.add(light, GLT::physics::joint{});
+    blow(mut world, mut sea);
+    run_time check (sea.of(light).pushed == 1) else "hung from a joint it is pushed";
+    world.remove<GLT::physics::joint>(light);
+    world.get_mut<GLT::physics::collider>(light).friction = 0.0;
+
+    // water: what is under its still level is not pushed, and what floats is pushed however heavy it is
+    run_time check (near(GLT::wind::share_above(-0.25, 0.75, 0.0), 0.75, 0.0001) && GLT::wind::share_above(1.0, 2.0, 0.0) == 1.0
+        && GLT::wind::share_above(-2.0, -1.0, 0.0) == 0.0) else "the share of a shape above the water";
+    run_time check (near(GLT::wind::reach_up(block, m::quat::identity()), 0.5, 0.0001)
+        && near(GLT::wind::reach_up(block, m::quat::rotation_x(m::deg(90.0))), 2.0, 0.0001)) else "how far a box reaches up, lying and on its end";
+    mut GLT::render::water_volumes waters = GLT::render::water_volumes{};
+    waters.volumes.push(GLT::render::water_volume{ .center = m::vec3<f64>::make(1000.0, 0.0, 0.0), .half_size = 50.0 });
+    world.set_resource(move waters);
+    std::ecs::entity floating = crate(mut world, mut sea, m::vec3::make(1000.0, 0.25, 0.0), unit, 5000.0, m::vec3::zero());
+    std::ecs::entity sunk = crate(mut world, mut sea, m::vec3::make(1010.0, -5.0, 0.0), unit, 50.0, m::vec3::zero());
+    std::ecs::entity hung = crate(mut world, mut sea, m::vec3::make(1020.0, 10.0, 0.0), unit, 5000.0, m::vec3::zero());
+    blow(mut world, mut sea);
+    f32 breeze = 0.5 * 1.225 * 1.05 * 9.0;
+    run_time check (sea.of(floating).pushed == 1 && near(sea.of(floating).felt.x, breeze * 0.75 * (GLT::wind::height_share(
+        world.resource<GLT::wind::state>(), 0.25)) * (GLT::wind::height_share(world.resource<GLT::wind::state>(), 0.25)), 0.01))
+        else f"a heavy crate afloat is pushed, on what is above the water ({sea.of(floating).felt.x})";
+    run_time check (sea.of(sunk).pushed == 0) else "a crate under water is not pushed";
+    run_time check (sea.of(hung).pushed == 0) else "a heavy crate at rest high over the water is left alone as on land";
+
+    // a long hull across the wind: pushed at several points along it, all the same in a steady wind
+    world.get_mut<GLT::wind::settings>(sky).speed = 10.0;
+    world.get_mut<GLT::wind::settings>(sky).direction = 90.0;
+    GLT::wind::update(mut world, 0.0);
+    m::vec3 long_half = m::vec3::make(6.0, 1.0, 1.5);
+    std::ecs::entity barge = crate(mut world, mut sea, m::vec3::make(0.0, 10.0, 100.0), long_half, 2000.0, m::vec3::zero());
+    blow(mut world, mut sea);
+    f32 on_side = 0.5 * 1.225 * 1.05 * 24.0 * 100.0;
+    run_time check (sea.of(barge).pushed == 4) else f"12 m long: pushed at four points ({sea.of(barge).pushed})";
+    run_time check (near(sea.of(barge).felt.z, on_side, 0.5) && near(sea.of(barge).felt.x, 0.0, 0.01)) else f"its whole side's push ({sea.of(barge).felt.z} of {on_side})";
+    run_time check (near(sea.of(barge).turned.y, 0.0, 0.5)) else f"evenly, so it does not turn ({sea.of(barge).turned.y})";
+    // (its weight 2 m towards its stern: the wind swings its bow downwind)
+    std::ecs::entity tug = crate(mut world, mut sea, m::vec3::make(0.0, 10.0, 200.0), long_half, 2000.0, m::vec3::make(-2.0, 0.0, 0.0));
+    blow(mut world, mut sea);
+    run_time check (near(sea.of(tug).turned.y, -2.0 * on_side, 2.0)) else f"a hull heavy at its stern is turned bow downwind ({sea.of(tug).turned.y})";
+    // (turning in still air: the air brakes the turn)
+    world.get_mut<GLT::wind::settings>(sky).speed = 0.0;
+    GLT::wind::update(mut world, 0.0);
+    sea.move(barge, m::vec3::zero(), m::vec3::make(0.0, 0.5, 0.0));
+    blow(mut world, mut sea);
+    run_time check (sea.of(barge).turned.y < -1.0 && near(m::length(sea.of(barge).felt), 0.0, 0.01))
+        else f"a hull turning in still air is slowed, not moved ({sea.of(barge).turned.y}, {m::length(sea.of(barge).felt)})";
+    sea.move(barge, m::vec3::zero(), m::vec3::zero());
+    // (gusts differ along it: they turn it)
+    world.get_mut<GLT::wind::settings>(sky).speed = 10.0;
+    world.get_mut<GLT::wind::settings>(sky).gustiness = 0.5;
+    world.get_mut<GLT::wind::settings>(sky).gust_size = 20.0;
+    GLT::wind::update(mut world, 0.0);
+    mut f32 most_turn = 0.0;
+    for (usize i : 0..120) {
+        GLT::wind::update(mut world, 0.25);
+        blow(mut world, mut sea);
+        most_turn = most_turn.max(m::abs(sea.of(barge).turned.y));
+    }
+    run_time check (most_turn > 50.0) else f"gusts that differ along a hull turn it ({most_turn})";
+
+    // through the physics' pass: a light crate drifts up to the wind's speed as the numbers say
+    world.get_mut<GLT::wind::settings>(sky).gustiness = 0.0;
+    world.get_mut<GLT::wind::settings>(sky).direction = 0.0;
+    GLT::wind::update(mut world, 0.0);
+    std::ecs::entity drift = crate(mut world, mut sea, m::vec3::make(0.0, 10.0, 300.0), unit, 50.0, m::vec3::zero());
+    mut std::event::router events = std::event::router::make();
+    for (usize i : 0..3600) { GLT::physics::run_pass(mut world, mut events, mut sea, 1.0 / 60.0, true); }
+    f32 reached = sea.of(drift).state.linear.x;
+    // (v' = k (U - v)^2 / m gives v = U - 1 / (k t / m + 1 / U))
+    f32 due = 10.0 - 1.0 / (0.643125 * 60.0 / 50.0 + 0.1);
+    run_time check (near(reached, due, 0.1)) else f"after a minute in 10 m/s it drifts at {reached} m/s, {due} by the numbers";
+    run_time check (reached < 10.0 && sea.of(drift).state.position.x > 300.0) else "downwind, never faster than the wind";
+
+    std::println("wind on bodies: all checks passed");
+    return 0;
+}

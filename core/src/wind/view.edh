@@ -1,0 +1,40 @@
+import std;
+import wind::wind;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The wind made visible: a square of arrows around what the camera looks at, two meters over the ground the wind blows
+// over, each as long as the wind is strong there and coloured by it (blue: less than the wind's own speed there, white:
+// as much, orange: a gust). Drawn while the wind's settings say `show`, in the editor and in the game.
+
+namespace GLT::wind {
+
+    // CONSTANTS =======================================================================================================
+
+    // The debug layer the arrows are drawn in (GLT::render::set_debug_layer)
+    compile_time std::static_str arrows_layer = "engine wind";
+
+    // How many arrows from the middle of the square to each side
+    compile_time i32 arrows_each_way = 8;
+
+    // How far apart they stand when the camera is near the ground (m); twice as far for each doubling of its height
+    compile_time f64 arrow_step = 4.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Draws the arrows of `world`'s wind, or takes them away when nothing asks for them any more. Once per pass
+    void draw_arrows(mut std::ecs::world& world);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

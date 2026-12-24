@@ -24,7 +24,7 @@ namespace build {
         // through one file in a debugger, give it `@std::optimize{ .level = std::build::optimization::none };`
         graph.optimize_files(water, "src/**/*.ed", std::build::optimization::speed);
         graph.import_modules(water, core, "engine");
-        graph.link(water, graph.target_of(core, "core"));           // its code and state: the engine's libcore.so
+        graph.link(water, graph.target_of(core, "engine"));         // its code and state: in the engine, the program that loads it
         // what a game imports as `water::...` (Storm Keeper's harbour makes oceans)
         graph.export_modules(water, "water", "src");
         std::trace::add_options(mut graph, water);              // -Dtracing=on|off, -Dtrace_allocations=on|off

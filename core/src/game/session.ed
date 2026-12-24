@@ -13,6 +13,8 @@ import procmesh::component;
 import prefab::prefab;
 import script::script;
 import script::graph;
+import wind::wind;
+import wind::view;
 
 
 
@@ -35,6 +37,7 @@ namespace GLT::game {
         void begin_pass(f32 seconds, GLT::input::frame_input input, mut GLT::game::services& services) mut {
 
             if (!started) { return; }
+            mut f32 blown = 0.0;
             {
                 mut GLT::game::session_clock& clock = world.resource_mut<GLT::game::session_clock>();
                 clock.real_delta = seconds;
@@ -43,7 +46,11 @@ namespace GLT::game {
                     clock.elapsed += cast<f64>(clock.delta);
                     clock.passes += 1;
                 }
+                // (an editor's world: the gusts go on in the editor's time, as its water and its previewed particles do)
+                blown = if (clock.simulating) { clock.delta } else { seconds };
             }
+            // the world's wind for this pass, before anything asks for it (the plugins' passes, the physics' step hooks)
+            GLT::wind::update(mut world, cast<f64>(blown));
             world.resource_mut<GLT::input::players>().feed(0, input);
             events.deliver();
             if (spectate_by_default) { GLT::game::possess_default(mut world, 0); }
@@ -59,37 +66,56 @@ namespace GLT::game {
             // the game's scripts, after the plugins' pass (physics stepped, contacts posted)
             GLT::game::session_clock clock = world.resource<GLT::game::session_clock>();
             // the animators' clips into the poses, so the scripts see this pass's pose and can change it
-            timing.enter("animation");
-            GLT::animation::sample_animations(mut world, mut services.assets, services.asset_changes.as_span(), workers,
-                clock.delta, clock.running());
-            GLT::animation::play_graphs(mut world, mut services.assets, services.asset_changes.as_span(), workers,
-                clock.delta, clock.running());
-            timing.leave();
-            timing.enter("scripts");
-            GLT::script::run(mut world, mut events, mut services.scripts, clock.delta, clock.elapsed, clock.running());
-            // the script graphs of entities, after the code scripts
-            GLT::script::share_components(mut world, services.inspectors);
-            GLT::script::run_script_graphs(mut world, services.assets.root().clone(), services.scripts, clock.delta, clock.running());
-            GLT::script::post_graph_sounds(mut world, mut events);
-            timing.leave();
+            // (each part is a zone in a recording too, as it is a part of the pass's timing)
+            {
+                std::trace::zone traced = std::trace::begin("animation");
+                timing.enter("animation");
+                GLT::animation::sample_animations(mut world, mut services.assets, services.asset_changes.as_span(), workers,
+                    clock.delta, clock.running());
+                GLT::animation::play_graphs(mut world, mut services.assets, services.asset_changes.as_span(), workers,
+                    clock.delta, clock.running());
+                timing.leave();
+            }
+            {
+                std::trace::zone traced = std::trace::begin("scripts and script graphs");
+                timing.enter("scripts");
+                GLT::script::run(mut world, mut events, mut services.scripts, clock.delta, clock.elapsed, clock.running());
+                // the script graphs of entities, after the code scripts
+                GLT::script::share_components(mut world, services.inspectors);
+                GLT::script::run_script_graphs(mut world, services.assets.root().clone(), services.scripts, clock.delta, clock.running());
+                GLT::script::post_graph_sounds(mut world, mut events);
+                timing.leave();
+            }
             // prefab instances made (loaded, pasted, spawned) or made again (their prefab changed), then the
             // children that follow their parents placed, booms too
-            timing.enter("prefabs and procedural meshes");
-            GLT::prefab::update_instances(mut world, mut services.assets, services.asset_changes.as_span());
-            // entities with a procedural mesh: their variants built, the finished ones shown (before the hierarchy
-            // places the children hanging at their sockets)
-            GLT::procmesh::update_procedural_meshes(mut world, mut services.generators, mut services.assets,
-                services.mesh_processing.clone(), mut services.mesh_variants,
-                (cast<u64>(id.index) << 32) | cast<u64>(id.generation), seconds, clock.running());
-            timing.leave();
-            timing.enter("hierarchy, poses and particles");
-            GLT::render::update_hierarchy(mut world, clock.delta, !clock.running());
-            // the poses placed, the skinned meshes' matrices made, the bones drawn where asked
-            GLT::animation::solve_ik(mut world, workers, if (clock.running()) { clock.delta } else { 0.0 });
-            GLT::animation::finish_poses(mut world, mut services.assets, services.asset_changes.as_span(), workers);
-            // the particles, from where the emitters are now (in the editor's time outside Play, for previews)
-            GLT::render::update_particles(mut world, clock.delta, seconds, clock.running());
-            timing.leave();
+            {
+                std::trace::zone traced = std::trace::begin("prefabs and procedural meshes");
+                timing.enter("prefabs and procedural meshes");
+                GLT::prefab::update_instances(mut world, mut services.assets, services.asset_changes.as_span());
+                // entities with a procedural mesh: their variants built, the finished ones shown (before the hierarchy
+                // places the children hanging at their sockets)
+                GLT::procmesh::update_procedural_meshes(mut world, mut services.generators, mut services.assets,
+                    services.mesh_processing.clone(), mut services.mesh_variants,
+                    (cast<u64>(id.index) << 32) | cast<u64>(id.generation), seconds, clock.running());
+                timing.leave();
+            }
+            {
+                std::trace::zone traced = std::trace::begin("hierarchy and poses");
+                timing.enter("hierarchy, poses and particles");
+                GLT::render::update_hierarchy(mut world, clock.delta, !clock.running());
+                // the poses placed, the skinned meshes' matrices made, the bones drawn where asked
+                GLT::animation::solve_ik(mut world, workers, if (clock.running()) { clock.delta } else { 0.0 });
+                GLT::animation::finish_poses(mut world, mut services.assets, services.asset_changes.as_span(), workers);
+                timing.leave();
+            }
+            {
+                // the particles, from where the emitters are now (in the editor's time outside Play, for previews)
+                std::trace::zone traced = std::trace::begin("particles");
+                timing.enter("hierarchy, poses and particles");
+                GLT::render::update_particles(mut world, clock.delta, seconds, clock.running());
+                timing.leave();
+            }
+            GLT::wind::draw_arrows(mut world);
             std::trace::zone traced = std::trace::begin("sync meshes");
             timing.enter("sync meshes");
             // entities that name a mesh get its geometry (all of them in the session's first pass, those of a

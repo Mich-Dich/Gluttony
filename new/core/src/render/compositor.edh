@@ -1,0 +1,76 @@
+
+import std;
+import platform::window_types;
+import platform::window_system;
+import plugin_system::i_renderer;
+import loading::report;
+import ui::loading_screen;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What draws the main window when no plugin does: the loading screen while the engine is setting something up, and the
+// game: the renderer's image over the whole window. The compositor owns the window's presenter (std::ui on Vulkan, a
+// device of its own); the project's renderer draws offscreen on that device, as it does for an editor, so it never
+// needs to know about the loading screen or a game's widgets.
+//
+// While a load runs (GLT::loading), a thread of its own draws the loading screen: it keeps moving while the main
+// thread loads plugins, reads a world or waits for the renderer's first frame. Once the load is over the main thread
+// draws again, once a pass, and the loading screen fades out over the game's first image.
+//
+// A plugin that draws the main window itself (an editor) takes the window with give_window(): it gets the presenter,
+// and the compositor is done. Roadmap: docs/roadmap/ui.md
+namespace GLT {
+
+    // CONSTANTS =======================================================================================================
+
+    // How long the loading screen takes to fade out once its load is over (seconds)
+    compile_time f32                                loading_fade_seconds = 0.35;
+
+    // How many of the renderer's frames must be in its image before it counts as drawing (the first frames make the
+    // GPU's copies of everything and take long)
+    compile_time u64                                frames_until_drawing = 2;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    class compositor {
+
+        // A compositor on the window `main`, with the loading screen of the project whose project.edp says `described`
+        // and whose content is in `content`. The error says why the window can't be drawn (no Vulkan)
+        static std::result<GLT::compositor, std::string> make(GLT::platform::window_system& windows, GLT::platform::window_handle main,
+            std::str described, std::filesystem::path& content);
+
+        // The target a renderer draws the window's picture into: an offscreen target on the compositor's device, the
+        // size of the window. The compositor shows its newest image from then on
+        std::shared_ptr<GLT::api::offscreen_target> renderer_target(GLT::platform::window_system& windows) mut;
+
+        // Once a pass, on the main thread, `seconds` after the last: tells the renderer the window's size and draws the
+        // window: the renderer's newest image, and the loading screen over it while it fades. While a load runs the
+        // loading thread draws instead (started here when a load began, ended here when it is over)
+        void present(GLT::platform::window_system& windows, f32 seconds) mut;
+
+        // Whether a renderer draws the window's picture (renderer_target was asked for and its renderer is attached)
+        bool hosts_renderer();
+
+        // Whether the renderer has drawn frames_until_drawing frames into its image: what is behind the loading
+        // screen is ready to be seen
+        bool renderer_draws();
+
+        // Hands the window to a plugin that draws it itself: its presenter (the loading screen's textures freed), none
+        // when it was given away before. The compositor draws nothing afterwards
+        std::option<std::ui::vulkan::presenter<GLT::platform::vulkan>> give_window() mut;
+
+        ~compositor();
+    }
+}

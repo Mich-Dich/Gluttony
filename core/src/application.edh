@@ -55,6 +55,15 @@ namespace GLT {
 
         @std::args::flag{ .help                 = "Run without a window (servers, tests)" }
         bool                                    headless = false;
+
+        @std::args::flag{ .help                 = "The renderer draws the main window itself, as before the compositor: no loading screen, nothing over the game" }
+        bool                                    renderer_window = false;
+
+        @std::args::option{
+            .value_name = "file",
+            .help = "Write what the engine's plugins say about themselves into this file and stop (the launcher asks for it)"
+        }
+        std::option<std::filesystem::path>      list_plugins = std::none;
     }
 
 }
@@ -120,6 +129,11 @@ namespace GLT::application {
     void run_main_thread_jobs();
 
 
+    // Draws the main window when the engine does (its compositor: the renderer's image, the loading screen), `seconds`
+    // after the last pass. Nothing when a plugin took the window, or without one
+    void present_window(f32 seconds);
+
+
     // What plugins get when they become active or inactive and for sessions starting and ending
     GLT::api::lifecycle_context lifecycle_context();
 
@@ -144,6 +158,18 @@ namespace GLT::application {
 
     // Invalid when headless; closing it ends the loop
     GLT::platform::window_handle main_window();
+
+    // For a plugin that draws the main window itself (an editor), before it makes anything of its own on the window:
+    // the window's presenter, with which the engine showed its loading screen until now. From then on the plugin draws
+    // the window, shows what the engine still loads (GLT::loading, GLT::ui::loading_screen) and says when the start
+    // is over (finish_start). None when the engine doesn't draw the window (headless, --renderer-window, a renderer
+    // that isn't on Vulkan) or it was taken before
+    std::option<std::ui::vulkan::presenter<GLT::platform::vulkan>> take_window();
+
+    // The engine's start is over: what it loaded first can be seen. Ends the load start() began and keeps what its
+    // steps took for the next start. The engine says so itself while it draws the window; a plugin that took the
+    // window does (nothing happens a second time)
+    void finish_start();
 
     GLT::api::project_info& project();
 

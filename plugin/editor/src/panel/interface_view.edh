@@ -1,0 +1,116 @@
+
+import std;
+import app::state;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What the widget window and the design window share: the preview of a widget tree (laid out at a screen size of its
+// own and drawn smaller or larger in a panel), the settings of such a preview, the images previews draw, the design a
+// preview wears, and the editors of the values widgets and looks are made of (a size, a colour by role, the room at
+// four sides, a number that can be left to the look).
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A screen size a preview can be laid out at
+    struct preview_size {
+
+        std::static_str                             label = "";
+        f32                                         width = 0.0;
+        f32                                         height = 0.0;
+    }
+
+
+    // What a preview did this frame: the panel's part it has, where the laid out screen is in it and how large it is
+    // drawn (panel pixels per screen pixel), whether the pointer is over the panel's part and clicked there, and the
+    // pointer in the screen's own pixels
+    struct canvas_result {
+
+        std::ui::rect                               canvas = default;
+        std::ui::rect                               screen = default;
+        f32                                         scale = 1.0;
+        bool                                        hovered = false;
+        bool                                        clicked = false;
+        std::ui::vec2                               point = default;
+    }
+
+
+
+    // What the buttons of an interface window's header asked this frame
+    struct header_asked {
+
+        bool                                        save = false;
+        bool                                        undo = false;
+        bool                                        redo = false;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The top of an interface file's main panel: its symbol and title, a line about it, "Not saved" while it is
+    // `dirty`, and the buttons for a change back, a change forth and Save
+    GLT::editor::header_asked interface_header(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, std::ui::icon symbol, std::str title,
+        std::str about, bool dirty, u64 id);
+
+    // The screen sizes previews offer, the usual first and a small one for a piece of a screen last; a view's `size`
+    // past the last is the user's own
+    std::darray<GLT::editor::preview_size> preview_sizes();
+
+    // The screen size a view lays its widgets out at (pixels)
+    std::ui::vec2 screen_of(GLT::editor::interface_view& view);
+
+    // A row of a preview's settings in the flow: the screen size (and the user's own), how large it is drawn (Fit puts
+    // it back), what is behind it, and, with `pointer`, whether the widgets follow the pointer or a click picks one.
+    // True when the screen size changed
+    bool view_settings(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::editor::interface_view& view, bool pointer, u64 id);
+
+    // Lays `shown` out at the view's screen size and draws it in the rest of the panel, as large as the view says: the
+    // wheel changes that around the pointer, the middle button moves it. The widgets follow the pointer and the
+    // keyboard while the view's `interact` is on
+    GLT::editor::canvas_result interface_canvas(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut std::ui::retained::tree& shown,
+        std::ui::retained::design& look, mut GLT::editor::interface_view& view, u64 id);
+
+    // An outline around `box` (the screen's own pixels) on a preview, with `tag` above it ("": none)
+    void mark_box(mut std::ui::painter& p, GLT::editor::canvas_result& on, std::ui::rect box, std::ui::color ink, f32 width, std::str tag);
+
+    // The design a preview wears: the design file `path` (content-relative), "" the project's own (the game settings'
+    // Design), and the standard design in the editor's look when there is none or it can't be used
+    std::ui::retained::design preview_design(GLT::editor::state& st, std::str path);
+
+    // The label of a row of several fields, where a form row has its label (three tenths of the row, more for a long
+    // label): the fields after it share what is left with `row.width(std::ui::fill(1.0))`
+    void row_label(mut std::ui::immediate::scope& row, std::str label);
+
+    // A size in the flow: what the content needs, a share of what is left, pixels or a percentage. True when changed
+    bool length_field(mut std::ui::immediate::scope& w, std::str label, mut std::ui::length& value, u64 id);
+
+    // A colour in the flow: one of the palette's by role, a colour of its own (the swatch opens a picker) or, with
+    // `may_be_unset`, none (the look's); and how opaque it is. The swatch shows it in `colors`. True when changed
+    bool ink_field(mut std::ui::immediate::scope& w, std::str label, mut std::ui::retained::ink& value, std::ui::palette& colors, bool may_be_unset, u64 id);
+
+    // The room at four sides in the flow (left, top, right, bottom). True when changed
+    bool edges_field(mut std::ui::immediate::scope& w, std::str label, mut std::ui::retained::edges& value, u64 id);
+
+    // A number that is the look's while it is negative: a switch for a number of its own (starting at `own_start`)
+    // and the number. True when changed
+    bool own_number_field(mut std::ui::immediate::scope& w, std::str label, mut f32& value, f32 own_start, f64 speed, u64 id);
+
+    // One of `choices` in the flow, with "" shown as `none_label` first. True when changed
+    bool name_field(mut std::ui::immediate::scope& w, std::str label, mut std::string& value, std::span<std::string> choices, std::str none_label, u64 id);
+
+    // The window title of an interface file: "Menu" for "ui/menu.gwidget"
+    std::string interface_title(std::str path);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

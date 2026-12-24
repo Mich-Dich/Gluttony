@@ -1,7 +1,10 @@
 
 import std;
+import engine::render::material;
 import engine::platform::window_types;
 import engine::render::scene;
+import engine::render::feature;
+import engine::render::feature_host;
 import frame::state;
 
 
@@ -159,6 +162,7 @@ namespace path_tracer {
             path_tracer::write_storage(mut st, mut ctx, set, 5, used_albedo);
             path_tracer::write_storage(mut st, mut ctx, set, 6, used_emitted);
             path_tracer::write_storage(mut st, mut ctx, set, 7, used_motion);
+            st.slots[at].sets.write_image(set, 8, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, st.spare_targets[2].view(), 0, vk::VK_IMAGE_LAYOUT_GENERAL);
             unsafe {
                 ctx.vk().vkCmdBindDescriptorSets(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR,
                     st.trace_layout.handle(), 1, 1, std::raw::address_of(set), 0, nullptr);
@@ -417,7 +421,8 @@ namespace path_tracer {
         u64 set = st.slots[at].sets.allocate(set_layout);
         st.slots[at].sets.write_image(set, 0, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, view, 0, vk::VK_IMAGE_LAYOUT_GENERAL);
         unsafe { f.vkCmdBindDescriptorSets(commands, vk::VK_PIPELINE_BIND_POINT_COMPUTE, layout, 1, 1, std::raw::address_of(set), 0, nullptr); }
-        path_tracer::background_constants c = path_tracer::background_constants{ .block = block, .size = size };
+        GLT::render::background_constants c = GLT::render::background_constants{ .block = block, .size = size, .time = st.sky_time,
+            .camera_world = st.sky_camera_world, .camera_tile = st.sky_camera_tile, .to_sun = st.sky_to_sun, .sunlight = st.sky_sunlight };
         match (st.background_layout) {
             std::some(l) => l.push(commands, c),
             std::none => {},
@@ -439,6 +444,80 @@ namespace path_tracer {
             }
         }
         return st.sky_cube.view();
+    }
+
+
+    std::result<void, std::string> ready_spares(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s, u64 commands) {
+
+        if (s.spares_ready) { return std::ok(); }
+        std::array<i32, 3> formats = [vk::VK_FORMAT_R16G16B16A16_SFLOAT, vk::VK_FORMAT_R32G32B32A32_SFLOAT, vk::VK_FORMAT_R32_SFLOAT];
+        vk::VkImageSubresourceRange whole = vk::VkImageSubresourceRange{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1 };
+        for (i32 format : formats) {
+            vk::gpu_image<GLT::platform::vulkan> made = vk::gpu_image<GLT::platform::vulkan>::make(g, vk::image_desc{ .format = format, .width = 1, .height = 1,
+                .usage = vk::VK_IMAGE_USAGE_STORAGE_BIT, .name = "path tracer spare target" })?;
+            vk::image_barrier(g.vk(), commands, made.handle(), whole, vk::VK_IMAGE_LAYOUT_UNDEFINED, vk::VK_IMAGE_LAYOUT_GENERAL,
+                vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR, vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+            s.spare_targets.push(move made);
+        }
+        s.spares_ready = true;
+        return std::ok();
+    }
+
+
+    void record_scene_views(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s, u64 commands,
+        mut GLT::render::feature_host& features) {
+
+        std::span<GLT::render::scene_view> views = features.views();
+        if (views.is_empty() || s.pipeline.is_none() || s.table_of_groups.is_none()) { return; }
+        usize at = cast<usize>(s.slot);
+        u64 scene = match (s.slots[at].scene) {
+            std::some(structure) => structure.handle(),
+            std::none => return,
+        };
+        vk::VkImageSubresourceRange whole = vk::VkImageSubresourceRange{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1 };
+        for (usize i : 0..views.length()) {
+            GLT::render::scene_view& v = views[i];
+            vk::gpu_image<GLT::platform::vulkan>& target = features.image_of_view(i);
+            match (s.pipeline) {
+                std::some(p) => p.bind(commands),
+                std::none => {},
+            }
+            s.table.bind(commands, vk::VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, s.trace_layout.handle(), 0);
+            u64 set = s.slots[at].sets.allocate(s.trace_set.handle());
+            s.slots[at].sets.write_structure(set, 0, scene);
+            s.slots[at].sets.write_image(set, 3, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, s.sky_cube.view(),
+                s.linear.handle(), vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            s.slots[at].sets.write_image(set, 8, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, target.view(), 0, vk::VK_IMAGE_LAYOUT_GENERAL);
+            std::array<(u32, usize), 6> others = [(1, 0), (2, 0), (4, 1), (5, 0), (6, 0), (7, 1)];
+            for ((u32 binding, usize spare) : others) {
+                s.slots[at].sets.write_image(set, binding, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, s.spare_targets[spare].view(), 0, vk::VK_IMAGE_LAYOUT_GENERAL);
+            }
+            unsafe {
+                g.vk().vkCmdBindDescriptorSets(commands, vk::VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, s.trace_layout.handle(), 1, 1,
+                    std::raw::address_of(set), 0, nullptr);
+            }
+            vk::image_barrier(g.vk(), commands, target.handle(), whole, vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vk::VK_IMAGE_LAYOUT_GENERAL,
+                vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR, vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+            std::math::vec3 across = v.right * (2.0 * v.half_width);
+            std::math::vec3 down = v.up * (-2.0 * v.half_width);
+            std::math::vec3 corner = v.middle - v.direction * (v.depth * 0.5) - (across + down) * 0.5;
+            s.trace_layout.push(commands, path_tracer::trace_constants{
+                .frame = s.slots[at].globals.address(),
+                .view_texels = v.texels.max(1),
+                .view_range = v.depth,
+                .view_corner = std::math::vec4::make(corner.x, corner.y, corner.z, 0.0),
+                .view_across = std::math::vec4::make(across.x, across.y, across.z, 0.0),
+                .view_down = std::math::vec4::make(down.x, down.y, down.z, 0.0),
+                .view_direction = std::math::vec4::make(v.direction.x, v.direction.y, v.direction.z, 0.0),
+            });
+            match (s.table_of_groups) {
+                std::some(t) => t.trace(commands, v.texels.max(1), v.texels.max(1), 1),
+                std::none => {},
+            }
+            vk::image_barrier(g.vk(), commands, target.handle(), whole, vk::VK_IMAGE_LAYOUT_GENERAL, vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR, vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, vk::VK_ACCESS_2_MEMORY_READ_BIT);
+        }
     }
 
 

@@ -1,3 +1,672 @@
+# Gluttony changes (2026-12-24)
+
+## Screens in a running game: a HUD and menus (noon)
+Written straight into `~/workspace/Gluttony` and `~/workspace/game_idea/storm_keeper`. Nothing was committed. Build the
+engine and the editor again (edaxc is unchanged). New plugin: `plugin/screens` (the engine's build finds it).
+
+- **The `screens` plugin** (`plugin/screens`, its `README.md` says how to use it). A game's screens are made of widget
+  files and shown by a component, **Screen**, on any entity: the widget file, its design, shown or not, its order, how
+  it shares input with the game (None: a HUD; Shared; Exclusive: a menu), whether it pauses the game, and an input
+  action that shows and hides it. A HUD and a pause menu need no code. Add `screens` to a project's plugins.
+  (It is not called "interface": that is a word of the language.)
+- **Values:** `screens::set_number(mut world, "ship.cargo", 12.0)` and `set_text` set what `{ship.cargo}` shows on
+  every screen of the world. The plugin sets `game.time`, `game.fps`, `game.paused`, `player.speed`, `player.knots`,
+  `player.heading`, `player.height`, `wind.speed` and `wind.heading` itself.
+- **Actions:** `screens::happened(world, "start_fishing")` is true in the pass after a button with that action was
+  clicked. `screen.hide` and `game.quit` the plugin carries out itself.
+- **Core: layers** (`core/src/ui/layer.*`, `services.layers`). A plugin registers what it draws over a world's picture;
+  whoever draws a window lets the layers draw between the picture and the loading screen: the compositor in a game
+  (`GLT::compositor::present` now gets the shown session's world), the editor's Scene while a game is played in it.
+- **Core: a player limited to some actions** (`GLT::input::players::limit_to`, `unlimit`, `is_limited`): while a menu
+  has the keys, player 1 has only the actions that hide it; the others end as if their keys were let go.
+- **Core: a game asks to end** (`GLT::game::session_end_asked` on the engine's router): the application quits when it
+  is the game itself, the editor stops Play.
+- **Editor:** the played game's screens show in the Scene. A menu gets the pointer the editor holds for the game, and
+  Escape then belongs to the game (it closes the menu). Without a menu open Escape still gives the keys back to the
+  editor and the game doesn't get it: in the editor's Play a pause menu opens by its other key (P in Storm Keeper).
+  `st.interface_images` is core's `GLT::ui::image_store` now.
+- **Storm Keeper:** `screens` added to its plugins; `content/ui/hud.gwidget` (speed, heading, wind, frame rate) and
+  `content/ui/pause.gwidget` (Resume, Quit); the input action `player/input/pause.gaction`, on Escape and P in
+  `ship_movement.gmapping`. **Its world has no Screen components yet:** worlds and prefabs are binary files, so the
+  two components are added in the editor (the plugin's README has the fields). To look first, without adding
+  anything: `GLT_SCREENS_DEMO=ui/hud.gwidget,ui/pause.gwidget`.
+
+**A bug found on the way, fixed:** a component whose asset field has a label did not compile (`@GLT::inspect::asset`
+together with `@std::ui::label`: E6001 in `core/src/inspect/registry.ed`, two kinds of text out of one
+`if compile_time`). The label is a `std::string` on both sides now. (The crash when the editor is closed while
+playing showed here too; it is the one the entry below already fixed, in the same line.)
+
+Checked on a software GPU with a simulated pointer and keyboard: the plugin's test (`edaxc test` in `plugin/screens`:
+values, a HUD, a menu shown by its input action, the keys taken, the pause, what buttons say, a game that asks to
+end), `loading_test` (layers in their order, a limited player), the core tests; a standalone game with a HUD and a
+pause menu (P shows it, the pointer lights its buttons, Resume resumes); the same in the editor's Play, where Quit
+stops Play. **Not checked:** Storm Keeper itself (it has no Screen
+components yet, and its game code doesn't build here), a real GPU and a real frame rate (one to two frames a second
+here, where a key has to be held for seconds), the other plugins' tests, the release build.
+
+## The Profiler catches spikes, a planet of your own, weather in the editor (midday)
+Written straight into `~/workspace/Gluttony` and `~/workspace/edax`. Nothing was committed. **Build edaxc first** (two
+functions in `std::trace::capture`), then the engine.
+
+**Catching spikes** (`plugin/editor/src/app/spikes.*`, `panel/profiler.*`; Shift+F9)
+- Records as before, but only frames over a time you set are kept, with 3 frames before and 3 after (both can be set). They
+  are in the window side by side, with a button for each.
+- They are in `log/traces/spikes-<date>-<time>.json` at once, without Export: a thread of its own writes them, also while the
+  main thread hangs, and a crash waits until the last zones are written. The last zones without an end say where it was.
+- Test: `edaxc test` in `plugin/editor` (`test/spikes_test.ed`, the editor's first).
+
+**A planet of your own** (`plugin/realistic_sky`): the Sky has the axis tilt, the days in a year, the orbit's near and far end
+and the day it is nearest, the star's size and colour, whether distance dims it, and the moon's size and month. The defaults
+are the Earth's. With a long orbit the star grows and shrinks over the year. **Changed:** the size of the sun's disc follows
+from the star now, no longer from the Environment's *Sun size*, and the sunlight changes by 3 % over the Earth's year.
+
+**Weather in the editor:** it was there, but its clock was the game's, which stands still while editing: a weather that was
+picked never arrived and nothing fell. It has the editor's own time now. In the Weather: *Show while editing* (on) and
+*Paused* (rain and snow hang still, in the game too). `GLT::prefab::backdrop` marks what is only drawn around the camera:
+clicks in the Scene go through the rain, and the World panel doesn't list it.
+
+**Checked** on a software GPU: the tests of core and all plugins; the spike catcher in the editor, in an engine that
+crashed while playing, and in a small program that panicked and was killed while it hung; the sky in both renderers near and far from a star; snow and rain in
+the edited Scene. **Not checked:** a real GPU.
+
+## No long frames when the player moves on to the next area, the Profiler says that it exported (morning)
+Written straight into `~/workspace/Gluttony`. Nothing was committed. Build the engine again (edaxc
+needs building only for the next section).
+
+From a trace of Storm Keeper: one frame of 678 ms at each change of area, then ten of 75 to 8 ms, and one of 50 ms on
+the render thread. It wasn't the loading of the terrain itself but what three plugins made of it, all in one frame.
+
+- **Water:** the ocean's shore map was baked again in the pass (about 620 ms) whenever other bodies stood in the sea.
+  Only an ocean's first is now; every later one is baked on the engine's workers, together with what it does to the
+  waves and its textures, and the ocean keeps its old shore for that second. Left for the session's thread: copying
+  what stands there (1 to 5 ms for a region with boulders on the slow test machine) and taking over the result (under 0.5 ms).
+- **Physics:** each boulder's hull (about 1 ms) was made in the pass, however many came. Once a pass has made shapes of
+  512 points, the rest goes to the shape thread, as big ones always did.
+- **Traced shadows and reflections:** a terrain tile's mesh was decoded for the rays on the render thread. From 8192
+  vertices on that is done on a thread of its own; until it is ready the rays don't meet the new tile.
+- **The Profiler shows its export:** the button says *Exporting…*, then *Exported* with a tick, and a green row under
+  the toolbar names the file and its size, with *Open folder* and a close button. A failed export says why, in red. New
+  test variable `GLT_EDITOR_EXPORT_TRACE=<frame>`.
+- **Fixed: a crash when the editor is closed while playing.** The Play session was marked to end, but the application
+  had no further pass that would end it, and plugins were unloaded without `on_session_end` for it: the physics then
+  let go of the water's step hook after the water's code was gone (`plugin_manager.ed`, `run_session_hooks`).
+- **Checked** on a software GPU with a copy of Storm Keeper's world, a camera that jumps from area to area while the
+  game plays: the shore was baked 20 times and more on the workers, no pass waited for one; traced shadows on: 12
+  tiles decoded on their thread; the export seen in the editor. **Not checked:** a real GPU, how long the frames are
+  there now. **Still there:** pressing Play takes about a second (every mesh is made again for the rays).
+
+## A load that ends when it has settled, the widget editor, the design editor (morning)
+Written straight into `~/workspace/Gluttony` and `~/workspace/edax`. Nothing was committed. **Build edaxc first**
+(the standard library changed), then the engine and the editor.
+
+**The hitch after the loading screen**
+- The loading screen went away when the played copy had been drawn twice. But a material named by a file is read one
+  pass after it is first asked for (until then the boat is drawn with the standard material: the wrong colours), and
+  its shaders are compiled when it is first drawn. Both happened after the screen was gone.
+- A load now ends when it has **settled**: five passes in a row without late work and without a long pass.
+  `GLT::loading::pending(what)` says that something still comes (the material library for every material and texture
+  file it reads, the render system for a world's first frame), the game loop tells every pass
+  (`GLT::loading::pass(seconds)`), and `GLT::loading::is_settled()` is what the application's start and the editor's
+  Play wait for. A long pass is one that takes more than three times a usual one (the third longest of the last
+  eight) and more than 0.05 s. A load that never settles ends after 30 s.
+- **Stop** shows the loading screen the same way while the Scene goes back to the edited world.
+- **Not fixed:** the hitch itself. Forward+ keeps its GPU meshes per entity and makes all of them again whenever the
+  shown session changes (Play and Stop). The screen covers it; `docs/todos.md` has what would remove it.
+- **A rule of the language met on the way:** a renderer cannot report from the render thread (Edax E4235: plugin code
+  on another thread may not touch the program's shared state). So renderers do not say "compiling the shaders of X";
+  the long pass rule notices that work without a name. `docs/todos.md` has the way to name it.
+
+**Widget files in widget files**
+- A widget names a file (`file = "ui/health_bar.gwidget";`) and that file's widgets become its children, named
+  `<widget>/<their name>`. Files are placed up to eight deep; a file that places itself ends there.
+  `GLT::ui::read_widget_file(named, content)` reads a file with everything placed in it,
+  `GLT::ui::place_widget_files` fills a tree, `GLT::ui::read_image` reads an image by the name widgets call it. The
+  loading screen reads its widget file this way, so a project's loading screen can be made of pieces.
+
+**The widget editor** (a double click on a `.gwidget` file; `plugin/editor/src/panel/widget_editor.*`)
+- Three columns. **Left:** the Hierarchy (a click picks, dragging a row puts it before, after or into another, the
+  buttons move the picked widget up and down, copy it and take it out; Ctrl+D, Delete) over the Elements (a click
+  adds a panel, text, image, button, progress bar, spinner, row, column or grid to the picked widget, or places
+  another widget file of the project). **Middle:** the Preview, at Full HD, HD, QHD, 4K, ultrawide, handheld, phone
+  upright, a small size for a piece, or a size of one's own; the wheel zooms, the middle button moves. "Pick": a
+  click picks the widget under the pointer. "Try": the widgets follow the pointer and the keyboard as in the game and
+  what they say is listed. **Right:** the Details of the picked widget: every field, in groups, and its animations
+  (each can be played); with nothing picked, the design the preview wears and the values it is tried with.
+- Save (Ctrl+S, or closing the window) writes the file; Ctrl+Z and Ctrl+Y take changes back and forth.
+
+**The design editor** (a double click on a `.gdesign` file; `plugin/editor/src/panel/design_editor.*`)
+- **Left:** the palette (dark or light, every colour with a picker, or all of them from one accent), the numbers
+  (density, corners, text scale), the looks (the list, a copy of the picked one under a new name), and the picked
+  look with its box in each state (normal, hovered, pressed, focused, disabled).
+- **Right:** the preview, wearing the design as it is edited. What it shows is chosen: buttons held in every state
+  side by side and a row to try, panels, rows columns and grids, the text roles, bars and spinners, an image in every
+  fit and tint, a small menu with all standard looks, or any widget file of the project; also the look its parts
+  wear, their text, how many there are, the image, the screen size and what is behind it.
+
+**Not there:** code for a widget (a graph, later a script) and screens in a running game: `docs/roadmap/ui.md` has
+the order (U2, then U3). Background blur: the draw list cannot do it yet (roadmap U5, U6). Moving and resizing on the
+preview. A file's comments are lost when the editor writes it.
+
+**New and changed files**
+- New: `plugin/editor/src/panel/interface_view.*` (what both windows share: the preview, its settings, the images,
+  the editors of a size, a colour by role, the room at four sides), `widget_editor.*`, `design_editor.*`.
+- Changed: `core/src/loading/report.*`, `core/src/ui/assets.*`, `core/src/ui/loading_screen.ed`,
+  `core/src/render/material.ed`, `render_system.ed`, `core/src/application.ed`, `core/test/loading_test.ed`,
+  `plugin/game_loop/src/plugin.ed`, and in the editor `plugin.ed`, `app/state.edh`, `window/layouts.*`,
+  `window/scene_link.*`, `panel/content.ed`, `README.md`.
+- Edax: `library/std/ui/retained.*`, `library/std/ui.*`, the test `std_ui_retained` (see Edax's `CHANGES.md`).
+
+Checked on a software GPU, with a simulated pointer and keyboard: `loading_test` (a load settles, a file places
+files, a file that places itself ends), the core tests, the engine's debug build; in the widget editor adding an
+element, picking in the preview, trying the buttons (their events are listed), dragging a row into another, the
+toolbar's move, copy and remove, undo by key and by button, renaming, saving (the file reads again), zooming; in the
+design editor the panels, the states of a look, the samples. **Not checked:** the Delete key (the virtual screen has
+none; the trash button runs the same code), the release build, the plugin tests, a real GPU, and whether the hitch
+at Play is now hidden on the tower (the rule was only run on the software renderer).
+
+## The logo in the theme's colour, interface files in the Content browser (early morning)
+Written straight into `~/workspace/Gluttony`. Nothing was committed. Build the engine and the editor again (edaxc is
+unchanged). **One file to delete by hand:** `core/asset/ui/loading.widget` (it is `loading.gwidget` now).
+
+- **The engine's loading screen has the colour of the tools.** Its logo was drawn white with a blue glow whatever the
+  look. Now the engine's design is made in the look chosen for Gluttony (`GLT::ui::engine_theme()`: `style.cfg` in
+  the user's config folder, which the launcher and the editor write; Gluttony's green without one), and the logo is
+  tinted with its accent (`tint = primary;` in the widget file). The editor draws the Scene's loading screen in its
+  own look and makes it again when the look changes. A project's own design never depends on any of this.
+- **Widget and design files are assets:** `.gwidget` and `.gdesign` (`GLT::ui::widget_extension`,
+  `design_extension`; new module `core/src/ui/assets.*`, listed in `entry_point.ed`). **Content, New, Interface** has
+  **Widget** (a small screen to start from), **Loading screen** (the engine's, to change) and **Design** (a palette
+  and a look to start from); the templates are `core/asset/ui/new_screen.gwidget`, `loading.gwidget` and
+  `new_design.gdesign`. The game settings' pickers list these extensions. A project.edp that names a file with
+  another extension still works.
+- **They are text, and open in the text editor** on a double click (`GLT_CODE_EDITOR`, else `xdg-open`). The widget
+  editor is not built yet (`docs/roadmap/ui.md`, U4).
+- **Looking at a loading screen without starting anything:** the Scene shows the project's loading screen for six
+  seconds, with a made-up load, whenever its widget file or its design is saved, and on **Show in the Scene** in the
+  game settings. So: change the file, save, look.
+- `GLT::ui::loading_screen::make` takes the theme the engine's design is made in as its third argument.
+- Checked on a software GPU: `loading_test` (the look given to the engine's design, the three templates write files
+  that read), the game's start in the default look and with a blue accent in `style.cfg`, the editor's Scene showing
+  a project's screen after its file was saved. **Not checked:** the New menu and the double click by hand (no pointer
+  here), a real GPU.
+
+# Gluttony changes (2026-12-23)
+
+## The engine is one program again: no `libcore.so`
+Needs Edax of 2026-12-23 (`g.add_plugin_host`): build and install edaxc first, then the engine, then every project's
+game code. Nothing was committed.
+
+- **`core/build.ed`:** the shared library `core` is gone. `engine` is the program, made with `graph.add_plugin_host`,
+  root `src/entry_point.ed`; it exports its modules as `engine::...` as the library did.
+- **`core/src/entry_point.ed`** has `main` and, above it, the list of the engine's modules that `core.ed` had (a module
+  is in the engine when this file imports it). **Delete `core/src/core.ed`** and the old
+  `build/engine/<mode>/libcore.so` (nothing loads it any more).
+- **Every plugin links the program:** `graph.link(plugin, graph.target_of(core, "engine"));` in the 13 plugins'
+  `build.ed` and in the editor's game code template (`plugin/editor/asset/game_code/build.ed`). **A project's game
+  code needs the same change in its `code/build.ed`** (`"core"` becomes `"engine"`); Storm Keeper's has it.
+- A plugin calls the engine's code and state as before; nothing in the source of the engine or of a plugin changed
+  for it. `GLT::catalog::engine_stamp` no longer looks for `libcore.so` (the program is the engine now, so a plugin
+  built for another engine build is still noticed).
+- Building a plugin or a project's game code no longer rebuilds anything of the engine (it used to rebuild
+  `libcore.so` when it was out of date, also under a running editor). Build the engine itself after changing it.
+- A plugin now only loads into `engine`. The tests are not affected (they compile the modules they import in and load no
+  plugin of the engine's). The launcher was: it opened the plugins to list them (fixed the same night, "The launcher
+  asks the engine for its plugins").
+- **Checked:** the engine builds and runs with its plugins (the water demo with physics; the editor), Storm Keeper's
+  game code builds, loads into the engine and its test passes, the core's tests pass (20 of 20).
+
+## The sea knows the land: an ocean's shore map
+The ocean's own waves are sheltered by land, give way to shallow water and break as surf, everywhere in its square.
+Baked from the land, not simulated. New: the water plugin's `src/shore.edh`, `src/shore.ed`. Changed: its
+`src/plugin.ed`, `src/ocean.edh`, `src/ocean.ed`, `src/stir.edh`, `src/stir.ed`, `shader/water.material`,
+`test/water_test.ed`, `README.md`; core's `src/render/water.edh`, `water.ed`; Forward+'s `shader/common.glsl`,
+`shader/forward.frag`, `src/plugin.ed`, `src/frame/state.edh`. Nothing committed.
+
+- **`water::shore`** (new): `bake` makes the map of an ocean's square from what stands still in it: the depth, the
+  distance to land, and how much of a sea arrives from each of eight ways (shelter behind land that fills in again,
+  less over a shallow bank). `calm_of` works out what that leaves of a given sea (the swell and the wind's waves each
+  from their own way, and the depth's limit: a wave breaks at 0.78 of the depth). `picture` is the material's texture.
+- **One answer everywhere:** core has `GLT::render::water_calm` (the shares over a square), `water_shares` and a
+  `calm` on `water_volume`; `water_at`/`water_height` and the plugin's `water::sample` scale every wave by its
+  group's share. So the drawn surface, what floats, the stirred water's wash and the game's own questions agree.
+- **The material** scales the waves as it loads them and draws the surf: white water where the waves give way,
+  running in to the land in lines, as much as the shelter leaves of the sea. Visible from far away.
+- **When it is made:** what stands in the ocean is looked for every fifteenth pass; a change is baked half a second
+  after the last one (0.1 s for 1024 x 1024 cells on the cloud's core). The shares follow the sea when its ways or
+  heights change. Nothing of this happens in a pass in which nothing changed.
+- **The stirred water's wall functions work on a raster of any size** (`water::stir::raster`, `make_raster`,
+  `stand_solids`, `stand_ground`, `stand_triangles`, `stands_at`, `wall_up(grid, raster)`): the shore map is made
+  with the same code over the whole square. Solids are looked at at several points of a coarse cell, so a mole
+  thinner than a cell stands in the map.
+- **Forward+** drew what is under the water under the open sea's waves, which showed as teeth of deep water running
+  up a beach. `water_volume::room` (the depth the waves need) goes to its frame; over a pixel that faces up it takes
+  the waves down by the pixel's own depth, and its frame's waves carry the shelter at the camera.
+- `water::sea` has `usual` (how high its higher waves stand), `swell_waves` and `calm`; `water::towards` gives the way
+  a group of waves runs.
+- **The demo:** `GLT_WATER_DEMO_SHORE=1` (an island with a beach and a mole).
+- **Checked:** the water test (new: an island's shelter from every way, 0 at 10 m behind it, 0.22 at 40 m, 0.76 at
+  220 m; a beach; the shares for a swell and a wind from different ways; the surface behind the island 0.59 m high
+  against 1.72 m in the open, the same on core's side; the texture), core 20 of 20, Forward+ 3 of 3, physics,
+  terrain, Storm Keeper's build and test; the demo, the editor and the game run without errors; in pictures from the
+  software renderer the island's waterline is clean and its weather side has a white surf line from 300 m away.
+  **Not checked:** on a real GPU, at 60 passes a second, and Storm Keeper's own islands and harbour.
+- **Left** then: no refraction, no reflection of the sea's own waves, the breakers' trains did not know the shore
+  (all three done later the same day, below), Forward+ has the shelter at the camera only.
+
+## Renderers check the hardware before they use ray tracing (later the same day)
+A project whose settings were made on a machine with ray tracing hung the GPU on one without. Needs Edax of
+2026-12-23 with the two std additions of that day (`gpu_info.ray_tracing_emulated`, `set_unavailable`): rebuild edaxc
+first. Changed: the path tracer's `src/tracer.edh`, `tracer.ed`; Forward+'s `src/plugin.ed`; the editor's
+`src/settings_page/page.ed`; core's `src/render/render_system.edh`, `render_system.ed`. Nothing committed.
+
+- **What went wrong (as far as it can be told without the machine):** a GPU without ray tracing was already refused.
+  But a driver can offer ray tracing with no hardware for it (a software device; NVIDIA's cards without RTX trace in
+  ordinary shaders). The renderers took that as ray tracing and traced the scene every frame, each frame took
+  seconds, and the driver lost the device. The log of the machine that hung would say for sure (`engine.log`, the
+  line with the GPU's name).
+- **One check:** `path_tracer::ray_tracing_problem(info)` says why a device can't trace (no ray tracing, emulated
+  ray tracing, missing device features) or nothing. The path tracer and Forward+'s traced lighting both ask it.
+  `GLT_EMULATED_RAY_TRACING=1` lets emulated ray tracing through (the tests on lavapipe need it now).
+- **Forward+** leaves its traced lighting off on such a machine whatever the settings say, logs why once, and marks
+  its four ray tracing settings unavailable. The values in `settings.cfg` are not touched: the machine that can trace
+  still does.
+- **A watchdog for what the check misses:** rays that take over 250 ms a frame (the scene's structures not counted)
+  two frames in a row are switched off the same way, with a warning, instead of running into the driver's timeout.
+- **The editor's settings page** draws a setting that is unavailable switched off, veiled and inert, with the reason
+  under it (`Not on this machine: ...`). Any plugin can mark a setting so (`ctx.services.settings.set_unavailable<T>`).
+- **The path tracer as the project's renderer** on a machine that can't trace: `GLT::render_system::use` now tries
+  the engine's other renderer plugins (highest priority first, found in the engine's plugin folder) instead of
+  leaving the engine without one, and warns (`the renderer [path_tracer] can't draw on this machine: [forward_plus]
+  draws instead`).
+- **Checked** on the software renderer, which emulates ray tracing: Forward+ with the traced settings on runs with
+  the warning and without tracing; the path tracer asked for gives way to Forward+; with emulated rays allowed the
+  watchdog switches them off after two frames of 130 s and the engine goes on; the path tracer's tests 2 of 2 and
+  Forward+'s 3 of 3 with `GLT_EMULATED_RAY_TRACING=1`; on the editor's Game settings page the four traced settings
+  are veiled, show Off and say why, with `traced_shadows = true` in the file. **Not checked:** on the machine that
+  hung, and on an NVIDIA card without RTX (the list of names is from what that driver is known to do).
+
+## The land turns the waves, throws them back and breaks them (later the same day)
+The three things the shore map left open. Baked from the land as the rest of it; a sea's wind, swell and wave lengths
+may change at any time. Changed: the water plugin's `src/shore.edh`, `shore.ed`, `ocean.edh`, `ocean.ed`,
+`plugin.ed`, `shader/water.material`, `test/water_test.ed`, `README.md`; core's `src/render/water.edh`, `water.ed`;
+Forward+'s `src/plugin.ed`. Nothing committed.
+
+- **Waves turn towards the shore.** The map now has, for each of its eight ways and for a short and a long wave, how
+  far behind the open sea's such a wave runs over every part of the square (its lag): the crests are followed in
+  from the square's edges, slowed by the depth under them, round the land by the quickest way. A sea's swell and its
+  other waves read their lag between those; its slope turns each wave and shortens it. So a crest that comes in
+  askew swings round to lie along the beach, and past an island the crests bend in and come round its ends. In the
+  open the lag is exactly 0: nothing changes there.
+- **Land throws the sea's waves back** where it stands steeply in the water (a quay, a mole, a cliff; a beach does
+  not): in front of it the same waves come back as from a mirror, up to 0.7 of them, fading out to 40 m. The water
+  before a wall stands higher and its crests cross.
+- **The breakers' trains break on the beach.** In deep water they break by their groups as before. From four times
+  the depth a train can stand in the ground takes over: every crest steepens as it comes in, throws its lip where
+  the water is 2.56 times its height deep and runs out as white water; the higher waves of a group break further
+  out.
+- **One answer everywhere, as before:** `GLT::render::water_calm` carries the lag, its slope, the depth and the walls
+  as the bytes of the material's textures (`water:lag`, `water:turn`, `water:wall`); `GLT::render::water_over` reads
+  them for a point, `wave_over` turns a wave. Core's `water_at`/`water_height`, the plugin's `water::sample` and the
+  breakers' lean use them, so what floats lies on the sea that is drawn. `breaker_at` and `breaker_lean` take the
+  land (`GLT::render::water_land{}` is the open sea).
+- **`water::shore::calm_of` takes the two groups' lengths** (`water::length_of`, new); `water::shore::map` has `lag`,
+  `lag_side` and `wall`.
+- **Forward+**'s own surface (what it draws under the water) uses the waves as the land has them at the camera:
+  what is left of them, turned and behind. Not the waves thrown back.
+- **A breaker's sharp crest** was moved sideways at full size by the material also where the shore had taken the
+  wave away (the CPU scaled it): now both scale it.
+- **The demo's island** (`GLT_WATER_DEMO_SHORE=1`) stands on a shelf that falls off to deep water, its mole across
+  the sea's way.
+- **Cost:** the bake of 1024 x 1024 cells takes 0.6 s on the cloud's slow core (0.1 s before), once when what
+  stands in the ocean changes; a pass has seven texture reads per vertex and pixel where it had one (four of them
+  for the lag, which is two bytes a number: a live texture with 16 bits a channel would make it one), and a second
+  sine and cosine per wave within 40 m of a wall.
+- **Checked:** the water test (new `shore_turns_waves`: over a beach a swell that comes in at 45 degrees is 64 m
+  behind and runs at 16 degrees to the shore's way, its waves 2.5 times as close; short waves feel the ground later;
+  a beach throws nothing back, a wall 0.7; the water before the wall stands 1.34 m high against 0.85 m in the open;
+  behind an island the swell is 15 m late; core's surface and the plugin's agree before the wall and over the beach;
+  the trains break by their groups in deep water and every crest by the depth in shallow water), core 20 of 20, Forward+ 3 of 3, the path tracer 2 of 2, physics, terrain, Storm Keeper's build and test; the demo, the editor and the game's code run without errors; in
+  pictures from the software renderer the crests bend in around the island from above and lie along the beach from
+  the beach, the surf zone is wide in a storm, and the water before the mole is crossed by what comes back.
+  **Not checked:** on a real GPU, moving (the pictures are stills), at 60 passes a second, and Storm Keeper's own
+  islands and harbour.
+- **Left** (`docs/todos.md`): the swell has no lip of its own, no second reflection between walls, a lip only shows
+  close to the camera, Forward+ has the land at the camera only, the bake is on the main thread.
+
+## Traced lighting costs less, the sea runs up the beach, whiter spray (afternoon)
+From the review of 2026-12-23 (the two traces in `storm_keeper/log/traces`). Changed: core's
+`material/contract.glsl`, `src/game/session.ed`, `src/render/water.edh`, `water.ed`; the path tracer's
+`src/scene/materials.ed`, `shader/trace.rgen`, `src/tracer.edh`, `tracer.ed`; Forward+'s `src/plugin.ed`,
+`src/frame/state.edh`; the water plugin's `src/shore.edh`, `shore.ed`, `ocean.edh`, `ocean.ed`, `plugin.ed`,
+`stir.edh`, `shader/water.material`, `test/water_test.ed`; the READMEs of the three plugins, `docs/todos.md`. Needs
+no new Edax. Nothing committed.
+
+**What the traces say.** With the ray tracing on a frame takes 46 ms (22 a second): the main thread waits 36 ms for
+the render thread, which waits 38 ms for the GPU. The GPU's timed passes are 3.5 ms of that, the other 40 ms are
+the traced lighting, which had no timer of its own. With it off the frame is at the 60 a second limit with 8 ms of
+work on the main thread. So the frame is the GPU's, and the thread pool or SIMD on the CPU cannot give it back.
+
+- **Where the GPU's time went:** a ray runs the material of what it meets. The water's `surface()` is the most
+  costly material there is (waves, breakers, foam patterns, the shore's textures), and the traced lighting ran all of
+  it for every water surface a shadow ray crossed (four rays per pixel under water), once per water pixel for its
+  reflection, and once per caustics photon (a million a frame).
+- **Shadow rays ask only for what a surface lets through.** The contract has a new define, `SHADOW_RAY`; the path
+  tracer sets it for its shadow any-hit shaders, and the water's material answers there with its constants (clear
+  water, its absorption) and nothing else. A material that does not know the define works as before.
+- **The path-traced water** no longer works out the look the path tracer never uses (the reflection of the sky, the
+  light through the crests, the foam's lighting).
+- **The sun is sampled two to four times, not always four:** the two outer points of its disc first, the inner two
+  only where those disagree (a shadow's edge). The result is the same picture there and half the rays everywhere
+  else.
+- **The caustics follow `traced_resolution`:** the map has that share of its photons along a side (at 0.5 a quarter
+  of them), `path_tracer::lighting_request.caustics_detail`.
+- **The traced lighting shows in a trace:** on the GPU's lane "traced: scene structures" and "traced: rays"; on the
+  render thread "tracer: meshes", "tracer: instances", "tracer: moved meshes and scene", "tracer: frame data"; in the
+  session's update "animation", "scripts and script graphs", "prefabs and procedural meshes", "hierarchy and poses",
+  "particles" (3.9 ms of it had no name).
+- **Measured on the software renderer only** (the cloud has no GPU; the demo's island from the beach, lighting traced
+  at a quarter of the resolution, the GPU's time per frame): shadows 8.5 s before, 3.7 s with `SHADOW_RAY`, 2.5 s
+  with the fewer sun samples too; reflections 1.9 s before and after; everything on about 9.6 s before, 3.5 s now.
+  **How much of that an RTX 4070 Ti gives back is not known**: record a trace and read "traced: rays".
+- **Not done:** the CPU's side of the tracer (4.8 ms and 3,600 allocations a frame in the debug build) and the
+  unnamed 3.9 ms of the session's update only got their zones. `docs/todos.md` has what is left.
+
+**The sea runs up the beach.**
+
+- **The bulge at the coast was a mistake in the shore map:** ground that came up to the still water but no more than
+  5 cm over it was neither land nor known depth and counted as 32 m of water. Such cells lie along every beach's
+  waterline, and the open sea's waves stood in them at full height, in a storm meters of water in single cells at
+  the coast. They are land now (`water::shore::bake`).
+- **The waterline moves** (new, `run_up` on the ocean). The first way of doing it (a thin film of the long waves'
+  surge lifted onto gentle land) left the waves themselves cut down at the waterline and did not show on a steep
+  coast: **replaced the same evening, see the next entry.** What stayed of it: `nearest_cells` (the distance
+  transform that also replaced the six passes that spread the lag onto land) and `calm_of`'s last argument.
+
+**The spray** is two emitters now (`water::stir::spray.drops`): "Ocean spray", a mist of puffs, brighter and
+denser than before (it started 0.7 opaque with very soft edges, which read as matt and see-through; now 0.95, lit
+1.7 times as bright, with firmer edges), and "Ocean spray drops": small, fully opaque white drops that stay whole
+until they fall back. A hard splash throws up to ten drops and five puffs where it threw one kind.
+
+- **Checked:** the water test (new `sea_runs_up_land`: a place 0.6 m up a beach is under water in 103 of 400
+  moments and dry in the others, 1.6 m up in 17; no step in the surface across the still waterline; core's surface
+  and the plugin's agree; a run-up of 0 leaves the beach dry; nothing runs up a box; no cell at the waterline is deep
+  water, which fails without the fix), also as a release build; core 20 of 20, Forward+ 3 of 3 and the path
+  tracer 2 of 2 (with `GLT_EMULATED_RAY_TRACING=1`), physics, terrain, world, Storm Keeper's build and test; the
+  engine runs with the editor, the demo under Forward+ with all of the traced lighting on, and as a release build the
+  demo in a storm, without errors;
+  pictures from the software renderer of the demo's beach in a storm at three moments (the tongues run up the sand
+  and back, no bulges) and of the spray.
+  **Not checked:** on a real GPU, moving, Storm Keeper's own coast (its map has cells of 6 m, the demo's 2 m), and
+  the demo with the path tracer as the renderer (the software renderer did not get through two frames of it in ten
+  minutes; its tests and Forward+'s traced lighting run the same shaders).
+
+## One wind for the engine: `GLT::wind` (late afternoon)
+The start of `docs/roadmap/wind.md` (W0): the engine has a wind of its own that everything can ask. New: core's
+`src/wind/wind.edh`, `src/wind/wind.ed`, `test/wind_test.ed`. Changed: core's `build.ed` (the test),
+`src/entry_point.ed` (the module), `src/game/session.ed`, `src/game/session_manager.ed`, `src/game/services.ed`,
+`test/session_test.ed`. Nothing committed. No Edax change needed.
+
+- **`GLT::wind::settings`** (a component for the world's own entity, in the Inspector, saved as `glt.wind`): where the
+  wind blows to (degrees from +x towards +z, as the ocean's), its speed 10 m over the ground, how gusty it is, how
+  far gusts turn it, the size of the largest gusts, a seed, and the ground it blows over (its height and roughness).
+- **`GLT::wind::state`** (a resource): the world's wind now. A session makes it and moves it on at the start of every
+  pass (`GLT::wind::update`, with the seconds its clock ran: the gusts stand still while the session does not run).
+  A world without settings has no wind and every question is answered with 0.
+- **Two questions:** `GLT::wind::prevailing(world, height)` is the large, slow wind (for a sea's waves, for clouds);
+  `GLT::wind::at(world, point)` is the wind at a point with its gusts (for bodies, rain, particles, sound).
+  `at_points` asks for many points. Both are level (y is 0).
+- **Higher is faster:** a logarithmic profile over the ground's roughness, 1 at 10 m, at most 2, and never read
+  nearer the ground than 0.5 m.
+- **Gusts** are two sets of six waves (one makes the wind stronger and weaker, one turns it) with a whole number of
+  crests per world tile, so they repeat every 4096 m and a shader can make the same ones. They travel with the wind
+  and change slowly. They depend on the seed and the gust size only: a wind that turns or changes its speed keeps
+  its gusts.
+- **`GLT::wind::forced`** (a resource): a wind set in place of the settings, for weather that changes it over time
+  without writing the saved component.
+- What feels it: "The wind pushes what can move" and "Everything reads the one wind" below.
+- **Checked** (in the cloud, the tower's sources of that hour): the engine builds without its plugins, core's tests
+  pass (20 of 20; `wind_test` in a release build too), `session_test` checks that a session's passes make its
+  world's wind and move the gusts with its clock. **Not checked:** with the plugins, and in the editor (the
+  component's entry in the Inspector).
+
+## Waves run on over the land, under water is what the drawn water covers, caustics from the sea itself (evening)
+From the second review of 2026-12-23 (two screenshots of Storm Keeper's coast in a storm). Changed: core's
+`src/render/water.edh`, `water.ed`; the water plugin's `src/shore.edh`, `shore.ed`, `ocean.edh`, `ocean.ed`,
+`plugin.ed`, `stir.edh`, `stir.ed`, `shader/water.material`, `test/water_test.ed`, `README.md`; Forward+'s
+`src/plugin.ed`, `src/frame/state.edh`, `src/frame/passes.ed`, `src/mesh/upload.ed`, `shader/common.glsl`,
+`shader/forward.frag`, `test/traced_test.ed`, `README.md`; `docs/todos.md`. Needs no new Edax. Nothing committed.
+
+**The wall of water at the coast.** The waves were taken down by the water's own depth, which is 0 at any waterline:
+before a coast that rises steeply a storm's waves stood whole a few meters out and were pressed flat over the last
+ones, a wall of water with a line it could not cross. And the film of the afternoon was a quarter of the waves'
+surge: nothing on such a coast.
+
+- **A wave gives way only as fast as it runs:** of the depth it needs (2.6 times its usual height) it gives up at
+  most 0.36 per wave length. `water::shore::calm_of` works out the depth the waves feel (`felt_depth`: the water's
+  own, or what the cells around feel less that loss on the way, followed over the map), for the swell's length and
+  for the other waves' length. Over a flat beach that is still the water's own depth and the waves are low at the
+  waterline; before a steep shore they arrive nearly whole (0.9 of a 70 m swell before a shore of 1 in 4). Short
+  waves give way within meters, a long swell carries on.
+- **And they run on over the land,** three times as fast losing what is left: the drawn surface simply goes on, so
+  where a crest is higher than the ground there is water on it, and the trough before it lays the sea floor open.
+  Land higher than the crests keeps its number (the waves are whole right up to a cliff) and passes nothing on
+  (nothing comes up again behind a ridge). A low sandbank or quay is washed over.
+- **The water on the land is one sheet:** over land a wave's phase is the one at the waterline before it (a cell of
+  land has the way to the nearest water where a cell of water has the way to the nearest land; `water_calm` has
+  `ashore`, `water_land` has `ashore`; `wave_over` and the material's `land.steady`). Without that the waves
+  travelled on over the beach as stripes of water.
+- **`run_up`** now scales how far the waves carry on (2: twice as far; 0: by the water's own depth, the fixed
+  waterline). The film, its constants (`film_share`, `ground_lowest`, `ground_highest`), `water_calm`'s `room`,
+  `run_up`, `surge_depth` and `water_land`'s `shelter`, `ground`, `runs_up` are gone again; `water_volume::room`
+  too (the renderer does not need it any more).
+- **In the textures:** `water:shore`'s depth is the depth the swell feels (the water's own where that is more),
+  `water:wall`'s fourth byte the depth the other waves feel, its first two the way to the shoreline from either
+  side. `water::shore::picture` takes the calm; `water::shore::map` has `ground`.
+- **White water** where the sea is on or close to land, as much as is left of the waves there.
+- **The stirred water's wash** (the pile, the foam, the spray where the sea hits a wall) is as strong as the land
+  there is a wall: all of it at what stands on the ground and at ground steeper than 1.2 m a meter behind its
+  edge, none under 0.3 (`water::stir::layer::shore_wall`).
+- **Cost:** what the land means for a sea takes 30 ms on the cloud's slow core for 1024 x 1024 cells (it was a few),
+  whenever the sea changes noticeably; the log says so at debug level.
+
+**Caustics on dry sand.** Forward+ worked the water's surface out a second time for what it drew under it, from the
+waves as the land has them at the camera. Where that differed from the drawn surface (always, near a shore), sand
+above the drawn water was lit as under water.
+
+- **What is under water is what the drawn water covers:** the water's surface (any blended material that writes
+  depth) is drawn into a depth image of its own before anything is shaded (new pass **water surface depth**, new
+  pipeline `mesh_pipelines::front`, binding 3 of the lighting set); a fragment behind that depth is in the water.
+  From it the fragment has how far the view crosses the water and how deep it is. The second working out of the
+  waves per pixel is gone from above the water (it stays for a camera under water and for particles).
+- **A water's surface has to write depth** (`depth_write = true` in its material) for that. The plugin's does.
+
+**The caustics** were a pattern of moving cells in two sizes that knew nothing of the sea.
+
+- **They come from the water now:** the frame has the small waves that focus the light (64 of them from 24 m down
+  to 8 cm, every way around the wind: `water::sea::lenses`, `GLT::render::water_volume::ripples`) and the stirred
+  water's texture (`water_volume::stirred`, `stirred_center`, `stirred_size`). A fragment under water takes the
+  surface's curvature over it from them (where the sun's light came through) and is as bright as that curvature
+  squeezes or spreads the light on the way down. So the net changes with the wind, a hull's wake crosses it, it is
+  fine in shallow water and wide and soft further down with no steps between sizes, and its bright lines have
+  coloured edges. What is finer than a pixel is left out (no flicker far away).
+- The frame's data grew by 1 KiB (`frame_globals`, `shadow_globals_stride` 2048).
+
+- **Checked:** the water test (the rewritten `sea_runs_up_land`: 0.91 of a 2 m swell at the waterline of a shore of
+  1 in 4 and 0.82 of it 5 m in; a place 0.5 m up that land under water in 73 of 400 moments, 1.5 m up in 1; the
+  water reaches 1.4 m up for crests of 1.9 m; no step at the still waterline; core's surface and the plugin's
+  agree on the land; a run up of 0 leaves it dry; over a beach of 3 in 100, 0.26 of the swell and 0.01 of the short
+  waves a meter before the waterline; 0.99 before a wall higher than the crests and nothing inside it; a block
+  0.3 m high washed over), also as a release build; core 20 of 20, Forward+ 3 of 3 (its traced test's sea writes
+  depth and names its small waves now) and the path tracer 2 of 2 (with `GLT_EMULATED_RAY_TRACING=1`), physics,
+  terrain, world, Storm Keeper's build and test; the engine builds in debug and release; it runs with the editor,
+  the demo and Storm Keeper's own world without errors (the release build to its end: it logs nothing). **Storm
+  Keeper's `dev_world` with its saved storm, drawn by the software renderer from the game's camera:** over four
+  moments three seconds apart the sea covers the beach and draws back from it, no wall of water at the shore; the
+  white lines along that beach are the terrain's own. Pictures of the demo: a steep island in a storm at a crest
+  and at a trough, the caustics from above, from the beach and from under water, a hull driving through them.
+  **Not checked:** on a real GPU, moving, the beach of the two screenshots itself, the boat's wake in the caustics
+  in the game (in the demo only), what the new pass and the caustics cost on the GPU.
+- **Left** (`docs/todos.md`): the water on land has no momentum (no bore, no backwash); the constants were tried on
+  few coasts; from under water and for particles Forward+ still works the surface out itself; the caustics take
+  the light of one patch of surface, not of all that reach a place.
+
+## The wind pushes what can move (evening)
+`docs/roadmap/wind.md`, W1. New: core's `src/wind/force.edh`, `src/wind/force.ed`, `test/wind_force_test.ed`. Changed:
+core's `src/wind/wind.edh`, `wind.ed` (the wind's `push`), `build.ed`, `src/entry_point.ed`,
+`src/game/session_manager.ed`, `src/game/services.ed`. Nothing committed. No Edax change needed.
+
+- **A step hook of the engine** (`"engine wind"`, added to every session's world) pushes every dynamic body before
+  each physics step with the drag of the air rushing past it: the wind at the body less the body's own speed, on the
+  area its collider shows that air. A body moving with the wind is left alone; the push is level.
+- **What a collider shows the wind:** a box, a sphere, a capsule and a cylinder as they are, a compound collider as
+  the box around its pieces (`GLT::wind::outline_of`, `area_across`). Colliders made of the entity's geometry
+  (convex hull, mesh) and height fields are not pushed.
+- **A long body is pushed at several points** along its longest side (one for every 3 m, at most five), each with
+  the wind there: gusts that differ along a hull turn it, a hull that turns is slowed by the air, and one whose
+  weight is not in its middle swings its far end downwind.
+- **Water takes its share:** of a body in one of the world's `water_volumes` only what is above the still level is
+  pushed, a body under it not at all.
+- **Resting bodies may sleep:** a body on land that neither moves nor turns is left alone while the push could not move
+  it: up to half of what its friction holds or of what would tip it over, whichever is less; a body on a joint up to a
+  hundredth of its weight. What floats is always pushed. (First it was a hundredth of the weight for every body; with
+  Jolt that kept a crate awake that friction held.)
+- **`GLT::wind::response`** (a component, in the Inspector, saved as `glt.wind_response`) for a body that should
+  differ: not pushed, another drag, a share of its side. **`GLT::wind::settings.push`** (group Bodies) scales the
+  push for the whole world; 0 switches it off.
+- A world without wind settings is not touched.
+- **Checked** (in the cloud): the engine builds without its plugins, core's tests pass (21 of 21).
+  `wind_force_test` runs the hook through `GLT::physics::run_pass` on a stand-in simulation: a 50 kg meter cube in
+  10 m/s drifts at 8.85 m/s after a minute, as the drag's numbers say. With Jolt (`physics_test`, `wind_on_bodies`): a
+  crate sleeps in 10 m/s, slides in 45 m/s and sleeps again, a tall one topples in 11 m/s, a hull with its weight at
+  one end swings round and drifts.
+
+## Everything reads the one wind (evening)
+`docs/roadmap/wind.md`, the rest of W0 and W1. New: core's `src/wind/view.edh`, `view.ed`; the water plugin's
+`src/follow.edh`, `follow.ed`. Changed: core's `src/wind/*`, `src/render/particles.edh`, `particles.ed`,
+`src/render/material.edh`, `material.ed`, `material/contract.glsl`, `background_bake.glsl`, `material/README.md`,
+`src/game/session.ed`, `src/script/graph.edh`, `graph.ed`, `c_api.edh`, `c_api.ed`, `include/gluttony/script.h`,
+`script.hpp`, `src/entry_point.ed`, three tests; the water, audio, forward_plus, path_tracer and physics plugins; Storm
+Keeper's `code/src/storm.*`, `harbour.*`, its test and READMEs. Needs no new Edax. Build the engine and every project's
+game code. Nothing committed.
+
+- **The ocean** (`water::ocean::follow_wind`, on by default): in a world with a wind its waves are that wind's, taken 10 m
+  over the water without gusts; its own `wind_speed` and `wind_direction` wait. When the wind turns the sea follows
+  wave by wave: a wave that runs the wrong way sinks, gets its new way while it is flat and rises again, a quarter of
+  them at a time (after a jump of 90 degrees the sea has turned in about 15 s, and never jumps). The swell keeps its way.
+- **What the land leaves of a changing sea is worked out on the engine's workers** (it took 30 ms and more of a pass),
+  and the shore is no longer baked again because the sea got higher (`standing_in`'s key held the waves' height: a
+  storm that rose baked it every 20 seconds, over half a second each time on the cloud's core).
+- **Particles:** an emitter's `wind` (1 by default) is the share of the wind its `drag` carries them with. Without
+  drag, or in a world without a wind, nothing changes.
+- **Materials:** `vec3 wind_at(vec3 world_position)` in the contract, for `vertex()` and `surface()`, in both renderers
+  (`GLT::wind::shader_field_of` gives them the numbers, `wind_over` in the contract has the math). Forward+'s
+  `frame_globals` is 2144 bytes now, `shadow_globals_stride` 2304, and its own shaders get the contract too.
+- **Sound:** the audio plugin plays std's wind synth with the wind at the camera while the session runs. New:
+  `GLT::wind::settings.sound` (0: silent). None under water. Walls do not shelter from it yet.
+- **Scripts:** `GLT::wind::at_entity`, `settings_now`; `glt_wind`, `glt_set_wind`, `glt_release_wind` for C and C++;
+  the script graph nodes *Get wind*, *Set wind* and *Release wind*.
+- **To look at:** `GLT::wind::settings.show` (*Show arrows*) draws the wind around what the camera looks at, in the
+  editor and in the game. In the editor the gusts go on outside Play. `GLT_WATER_DEMO_WIND="speed direction turn"`
+  gives the water demo a wind that turns.
+- **Storm Keeper:** `storm_wind` sets the world's wind (`GLT::wind::forced`) and pushes nothing itself, so the boat (a
+  compound collider) feels it too. Its fields `drag` and `exposed` are gone, `push` is new; the level's sea takes the
+  storm's own wind (it was 1.4 times that) over twice the fetch, which gives waves of the same height.
+- **Checked** (in the cloud): core 21 of 21, physics, water, audio, terrain, world, mesh_optimizer, engine_factory,
+  Forward+ 3 of 3, the path tracer 2 of 2, Storm Keeper's test. The CPU's wind and the shaders' agree to 0.02 m/s in
+  both renderers. The engine with all plugins but assimp_factory and the game's code build without a warning; the
+  water demo and Storm Keeper's harbour ran under the software renderer, a whole level, and ended cleanly.
+  **Not checked:** on a real GPU, at 60 passes a second, how the wind sounds, and the arrows and the new fields in the
+  editor's Inspector by hand.
+
+## The sun's shadow under water, spray that colliders stop, whiter spray (late evening)
+Three fixes after the evening's water. Build the engine and every project's game code again (the physics contract has
+a new query: `GLT::physics::simulation::cast_points`; a class of your own that implements the interface needs it too).
+Nothing was committed.
+
+- **A floating thing's shadow lies under its own pattern on the sea floor.** They were apart because the caustics came
+  down the way the water bends the sun's light (steeper than the sun stands) while the shadow came down the straight
+  line to the sun: at 5 m and a sun 40 degrees up, 3 m apart. The shadow was the one in the wrong place. Now it
+  follows the bent light in both of Forward+'s shadow paths:
+  - **Traced shadows** (`plugin/path_tracer/shader/trace.rgen`, `sun_transmitted`): from a surface under the nearest
+    water's level the shadow ray goes up through the water as steep as the water bent the light, then on towards the
+    sun (two rays; the water's surface is met once on the whole way, also when it lies right at the level). The path
+    tracer's own image does the same. `frame_data.water_level` (in the place of `lighting_pad`) is the level; the
+    shadow payload has `before`, `bent` and `crossed`. Dry ground under the level keeps the straight ray.
+  - **Shadow maps** (`plugin/forward_plus/shader/forward.frag`): a fragment under water asks the cascades about the
+    place where its light went into the water; two more lookups along the straight line keep the shadows of what
+    stands in the water between the fragment and the surface (`view_shadow` and `light_shadow` take `moved`).
+  - The sun's light is absorbed over the bent way now (it was the longer straight one).
+  - `plugin/forward_plus/test/traced_test.ed` checks it: a slab floating on a pond 4 m deep under a sun 45 degrees up
+    shades the sand 2.5 m from under it, not 4 m, with the shadow maps and with the traced shadows.
+- **Particles are stopped by colliders** (`core/src/render/particles.edh`): `particle_emitter` has `collide`,
+  `collide_layers`, `bounce` and `friction`. A particle that hits a surface comes back with `bounce` of its speed into
+  it and loses `friction` of its speed along it, then slides on; a body that moves carries along what it meets; a
+  body that moves over a particle, or lands on it, pushes it out by the shortest way. Off by default, and nothing
+  without a physics plugin.
+  - The physics contract has `cast_points` (`core/src/physics/body.edh`: `moving_point`, `point_met`), which the
+    physics plugin answers with Jolt's rays (`plugin/physics/src/simulation.ed`); sensors don't stop a point.
+  - What it costs: 0.2 millionths of a second for each live particle of an emitter with `collide` (the water demo on
+    the cloud's core), so 0.14 ms for the 700 drops of a crate's splash and about a millisecond for an emitter of 6000.
+  - `plugin/physics/test/physics_test.ed` checks it: rain onto a crate (none gets in; without `collide` it falls
+    through) and a slab driven over 40 drops that hang in the air (none ends up in it, all are pushed aside).
+- **The ocean's spray** (`plugin/water`):
+  - Its two emitters have `collide` on: the drops glance off a hull or a quay and run down it, and a boat that falls
+    onto its own spray pushes it out of its way.
+  - **A splash leaves at the rim of what made it** (`src/stir.ed`): the water under a body can't come up through it,
+    so what is thrown up starts at the nearest open water around each place the body hit and flies away from the body.
+    A crate makes a crown around itself; before, the spray started under it and went up through it.
+    `water::stir::solid::owner_center` is gone.
+  - **Whiter:** the drops are white water now, not clear beads (the bead look, `particle_look::droplet`, stays in the
+    engine for clear drops): more and smaller, covering what is behind them, short streaks along their flight. The
+    mist is a haze among them that is gone in about a second instead of large soft discs that hang in the air.
+  - `GLT_WATER_DEMO_SLOW=<share>` lets the demo's time run slower, for pictures of a splash on a slow machine.
+- **Not done, on `docs/todos.md`:** the second shadow ray's cost on a real GPU is not measured; with traced shadows
+  the floor under some ten meters of water is darker than without (the two paths take different numbers for what
+  the water swallows); the physics plugin answers the points one by one; a particle is a point (its size doesn't
+  count) and a triangle mesh has no inside to push it out of; Edax refuses a `compile_time` array of tuples at
+  namespace scope (E6001 in the cloud's edaxc).
+- **Checked in the cloud** with the evening's wind work merged in (`particles.ed`, `particles.edh`, the path tracer's
+  `common.glsl`, `state.edh` and `tracer.ed`, the water plugin's `plugin.ed`, its test and README and the physics test
+  were changed by both): water, physics, terrain, world and audio tests 1 of 1 each, core 20 of 20, Forward+ 3 of 3,
+  path tracer 2 of 2, the editor and the water demo run, Storm Keeper's code builds and its world runs.
+  `core/test/wind_force_test.ed` has its own simulation and got the new query. One gap: the cloud's Edax is older than
+  the PC's and has no `std::graph`, so `core/src/script/graph.ed`, `c_api.ed` and `script_graph_test.ed` were built
+  there as they were before that move; nothing in this change touches them. Not seen on a real GPU.
+
+## The ocean's traced reflections at every angle, splash settings on the ocean (night)
+Build the engine again (and the game code: `water::ocean` has new fields). Nothing was committed.
+
+- **Why the ocean's traced reflections came and went with the angle.** The path tracer kept a vertex's colour as four
+  numbers from 0 to 1 in eight bits. The ocean's rings keep their sizes in their colour (the cell's side, the ring's
+  reach, the hole for the finer ring, which corner a vertex is), so since the rings came (2026-12-22) the path tracer
+  moved another mesh than the one Forward+ draws: coarse rings that did not make room for the finer ones and lay over
+  them. A water pixel takes its traced reflection only where the traced water is the pixel's own water, by distance,
+  and at a low angle a few centimeters between the two are meters along the view: the reflection was there in some
+  places and at some angles and gone in others. The same layers took light from the sun on its way down, which is why
+  the sea floor was dark with traced shadows, and cost the rays that crossed them.
+  - **The fix** (`plugin/path_tracer`): a vertex keeps its colour as four half floats, in the two numbers the vertex
+    had spare (`shader/common.glsl`: `vertex_color`, `vertex_color_bits`; `hit.glsl`, `deform.comp`, `emission.comp`;
+    `src/scene/meshes.ed` packs them). No more memory, nothing more to read, and fewer layers of water for a ray to
+    cross.
+  - **So it does not come back** (`plugin/forward_plus/shader/draw.glsl`, `traced_reflection_share`): the traced
+    water counts as the pixel's own when the two lie within a hundredth of their distance of each other across the
+    surface, not along the view. And `test/traced_test.ed` has water that its mesh's colour lifts by 2.5 m with a wall
+    behind it, seen from low: 546 pixels show the wall's reflection, none with the colour cut to 0 to 1.
+  - Seen on the software renderer: the rock, the crate and the quay mirrored in the demo's sea from 1.2 m up, and the
+    sea floor lit again with traced shadows. Not seen on the RTX 4070 Ti.
+- **Splashes on the ocean** (`water::ocean`, a new group in the Inspector): `stirred` (off: bodies leave this water
+  alone), `splashing` (how much a hit throws up), `splash_from` (how fast a body has to meet the water, 1.8 m/s),
+  `splash_force` (how hard it is thrown), `drop_size`, `wall_splashing` (the sea's own spray at walls and rocks),
+  `body_waves` (a wake's and a splash ring's height) and `body_foam` (the white water bodies leave). All 1 as the
+  water was; a body's `Stirring` component still scales its own waves and spray. `water::stir::layer` has `amounts`
+  for them; `water_test` checks that an ocean can keep a hit from throwing water up.
+- **Checked** on the tree as it was before the realistic sky came at 20:41: water, physics, terrain, world and audio
+  tests 1 of 1 each, core 20 of 20, Forward+ 3 of 3, path tracer 2 of 2, the editor and the water demo run. The sky's
+  delivery changed eleven of the same files (the path tracer's `common.glsl`, `hit.glsl`, `emission.comp`,
+  `deform.comp` and `state.edh`, Forward+'s `draw.glsl`, three READMEs, the todos, this file): merged line by line,
+  no line of either lost, but **not built together** in the cloud, which has neither the sky's files nor an Edax with
+  `std::graph`.
+
 # Gluttony changes (2026-12-22)
 
 Written straight into `~/workspace/Gluttony`. Needs the Edax changes of the same day: build and install edaxc first, then
@@ -80,6 +749,121 @@ the engine, the launcher and every project's game code. Nothing was committed.
 - **`core/tool/pass_bench.ed`** (`edaxc run pass_bench -- 4000 200` in core): every step a session runs each pass,
   timed on a world that stands still.
 - **`core/test/hierarchy_test.ed`**: children follow, quiet passes write nothing, a new parent places, a boom lags.
+
+## A plugin can add to the picture, and the first one: a realistic sky (night)
+Steps RF0 to RF3 of `docs/roadmap/render_features.md` and RS0, RS1 of `docs/roadmap/realistic_sky.md`. No change to
+Edax, no file to delete. Build the engine, then the game code. Nothing was committed.
+
+- **Render features** (core: `src/render/feature.edh/.ed`, `feature_host.edh/.ed`, both new): a plugin adds a source to
+  `ctx.services.features`; every renderer gets a feature object of it, which copies what it needs out of the world and
+  declares textures and compute passes. What it publishes is a texture any material can name. No renderer knows the
+  plugin, no plugin the renderer. **Other than planned:** the part that runs the passes is one class in core for all
+  renderers, not one in each.
+- **Material contract:** `sample_volume` and `sample_cube` for such textures, `sky_light(direction, roughness, light)`
+  for the sky's light, and a new domain `sky`: `sky()` runs every frame and is the light around everything. The
+  editor's Background picker lists sky materials.
+- **Forward+** draws a sky material a pixel at a time and lights surfaces with its blurred light (`shader/sky_light.comp`);
+  the **path tracer** draws it into its cube every frame.
+- **Environment:** `fog_sky` (how much of the fog's colour is a sky material's light behind it; only with a sky
+  material) and `GLT::render::forced_environment`, surroundings something sets in place of the world's own, as
+  `GLT::wind::forced` is for the wind. Renderers ask `environment_now`.
+- **New plugin `plugin/realistic_sky`:** Sky (`sky::day`: hour, day, latitude, day length) and Weather (`sky::weather`:
+  ten presets, blending, haze, wind) on the World entity. See its README. A project has to name it in `plugins`. **No cloud
+  shapes, no rain yet:** a closed cover is an even grey.
+- **One light, not two:** the roadmap had a second directional light for the moon. The world's first one is the sun
+  and, once the sun is down, the moon.
+- **Water:** its own colour and its foam are as bright as the light over it, and it mirrors the sky, under a sky
+  material only. Without one it looks as before.
+- **Path tracer, fixed:** bounces taken over from other pixels were dimmed by the fog twice, so the ground in thick fog
+  was far too dark. This changes foggy pictures without a sky as well.
+- `plugin/forward_plus/build.ed` exports its modules, for the sky's picture test. The GPU tests touched here now fail on
+  messages of the Vulkan validation layer.
+- **Checked:** see the end of `docs/roadmap/realistic_sky.md`, RS1.
+
+## The launcher asks the engine for its plugins, and every plugin is a card (night)
+Build the engine **and** the launcher. No file to delete. Nothing was committed.
+
+- **What was wrong:** the launcher said "none in this engine: it runs without one" for every target. It opened the plugin
+  files itself to read what they say about themselves, and since the engine is one program that its plugins link, no
+  other program can open them (`undefined symbol: edax_effects_6engine`). A rebuilt launcher had the same fault.
+- **The engine lists them:** `engine --list-plugins <file>` writes the catalog and stops (about 10 ms). Core has
+  `GLT::catalog::write_list` and `read_list` for the file, `core/test/catalog_test.ed` checks them.
+- **The launcher** runs that for each engine. An engine that can't answer (one built before this) is told so in place of
+  empty targets, and a plugin file the engine can't open is named under "left out". An engine that was built while the
+  launcher is open is read again when a project's edit page or its plugins are opened.
+- **One card for every plugin** (`launcher/src/pages/plugins.ed`): the extensions have the targets' card, with a check
+  box in place of the radio dot, their category, and what they need or who needs them. The cards share the row's width.
+- **Checked** in the cloud: the page by pictures and clicks (an extension switched on and saved, one that others need stays
+  on), an old engine, a broken plugin file. `assimp_factory` was not in that copy.
+- The traced reflections' round and the realistic sky, which had not been built together before: they are now, and all tests
+  pass on the merged files (core 22 of 22, water, physics, terrain, world, audio, Forward+ 3 of 3, path tracer 2 of 2,
+  the sky 2 of 2, Storm Keeper's code builds).
+
+## Rain and snow that know what is covered; Sky and Weather on any entity (night)
+The sky plugin, the render features in core, both renderers, a parameter of the water. New files: the sky's `src/fall.edh`, `fall.ed`,
+`cover.edh`, `cover.ed`, `shader/state.glsl`, `cover.glsl`, `falling.material`, `splash.material`; Forward+'s
+`shader/scene_view.comp`. No file to delete. Nothing was committed.
+
+- **Sky and Weather can be added to any entity.** They were components already, but marked so that the Inspector offered them
+  on the World entity only. One of each counts. A world with a Sky and no directional light says so in the log.
+- **Rain and snow** fall while the weather has them: streaks, faint sheets further off, flakes, splashes where the rain lands. They lean
+  with the wind and stop under anything opaque that is drawn. Water shows the drops' rings (`environment.rain`, set by
+  the sky, or by hand in the Environment without one), and rain beats its small waves flat.
+- **`sky::covered(world, point)`** for game code: whether something solid keeps the rain off a point (a physics ray). *Show
+  cover* in the Weather draws it.
+- **Scene views** (roadmap RF5): `frame_builder::view(scene_view)` gives a render feature the distance to everything opaque
+  along a direction, as a texture. Forward+ draws it with its shadow views, the path tracer sends rays.
+- **Path tracer:** blended materials with `translucency` are specks in the air: over the image, sharp, not in the history. Light
+  reuse no longer mixes a surface behind a blended one with its neighbours: it was far too dark there. Still open: what is seen
+  through a clear part of another blended surface comes out about half as bright as it should. The lighting it traces
+  for Forward+ no longer stops at blended surfaces.
+- **Found in Edax:** an `if` with text as its value inside a formatted string doesn't compile (E6001).
+- **Checked:** on a software GPU: core 22 of 22, physics, water, audio, terrain, world, Forward+ 3 of 3, path tracer 2 of 2, the sky's two
+  (new: a slab over a floor in upright and in slanted rain, in both renderers; what falls; components on entities of their
+  own); the engine runs with rain, storm, blizzard and calm water, and Storm Keeper's harbour in the rain. **Not checked:** a real GPU's
+  speed, how it moves at 60 frames a second, `sky::covered` by numbers, a searchlight in the rain, adding the components by hand in the editor.
+- **Together with the loading screen and the compositor** (put together on 2026-12-24, with Edax of that night): core 23 of 23, all
+  plugins' tests as above, Storm Keeper's code and the launcher build, its harbour runs in the rain through the compositor.
+
+## A loading screen, the engine's compositor, widgets that are kept (late night)
+Needs Edax of this night (`std::ui::retained`, fonts with versions of their own): build and install edaxc first, then
+the engine and the editor, then every project's game code. Nothing was committed. Roadmap: `docs/roadmap/ui.md`.
+
+- **What you see:** a game shows a loading screen from the moment its window opens until its first image is drawn:
+  the logo with a soft glow behind it, what the engine is setting up right now, a bar, the steps that are done with
+  their times. The editor shows it while it starts, and in the Scene while the renderer starts and while a play
+  session starts.
+- **A project's own loading screen:** `loading_screen = ui/loading.widget` and `design = ui/game.design` in
+  project.edp (files of the content folder), or **Game settings, Loading screen** in the editor. A widget file is
+  text; what it can show is listed in `core/src/ui/loading_screen.edh`. The engine's own is
+  `core/asset/ui/loading.widget` and can be copied as a start.
+- **`GLT::loading`** (`core/src/loading/report.*`, new): what the engine is setting up, said with one call from any
+  thread (`GLT::loading::step("World", "reading dev_world.world")`, `detail`, `progress`). A step ends when the next
+  begins. The engine reports the plugins it finds and starts (each by name), its services, workers, the window, the
+  renderer, each plugin for each session that starts, and the renderer's first frame.
+- **How far a start is:** what each step took is kept in `<project>/cache/loading.cfg`; the next start shows the share
+  of that time that is behind it. A project's first start shows a running bar.
+- **`GLT::ui::loading_screen`** (`core/src/ui/loading_screen.*`, new): the screen made from the project's settings,
+  shown by whoever draws the window.
+- **`GLT::compositor`** (`core/src/render/compositor.*`, new) **draws the main window of a game.** It owns the
+  window's presenter; the project's renderer draws offscreen on that device, as it already does for the editor, and
+  the compositor shows its image. While a load runs a thread of its own draws the loading screen, so it moves while
+  the main thread is busy. **This changes how a standalone game shows its frames** (the main thread presents once a
+  pass, one more copy of the image). `--renderer-window` starts the engine the old way, without a loading screen.
+- **`GLT::application`:** `present_window(seconds)` (the game loop calls it once a pass: a new part "present the
+  window" in the Main lane), `take_window()` (a plugin that draws the window gets the engine's presenter),
+  `finish_start()` (the start's load is over; the engine says so itself while it draws the window).
+- **The editor** takes the engine's presenter instead of making a second device (`start_ui`, `make_gpu` has a
+  `given` presenter). `GLT::editor::upload` is declared in `window/presenters.edh` now.
+- **`core/src/entry_point.ed`** lists the three new modules. **`core/build.ed`** has `loading_test`.
+- Checked on a software GPU: core 23 of 23 tests (`loading_test` new), water, physics, terrain, world and audio 1 of 1
+  each, Forward+ 3 of 3, path tracer 2 of 2; the water demo and Storm Keeper's world start through the loading
+  screen into the game; the editor starts, shows the loading screen in the Scene at its start and at Play, and its
+  game settings list the new section; a project with a widget file and a design of its own shows them.
+- **Not checked:** a real GPU. Frame times and latency of a standalone game through the compositor are not measured.
+- **Not in yet** (`docs/todos.md`): plugins and renderers reporting their own steps, a load held open until a world
+  has streamed in, the loading screen moving in the editor while the main thread is busy, widgets in a running game
+  (menus, HUD), graph nodes and the widget editor window.
 
 ## Generic code moved into the Edax standard library (evening)
 Needs the Edax changes of the same evening (rebuild and install edaxc first). **Delete by hand:** `core/engine/`,

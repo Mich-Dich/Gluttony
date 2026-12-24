@@ -82,6 +82,20 @@ i32 main() {
     run_time check (!has(partial.plugins.as_span(), "ragdolls")) else "it needs jolt, bullet runs";
     run_time check (partial.notes.length() >= 2) else "both told";
 
+    // the list the engine writes for the launcher: read back it is the same; a file that isn't one is told
+    std::filesystem::path list_file = std::filesystem::temp_dir() / "glt_catalog_test_list";
+    found[0].path = std::filesystem::path::from("/engine/plugin/forward.so");
+    found[0].version = std::version{ .major = 2, .minor = 7 };
+    GLT::catalog::write_list(found.as_span(), list_file).expect("written");
+    std::darray<GLT::catalog::plugin_entry> listed = GLT::catalog::read_list(list_file).expect("read");
+    run_time check (listed.length() == found.length()) else "every plugin";
+    run_time check (listed[0].path.as_str() == "/engine/plugin/forward.so" && listed[0].version.minor == 7 && listed[0].renderer) else "with its file and version";
+    run_time check (listed[5].dependencies.length() == 2 && listed[5].dependencies[1].as_str() == "optimizer") else "and what it needs";
+    run_time check (GLT::catalog::resolve(listed.as_span(), named.as_span()).plugins.length() == 6) else "and it chooses the same";
+    std::filesystem::write_text(list_file, "no list").expect("written");
+    run_time check (GLT::catalog::read_list(list_file).is_error()) else "a file that is none";
+    _ = std::filesystem::remove(list_file);
+
     // project.edp
     std::str text = "name = Beacon\nplugins = editor, world\n  world =  world/main.world \nnamed = no\n";
     run_time check (std::config::value_in(text, "name").expect("there").as_str() == "Beacon") else "name";

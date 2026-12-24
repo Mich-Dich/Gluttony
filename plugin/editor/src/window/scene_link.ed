@@ -2,6 +2,11 @@
 import std;
 import engine::plugin_system::i_plugin;
 import engine::plugin_system::i_renderer;
+import engine::application;
+import engine::render::compositor;
+import engine::loading::report;
+import engine::ui::loading_screen;
+import engine::ui::assets;
 import app::state;
 import window::presenters;
 import window::outside;
@@ -68,6 +73,182 @@ namespace GLT::editor {
             std::none => {
                 st.scene.status = std::string::from("The renderer needs the editor on Vulkan");
             },
+        }
+    }
+
+
+    // A load that only looks like one, for looking at the loading screen: the project's start, `seconds` into
+    // loading_preview_seconds
+    private GLT::loading::report made_up_load(std::filesystem::path& project_file, f64 seconds) {
+
+        f32 share = cast::round<f32>((seconds / GLT::editor::loading_preview_seconds).clamp(0.0, 1.0));
+        std::string title = std::config::value_of(project_file, "name");
+        mut GLT::loading::report told = GLT::loading::report{
+            .active = true,
+            .title = if (title.is_empty()) { std::string::from("Project") } else { title.clone() },
+            .seconds = seconds,
+            .share = share,
+            .version = cast::truncate<u64>(seconds * 1000.0) + 1,
+        };
+        told.steps.push(GLT::loading::step_state{ .name = std::string::from("Plugins"), .detail = std::string::from("14 found  ·  9 run"), .seconds = 0.02, .finished = true });
+        told.steps.push(GLT::loading::step_state{ .name = std::string::from("Window"), .detail = std::string::from("1600 x 900"), .seconds = 0.08, .finished = true });
+        told.steps.push(GLT::loading::step_state{ .name = std::string::from("Plugins"), .detail = std::string::from("Water"), .seconds = 0.31, .finished = true });
+        u32 total = 96;
+        told.steps.push(GLT::loading::step_state{
+            .name = std::string::from("Renderer"),
+            .detail = std::string::from("the world's first frame"),
+            .done = cast::truncate<u32>(share * cast::round<f32>(total)),
+            .total = total,
+            .began = 0.41,
+            .seconds = seconds,
+        });
+        return told;
+    }
+
+
+    void begin_scene_load(mut GLT::editor::state& st, GLT::editor::scene_link& link, std::str title, std::str doing) {
+
+        GLT::loading::begin(title);
+        GLT::loading::step("Session", doing);
+        st.loading.playing = true;
+        st.loading.play_from = match (link.target) {
+            std::some(target) => match ((*target).latest()) {
+                std::some(image) => image.frame,
+                std::none => 0,
+            },
+            std::none => 0,
+        };
+    }
+
+
+    void sync_interface_images(mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st) {
+
+        std::darray<std::string> wanted = std::take(mut st.interface_images.wanted);
+        for (std::string& name : wanted) {
+            match (GLT::ui::read_image(name.as_str(), st.content_root)) {
+                std::ok(pixels) => {
+                    std::ui::texture uploaded = GLT::editor::upload(mut g, pixels);
+                    st.interface_images.textures.insert(name.clone(), uploaded);
+                },
+                std::error(why) => {
+                    st.interface_images.failed.push(name.clone());
+                    GLT::editor::notify(mut st, std::format(f"The image {why.as_str()}").as_str(), true);
+                },
+            }
+        }
+    }
+
+
+    void sync_loading(GLT::editor::scene_link& link, mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st) {
+
+        // the project's widget file or design changed on disk: the screen is made again and shown for a while, so a
+        // file changed in a text editor is seen in the Scene when it is saved
+        if (st.clock - st.loading.files_seen_at > GLT::editor::loading_files_interval && st.loading.screen.is_some()) {
+            st.loading.files_seen_at = st.clock;
+            mut i64 screen_changed = 0;
+            mut i64 design_changed = 0;
+            if (!st.loading.screen_file.is_empty()) {
+                match (std::filesystem::info(st.content_root / st.loading.screen_file.as_str())) {
+                    std::ok(found) => { screen_changed = found.modified.unix_nanoseconds(); },
+                    std::error(_) => {},
+                }
+            }
+            if (!st.loading.design_file.is_empty()) {
+                match (std::filesystem::info(st.content_root / st.loading.design_file.as_str())) {
+                    std::ok(found) => { design_changed = found.modified.unix_nanoseconds(); },
+                    std::error(_) => {},
+                }
+            }
+            if (screen_changed != st.loading.screen_changed || design_changed != st.loading.design_changed) {
+                st.loading.remake = true;
+                st.loading.preview_until = st.clock + GLT::editor::loading_preview_seconds;
+            }
+        }
+        // the editor's look changed: the engine's design is made in it
+        if (!(st.look == st.loading.made_in)) { st.loading.remake = true; }
+
+        // the old screen goes with the textures made for it
+        if (std::take(mut st.loading.remake)) {
+            st.loading.screen = std::none;
+            match (mut g.vk) {
+                std::some(presenter) => {
+                    for (std::ui::texture old : st.loading.textures) { presenter.release(old); }
+                },
+                std::none => {},
+            }
+            st.loading.textures.clear();
+        }
+        if (st.loading.screen.is_none()) {
+            std::string described = std::filesystem::read_text(st.project_file).value_or(std::string{});
+            st.loading.screen_file = std::config::value_in(described.as_str(), "loading_screen").value_or(std::string{});
+            st.loading.design_file = std::config::value_in(described.as_str(), "design").value_or(std::string{});
+            st.loading.screen = std::some(GLT::ui::loading_screen::make(described.as_str(), st.content_root, st.look.theme()));
+            st.loading.made_in = st.look;
+            st.loading.files_seen_at = st.clock;
+            st.loading.screen_changed = match (std::filesystem::info(st.content_root / st.loading.screen_file.as_str())) {
+                std::ok(found) => if (st.loading.screen_file.is_empty()) { 0 } else { found.modified.unix_nanoseconds() },
+                std::error(_) => 0,
+            };
+            st.loading.design_changed = match (std::filesystem::info(st.content_root / st.loading.design_file.as_str())) {
+                std::ok(found) => if (st.loading.design_file.is_empty()) { 0 } else { found.modified.unix_nanoseconds() },
+                std::error(_) => 0,
+            };
+        }
+        mut std::darray<GLT::ui::wanted_image> wanted = default;
+        match (mut st.loading.screen) {
+            std::some(screen) => { wanted = screen.take_wanted_images(); },
+            std::none => {},
+        }
+        for (GLT::ui::wanted_image& image : wanted) {
+            std::ui::texture uploaded = GLT::editor::upload(mut g, image.pixels);
+            st.loading.textures.push(uploaded);
+            match (mut st.loading.screen) {
+                std::some(screen) => screen.set_image(image.name.as_str(), uploaded),
+                std::none => {},
+            }
+        }
+
+        // how many frames the renderer has drawn into the Scene's image
+        u64 frames = match (link.target) {
+            std::some(target) => match ((*target).latest()) {
+                std::some(image) => image.frame,
+                std::none => 0,
+            },
+            std::none => 0,
+        };
+        // the engine's start is over once the Scene shows what the renderer drew, or nothing will draw it: no
+        // renderer, one that was detached, or one that draws nothing (the Scene's note says so after a while)
+        if (st.loading.starting) {
+            bool nothing_comes = st.scene.renderer.is_empty() || st.scene.detached
+                || (link.target.is_some() && frames == 0 && st.clock - link.asked_at > GLT::editor::start_wait)
+                || (link.target.is_none() && st.clock > GLT::editor::start_wait);
+            if ((frames >= GLT::frames_until_drawing && GLT::loading::is_settled()) || nothing_comes) {
+                GLT::application::finish_start();
+                st.loading.starting = false;
+            }
+        }
+        // the load of a world the Scene changes to (a play session, the edited world after it) is over once the Scene
+        // has drawn it twice (the frame in flight when it changed still showed the other world) and nothing comes
+        // late any more: materials asked for in its first pass, shaders compiled at their first draw
+        if (st.loading.playing && frames >= st.loading.play_from + 2 && GLT::loading::is_settled()) {
+            GLT::loading::end();
+            st.loading.playing = false;
+        }
+
+        st.loading.seconds = cast::round<f32>((st.clock - st.loading.seen_at).clamp(0.0, 0.25));
+        st.loading.seen_at = st.clock;
+        // what it shows: the load that runs; when it is only looked at, a load that is made up; after either, what it
+        // showed last while it fades
+        if (GLT::loading::is_active()) {
+            st.loading.opacity = 1.0;
+            st.loading.told = GLT::loading::read();
+            st.loading.preview_until = -1.0;
+        } else if (st.clock < st.loading.preview_until) {
+            st.loading.opacity = 1.0;
+            f64 shown_for = GLT::editor::loading_preview_seconds - (st.loading.preview_until - st.clock);
+            st.loading.told = GLT::editor::made_up_load(st.project_file, shown_for);
+        } else {
+            st.loading.opacity = (st.loading.opacity - st.loading.seconds / GLT::loading_fade_seconds).max(0.0);
         }
     }
 

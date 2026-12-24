@@ -34,7 +34,7 @@ import audio::sound;
 // camera under it, and is told on the screen when none comes), add_mapping_context and remove_mapping_context (for the
 // player controlling an entity), get_input_action and the event on_input_action; physics (physics::body, nothing
 // without a physics plugin): add_force, add_torque, get_velocity, water_depth and float_on_water (an entity floats on
-// the water as a box of sensors); play_sound; and print (to the log, and over the game's view in the editor:
+// the water as a box of sensors); the wind (wind::wind): get_wind, set_wind and release_wind; play_sound; and print (to the log, and over the game's view in the editor:
 // screen_messages). A graph that stops says why there too, as a warning in the log and a line over the view.
 //
 // Inside on_physics_step the physics nodes read the bodies as they are before the step and push them during it; in

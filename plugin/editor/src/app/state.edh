@@ -12,6 +12,7 @@ import engine::prefab::prefab;
 import asset::content;
 import app::outline;
 import app::game_code;
+import app::spikes;
 import ui::icons;
 import engine::script::script;
 import engine::procmesh::recipe;
@@ -19,6 +20,9 @@ import engine::procmesh::types;
 import engine::procmesh::world;
 import engine::procmesh::graph;
 import engine::input::definition;
+import engine::loading::report;
+import engine::ui::loading_screen;
+import engine::ui::layer;
 
 
 
@@ -27,6 +31,16 @@ import engine::input::definition;
 namespace GLT::editor {
 
     // CONSTANTS =======================================================================================================
+
+    // How long the Scene shows the loading screen when it is asked to (the game settings' button) or the project's
+    // widget file or design changed on disk (seconds), and how often the two files are looked at (seconds)
+    compile_time f64                                loading_preview_seconds = 6.0;
+    compile_time f64                                loading_files_interval = 1.0;
+
+    // How many changes of an open widget or design file can be taken back, and how often the content's widget, design
+    // and image files are listed again for the pickers of their windows (seconds)
+    compile_time usize                              interface_undo_steps = 100;
+    compile_time f64                                interface_files_interval = 2.0;
 
     // The console keeps the newest lines only
     compile_time usize console_capacity = 2000;
@@ -172,6 +186,10 @@ namespace GLT::editor {
         bool                                        reconnect = false;      // the status pill was clicked
         f32                                         note_hover = 0.0;
         std::option<std::ui::rect>                  drop_area = std::none;  // the Scene's image in the main window: a .world dropped there opens
+        // what the game's plugins draw over its picture (its interface): this view's layers, and whether one of them
+        // asked for a free pointer in the last frame (a menu is shown: the game's hold on the pointer is let go)
+        GLT::ui::layer_host                         layers = default;
+        bool                                        wants_pointer = false;
         // the statistics overlay (the View's right-click menu): shown or not, the recent frames' GPU and pass times,
         // the newest pass of every lane (thread, GPU: std::timing) and the recent passes' times of each
         bool                                        show_stats = false;
@@ -1129,6 +1147,214 @@ namespace GLT::editor {
     }
 
 
+    // Where the profiler's Export stands: asked for (its window says so in the frames before the file is written, which
+    // holds the editor up for a moment), written, or failed
+    enum export_step : u8 {
+
+        none,
+        asked,
+        written,
+        failed,
+    }
+
+
+    // The profiler's last Export, for its window
+    struct trace_export {
+
+        GLT::editor::export_step                    step = GLT::editor::export_step::none;
+        std::filesystem::path                       file = default;
+        u64                                         bytes = 0;
+        std::string                                 why = default;                // it failed
+        f64                                         at = 0.0;                     // state::clock when it was done
+        u32                                         drawn = 0;                    // frames that showed `asked`
+    }
+
+
+    // How the preview of a widget or design file is shown: the screen size it is laid out at (one of
+    // GLT::editor::preview_sizes by number; past the last: the user's own, `own_width` x `own_height`), how large it is
+    // drawn (0: so it fits the panel) and how far it is moved, whether its widgets follow the pointer (false: a click
+    // picks a widget) and what is behind it (the design's background, squares, black, white)
+    struct interface_view {
+
+        usize                                       size = 0;
+        f32                                         own_width = 640.0;
+        f32                                         own_height = 360.0;
+        f32                                         zoom = 0.0;
+        std::ui::vec2                               pan = default;
+        bool                                        panning = false;        // the middle button moves it
+        std::ui::vec2                               pan_at = default;       // where the pointer was the frame before
+        bool                                        interact = false;
+        usize                                       backdrop = 0;
+    }
+
+
+    // A value a widget file's preview is tried with: what `{name}` shows in texts, a bar fills by and a widget is
+    // shown by. A number when it reads as one
+    struct preview_value {
+
+        std::string                                 name = default;
+        std::string                                 text = default;
+    }
+
+
+    // Where a widget dragged in the Hierarchy would go: before or after the row under the pointer, or into it
+    enum hierarchy_drop : u8 {
+        before,
+        into,
+        after,
+    }
+
+
+    // A widget file (.gwidget) open in its window: where it is (absolute, and content-relative as shown), its widgets
+    // as edited (with the files placed in them filled), the file's text as last read or written and as of the last
+    // finished change (it changed when they differ), the texts before the changes taken so far and after the ones
+    // taken back, why the file couldn't be read or written ("" when it could), its windows, the widget picked, the
+    // widget pressed on and dragged in the Hierarchy and where the press was, the name typed for the picked widget
+    // (kept while it is another widget's), the widgets whose children the Hierarchy hides, the preview's settings, the
+    // design the preview wears ("": the project's, the engine's without one) as read, the values the preview is tried
+    // with, what its widgets said lately (while they follow the pointer), the files placed in it that can't be used,
+    // and the content's widget, design and image files (its pickers offer them; listed again now and then)
+    struct widget_document {
+
+        std::string                                 file = default;
+        std::string                                 path = default;
+        std::ui::retained::tree                     widgets = std::ui::retained::tree::make();
+        std::string                                 saved = default;
+        std::string                                 settled = default;
+        std::darray<std::string>                    undone_from = default;
+        std::darray<std::string>                    redone_from = default;
+        bool                                        touched = false;
+        std::string                                 problem = default;
+        GLT::editor::document_names                 names = default;
+        std::ui::retained::widget_id                picked = default;
+        std::ui::retained::widget_id                pressed_on = default;
+        std::ui::retained::widget_id                dragged = default;
+        std::ui::vec2                               pressed_at = default;
+        std::string                                 name_draft = default;
+        std::ui::retained::widget_id                name_of = default;
+        std::darray<std::string>                    folded = default;
+        GLT::editor::interface_view                 view = default;
+        std::string                                 design_path = default;
+        std::ui::retained::design                   design = default;
+        f64                                         design_read_at = -100.0;
+        std::darray<GLT::editor::preview_value>     values = default;
+        std::darray<std::string>                    said = default;
+        std::darray<std::string>                    placed_problems = default;
+        i64                                         placed_stamp = 0;       // when the files placed in it last changed, added up
+        std::darray<std::string>                    widget_files = default;
+        std::darray<std::string>                    design_files = default;
+        std::darray<std::string>                    image_files = default;
+        f64                                         files_at = -100.0;
+        bool                                        show_request = false;
+        bool                                        close_request = false;
+        bool                                        save_request = false;
+        bool                                        undo_request = false;
+        bool                                        redo_request = false;
+        bool                                        duplicate_request = false;
+        bool                                        replay_request = false;
+    }
+
+
+    // The widget files open in their windows, and the one whose panels draw
+    struct widget_window {
+
+        std::darray<GLT::editor::widget_document>   open = default;
+        usize                                       active = 0;
+    }
+
+
+    // What a design's preview shows the looks on
+    enum design_sample : u8 {
+        buttons,
+        panels,
+        containers,
+        texts,
+        bars,
+        images,
+        menu,
+        widget_file,
+    }
+
+
+    // A design file (.gdesign) open in its window: where it is, the design as edited, the file's text as last read or
+    // written and as of the last finished change, the texts to take changes back to and forth, why the file couldn't
+    // be read or written, its windows, the look picked and which of its states is edited, the accent a new palette is
+    // made from, and its preview: what it shows (a sample of the editor's, or a widget file of the project), the look
+    // the sample's parts wear ("": the picked one), their text, how many there are, the image shown, the sample as
+    // built (built again when `sample_stale`) and how it is shown
+    struct design_document {
+
+        std::string                                 file = default;
+        std::string                                 path = default;
+        std::ui::retained::design                   design = default;
+        std::string                                 saved = default;
+        std::string                                 settled = default;
+        std::darray<std::string>                    undone_from = default;
+        std::darray<std::string>                    redone_from = default;
+        bool                                        touched = false;
+        std::string                                 problem = default;
+        GLT::editor::document_names                 names = default;
+        usize                                       picked = 0;
+        usize                                       state = 0;
+        std::ui::color                              accent = default;
+        std::string                                 new_look = default;
+        GLT::editor::design_sample                  sample = GLT::editor::design_sample::buttons;
+        std::string                                 sample_file = default;
+        std::string                                 sample_look = default;
+        std::string                                 sample_text = std::string::from("Play");
+        u32                                         sample_count = 4;
+        std::string                                 sample_image = std::string::from("logo");
+        std::ui::retained::tree                     shown = std::ui::retained::tree::make();
+        bool                                        sample_stale = true;
+        GLT::editor::interface_view                 view = default;
+        std::darray<std::string>                    widget_files = default;
+        std::darray<std::string>                    image_files = default;
+        f64                                         files_at = -100.0;
+        bool                                        show_request = false;
+        bool                                        close_request = false;
+        bool                                        save_request = false;
+        bool                                        undo_request = false;
+        bool                                        redo_request = false;
+    }
+
+
+    // The design files open in their windows, and the one whose panels draw
+    struct design_window {
+
+        std::darray<GLT::editor::design_document>   open = default;
+        usize                                       active = 0;
+    }
+
+
+    // The loading screen over the Scene while the engine loads: its start (until the Scene shows what the renderer
+    // drew) and a play session's start (until the Scene shows it). It is the project's own loading screen when it has
+    // one, so Play shows what the game will show
+    struct loading_view {
+
+        std::option<GLT::ui::loading_screen>        screen = std::none;           // made with the first frame
+        GLT::loading::report                        told = default;               // the load, read once a frame
+        f32                                         opacity = 0.0;                // 1 while a load runs, fading after it
+        f32                                         seconds = 0.0;                // since the frame before
+        f64                                         seen_at = 0.0;                // st.clock of the frame before
+        bool                                        starting = true;              // the engine's start isn't over yet
+        bool                                        playing = false;              // a play session's load runs
+        u64                                         play_from = 0;                // the Scene image's frames when Play was pressed
+        std::darray<std::ui::texture>               textures = default;           // made for the screen's images
+        bool                                        remake = false;               // the settings named another screen or design
+        std::ui::styled::settings                   made_in = default;            // the editor's look when the screen was made
+        f64                                         files_seen_at = -100.0;       // st.clock when the files were last looked at
+        i64                                         screen_changed = 0;           // when the screen's file last changed (unix ns)
+        i64                                         design_changed = 0;           // and the design's
+        f64                                         preview_until = -1.0;         // st.clock until which the Scene shows the screen
+        // what the game settings show: the project's loading screen and design (project.edp's `loading_screen` and
+        // `design`; "": the engine's), and the content's .widget and .design files to choose from
+        std::string                                 screen_file = default;
+        std::string                                 design_file = default;
+        std::darray<std::string>                    screen_choices = default;
+        std::darray<std::string>                    design_choices = default;
+        f64                                         choices_at = -100.0;
+    }
+
     struct state {
 
         std::ui::styled::settings                   look = default;
@@ -1205,11 +1431,19 @@ namespace GLT::editor {
         std::trace::capture                         trace = default;              // the newest seconds recorded
         std::ui::profiler::view_state               trace_view = default;
         bool                                        trace_tail = false;           // recording stopped: collect once more
+        GLT::editor::trace_export                   exported = default;           // the profiler's last Export, shown in its window
+        // catching long frames in place of recording: the watch (none: off), which frames, what it has caught as of this frame (kept
+        // after it stopped), and how many of them were cleared from the window
+        std::option<GLT::editor::spike_watch>       spikes = std::none;
+        GLT::editor::spike_rules                    spike_rules = default;        // kept in editor.cfg
+        GLT::editor::spike_status                   spike_status = default;
+        usize                                       spikes_cleared = 0;
         bool                                        trace_compiled = false;       // std::trace is compiled into the editor
         GLT::editor::world_view                     world = default;
         GLT::editor::outline_view                   outline = default;
         GLT::editor::inspector_view                 inspector = default;
         GLT::editor::play_view                      play = default;
+        GLT::editor::loading_view                   loading = default;
         GLT::editor::prefab_view                    prefab = default;
         // prefabs open in windows of their own, the one the keys go to (its id; 0: the edited world) and the ids
         // documents get
@@ -1221,6 +1455,12 @@ namespace GLT::editor {
         // the enum asset open in its window (none: closed)
         std::option<GLT::editor::enum_document>     enum_open = std::none;
         GLT::editor::input_window                   inputs = default;
+        // the widget and design files open in their windows, and the images their previews draw
+        GLT::editor::widget_window                  widgets = default;
+        GLT::editor::design_window                  designs = default;
+        // the textures of the images widgets name: for the previews of widget and design files, and for the screens a
+        // played game shows in the Scene
+        GLT::ui::image_store                        interface_images = default;
         GLT::editor::editor_input                   input = default;
     }
 

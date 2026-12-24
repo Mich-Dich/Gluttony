@@ -1,0 +1,142 @@
+
+import std;
+import engine::plugin_system::i_plugin;
+import engine::game::clock;
+import engine::inspect::registry;
+import engine::render::scene;
+import engine::render::material;
+import engine::render::feature;
+import engine::world::naming;
+import weather;
+import sky;
+import cover;
+import feature;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The realistic sky plugin, an extension: a day with a sun, a moon and stars where the real ones are, the light the air
+// makes of them, and weather. A world with a sky::day on any entity ("Sky" in the Inspector) gets the sky; with a
+// sky::weather, clouds, haze, wind, rain and snow follow the weather. What the components do is src/sky and src/fall, the
+// GPU's part src/feature and shader/; see README.md and docs/roadmap/realistic_sky.md.
+//
+// GLT_SKY_DEMO="<hour> <weather> <latitude> <day>" (each may be left out from the end; the weather is a preset's name) gives
+// every session a sky at that time: a test hook, as are GLT_SKY_DEMO_DAY=<minutes>, the length of its day,
+// GLT_SKY_DEMO_PLANET="<tilt> <nearest> <farthest> <star's size> <red> <green> <blue> <moon's size>" and
+// GLT_SKY_DEMO_COVER=1, which shows what keeps the rain off
+
+namespace sky {
+
+    // CONSTANTS =======================================================================================================
+
+    @std::plugin_export
+    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+        .name = "realistic_sky",
+        .display_name = "Realistic sky",
+        .description = "Sun, moon and stars by date and place, the air's light, weather",
+        .category = "rendering",
+        .version = std::version{ .major = 0, .minor = 1 },
+        .load_phase = GLT::api::phase::application_init,
+        .ticks = true,
+        .dependencies = [],
+        .target = "",
+    };
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // GLT_SKY_DEMO: a sky at that time on the world's environment entity (one is made when there is none)
+    private void add_demo(mut std::ecs::world& world, std::str wanted) {
+
+        mut std::option<std::ecs::entity> place = std::none;
+        world.each([mut &place](std::ecs::entity e, GLT::render::environment& env) {
+            if (place.is_none()) { place = std::some(e); }
+        });
+        std::ecs::entity e = place.value_or(std::ecs::entity::null());
+        std::ecs::entity root = if (place.is_some()) { e } else { world.spawn(GLT::render::environment{ .sun_size = 0.53 }) };
+        mut sky::day d = sky::day{};
+        mut sky::weather w = sky::weather{};
+        mut usize number = 0;
+        for (std::str word : wanted.split(' ')) {
+            if (number == 0) { d.time = word.parse<f32>().value_or(12.0); }
+            if (number == 1) {
+                for compile_time (std::meta::alternative a : std::meta::alternatives<sky::weather_preset>()) {
+                    if (a.name == word) { w = sky::with_preset(w, a.make()); }
+                }
+            }
+            if (number == 2) { d.latitude = word.parse<f32>().value_or(45.0); }
+            if (number == 3) { d.date = word.parse<u32>().value_or(172); }
+            number += 1;
+        }
+        if (std::env::variable("GLT_SKY_DEMO_DAY") is std::some(minutes)) { d.day_length = minutes.as_str().parse<f32>().value_or(0.0); }
+        if (std::env::variable("GLT_SKY_DEMO_PLANET") is std::some(planet)) {
+            mut std::array<f32, 8> n = [d.tilt, d.nearest, d.farthest, d.star_size, 1.0, 1.0, 1.0, d.moon_size];
+            mut usize at = 0;
+            for (std::str word : planet.as_str().split(' ')) {
+                if (at < 8) { n[at] = word.parse<f32>().value_or(n[at]); }
+                at += 1;
+            }
+            d.tilt = n[0];
+            d.nearest = n[1];
+            d.farthest = n[2];
+            d.star_size = n[3];
+            d.star_color = std::math::vec3::make(n[4], n[5], n[6]);
+            d.moon_size = n[7];
+        }
+        w.show_cover = std::env::variable("GLT_SKY_DEMO_COVER").is_some();
+        world.add(root, d);
+        world.add(root, w);
+        if (!world.has<GLT::world::name>(root)) { world.add(root, GLT::world::name{ .text = std::string::from("Sky of the demo") }); }
+        std::log::info(f"sky: the demo's sky at {d.time} on day {d.date}, {d.latitude} degrees north");
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+    @std::plugin_entry
+    class sky_entry : GLT::api::module {
+
+        static sky_entry make() { return sky_entry{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            GLT::inspect::register_component<sky::day>(mut ctx.services.inspectors);
+            GLT::inspect::register_component<sky::weather>(mut ctx.services.inspectors);
+            if (sky::add_materials(mut ctx.services.materials) is std::error(problem)) { std::log::error(f"sky: {problem.as_str()}"); }
+            ctx.services.features.add(sky::sky_source(ctx.library.clone()));
+            demo = std::env::variable("GLT_SKY_DEMO");
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { ctx.services.features.remove("sky"); }
+
+
+        void on_update(mut GLT::api::update_context& ctx) mut override { }
+
+
+        void on_session_start(mut GLT::api::session_context& ctx) mut override {
+
+            sky::register_sky(mut ctx.world);
+        }
+
+
+        void on_session_update(mut GLT::api::session_context& ctx) mut override {
+
+            if (demo is std::some(wanted)) {
+                mut bool there = false;
+                ctx.world.each([mut &there](std::ecs::entity e, sky::day& d) { there = true; });
+                if (!there) { sky::add_demo(mut ctx.world, wanted.as_str()); }
+            }
+            // an editor's world has no game time: its weather goes on by the pass's own
+            bool edited = ctx.world.has_resource<GLT::game::session_clock>() && !ctx.world.resource<GLT::game::session_clock>().simulating;
+            sky::update(mut ctx.world, if (edited) { ctx.pass_time } else { ctx.delta_time }, ctx.running, edited);
+            sky::draw_cover(mut ctx.world);
+        }
+
+
+        void on_session_end(mut GLT::api::session_context& ctx) mut override { sky::leave(mut ctx.world); }
+
+        std::option<std::string>                    demo = std::none;       // GLT_SKY_DEMO
+    }
+
+}

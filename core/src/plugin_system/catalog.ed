@@ -39,6 +39,15 @@ namespace GLT::catalog {
         },
     ];
 
+    // TYPES ===========================================================================================================
+
+    // A plugin in write_list's file: a path has no bytes of its own there
+    private struct listed_plugin {
+
+        std::string                                 file = default;
+        GLT::catalog::plugin_entry                  entry = default;
+    }
+
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
 
     // Whether `names` holds `name`
@@ -148,6 +157,39 @@ namespace GLT::catalog {
         }
         found.sort_by([](GLT::catalog::plugin_entry& a, GLT::catalog::plugin_entry& b) { return a.name < b.name; });
         return found;
+    }
+
+
+    std::result<void, std::string> write_list(std::span<GLT::catalog::plugin_entry> plugins, std::filesystem::path& file) {
+
+        mut std::darray<GLT::catalog::listed_plugin> list = default;
+        for (GLT::catalog::plugin_entry& p : plugins)
+            list.push(GLT::catalog::listed_plugin{ .file = std::string::from(p.path.as_str()), .entry = p.clone() });
+        std::darray<u8> bytes = std::archive::save(list);
+        match (std::filesystem::write_bytes(file, bytes.as_span())) {
+            std::ok(_) => return std::ok(),
+            std::error(e) => return std::error(std::format(f"{e}")),
+        }
+    }
+
+
+    std::result<std::darray<GLT::catalog::plugin_entry>, std::string> read_list(std::filesystem::path& file) {
+
+        std::darray<u8> bytes = match (std::filesystem::read_bytes(file)) {
+            std::ok(read) => move read,
+            std::error(e) => return std::error(std::format(f"{e}")),
+        };
+        mut std::darray<GLT::catalog::listed_plugin> list = default;
+        match (std::archive::load(bytes.as_span(), mut list)) {
+            std::ok(_) => {},
+            std::error(e) => return std::error(std::format(f"it holds no list of plugins ({std::meta::name_of(e)})")),
+        }
+        mut std::darray<GLT::catalog::plugin_entry> out = default;
+        for (GLT::catalog::listed_plugin& one : list) {
+            out.push(one.entry.clone());
+            out[out.length() - 1].path = std::filesystem::path::from(one.file.as_str());
+        }
+        return std::ok(move out);
     }
 
 
@@ -413,7 +455,6 @@ namespace GLT::catalog {
         mut u64 h = std::stable_hash::start;
         h = stamp_file(h, dir / "engine");
         h = stamp_file(h, dir / "engine.exe");
-        h = stamp_file(h, dir / "libcore.so");
         mut std::darray<std::string> names = default;
         match (std::filesystem::list(dir / "plugin")) {
             std::ok(entries) => { for (std::filesystem::entry& e : entries) { if (e.kind == std::filesystem::kind::file) { names.push(e.name.clone()); } } },

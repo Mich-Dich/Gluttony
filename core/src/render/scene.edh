@@ -244,6 +244,10 @@ namespace GLT::render {
     // lose components); none without an active camera
     std::option<std::ecs::entity> view_camera(mut std::ecs::world& world);
 
+    // What is around everything in `world` as renderers show it: its forced_environment, else the first environment
+    // found, else none
+    std::option<GLT::render::environment> environment_now(mut std::ecs::world& world);
+
     // Registers the component types of this module in `world` with core's code. The application does it before any
     // plugin runs: a type registered by a plugin's code would have to be forgotten when that plugin is unloaded
     void register_components(mut std::ecs::world& world);
@@ -445,6 +449,16 @@ namespace GLT::render {
     }
 
 
+    // An environment something sets in place of the world's own (a sky plugin whose haze follows the weather): while a
+    // world has this resource, renderers show it and leave the world's environment component alone. Never saved; take the
+    // resource away to give the surroundings back
+    @std::ecs::resource
+    struct forced_environment {
+
+        GLT::render::environment                    surroundings = default;
+    }
+
+
     // What is behind everything: the camera's clear colour, a sky code provides, or a background material
     enum sky_kind : u8 {
 
@@ -492,7 +506,9 @@ namespace GLT::render {
         @std::ui::tooltip{ .text = "The camera's clear colour, a sky code provides, or the background material" }
         GLT::render::sky_kind                       sky = GLT::render::sky_kind::material;
         // the background material or instance (sky = material): a material with `domain = background`, the engine's
-        // ("engine:sky") or an asset pack's ("space_sky:starfield"); the editor shows a picker for it
+        // ("engine:sky") or an asset pack's ("space_sky:starfield"), drawn when it changes, or with `domain = sky`, drawn
+        // every frame and the light around everything (in place of the two ambient colours, times ambient_intensity); the
+        // editor shows a picker for it
         @std::ui::hidden
         std::string                                 background = std::string::from("engine:sky");
         @std::ui::group{ .name = "Sky" }
@@ -539,6 +555,15 @@ namespace GLT::render {
         @std::ui::range{ .min = 0.0, .max = 1.0 }
         @std::ui::tooltip{ .text = "How much the fog glows with the light of directional lights it is looked through towards (the path tracer: the share of the light it takes that it scatters)" }
         f32                                         fog_scattering = 0.5;
+        @std::ui::group{ .name = "Fog" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "With a sky material: how much of the fog's colour is the sky's light behind it, along the horizon (1: far things fade into the sky; 0: the fog's own colour)" }
+        f32                                         fog_sky = 1.0;
+        @std::ui::group{ .name = "Weather" }
+        @std::ui::step{ .value = 0.5 }
+        @std::ui::unit{ .text = "mm/h" }
+        @std::ui::tooltip{ .text = "How hard it rains on the world's water: it shows the drops' rings (0.5: drizzle, 6: rain, 35: a cloudburst). A sky with a weather sets it" }
+        f32                                         rain = 0.0;
     }
 
 

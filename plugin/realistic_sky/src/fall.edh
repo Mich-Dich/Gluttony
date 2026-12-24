@@ -1,0 +1,71 @@
+import std;
+import engine::render::scene;
+import weather;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What falls from the sky, rain and snow, on the CPU: how fast it falls and which way the wind takes it, how far it has come,
+// and the entities that show it. All of it falls along one direction, the prevailing wind's (a gust doesn't turn it), so one
+// picture of the world along that direction says what it reaches: the render feature's cover (`sky:cover`, src/feature),
+// and on the CPU covered() (src/cover).
+//
+// The entities have no part in the world: they are made while something falls, follow the camera, are never saved, and
+// their materials (shader/falling.material, shader/splash.material) place every drop themselves
+
+namespace sky {
+
+    // CONSTANTS =======================================================================================================
+
+    compile_time std::static_str falling_name = "sky:falling";
+    compile_time std::static_str splash_name = "sky:splash";
+
+    // The boxes of drops around the camera repeat every so many meters (it divides the materials' world tile)
+    compile_time f64 fall_repeats = 128.0;
+
+    // Less than this many mm/h is nothing
+    compile_time f32 least_fall = 0.02;
+
+    // TYPES ===========================================================================================================
+
+    // How fast some of what falls is
+    struct fall_layer {
+
+        f32                                         speed = 0.0;            // m/s along the direction
+        std::math::vec3<f64>                        gone = default;         // how far it came, in m, wrapped at fall_repeats
+    }
+
+
+    // What falls at a moment
+    struct falling {
+
+        f32                                         rain = 0.0;             // mm/h
+        f32                                         snow = 0.0;             // mm/h, melted
+        std::math::vec3                             direction = std::math::vec3::make(0.0, -1.0, 0.0);
+        std::array<sky::fall_layer, 4>              drops = default;        // small, slow drops to large, fast ones
+        std::array<sky::fall_layer, 2>              flakes = default;
+        f64                                         clock = 0.0;            // s, wrapped at 4096
+    }
+
+    // COMPONENTS ======================================================================================================
+
+    // Marks the entities this plugin shows falling things with (GLT::prefab::made_at_run_time, so no file keeps them)
+    @std::ecs::persist{ .name = "sky.fall_shown" }
+    struct fall_shown {
+
+        u32                                         kind = 0;               // 0 rain, 1 snow, 2 sheets of rain far off, 3 splashes
+    }
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Whether there is anything to see of `f`
+    bool falls(sky::falling& f);
+
+    // `f` moved on by `seconds` in the weather `w` with the prevailing wind `wind` (m/s)
+    void fall_on(mut sky::falling& f, sky::conditions& w, std::math::vec3 wind, f64 seconds);
+
+    // Makes, moves (to the camera) and removes the entities that show `f`
+    void show_fall(mut std::ecs::world& world, sky::falling& f);
+
+}

@@ -1,0 +1,247 @@
+
+import std;
+import engine::inspect::marks;
+import engine::render::scene;
+import engine::wind::wind;
+import engine::world::space;
+import almanac;
+import weather;
+import air;
+import fall;
+
+
+
+namespace sky {
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The entity with `world`'s sky
+    private std::option<std::ecs::entity> day_of(mut std::ecs::world& world) {
+
+        mut std::option<std::ecs::entity> found = std::none;
+        world.each([mut &found](std::ecs::entity e, sky::day& c) {
+            if (found.is_none()) { found = std::some(e); }
+        });
+        return found;
+    }
+
+
+    // The one with its weather
+    private std::option<std::ecs::entity> weather_of(mut std::ecs::world& world) {
+
+        mut std::option<std::ecs::entity> found = std::none;
+        world.each([mut &found](std::ecs::entity e, sky::weather& c) {
+            if (found.is_none()) { found = std::some(e); }
+        });
+        return found;
+    }
+
+
+    // And the one with its own environment
+    private std::option<std::ecs::entity> surroundings_of(mut std::ecs::world& world) {
+
+        mut std::option<std::ecs::entity> found = std::none;
+        world.each([mut &found](std::ecs::entity e, GLT::render::environment& c) {
+            if (found.is_none()) { found = std::some(e); }
+        });
+        return found;
+    }
+
+
+    // Gives the world's wind back when the weather had made it
+    private void release_wind(mut std::ecs::world& world, mut sky::now& n) {
+
+        if (n.made_wind) { world.take_resource<GLT::wind::forced>(); }
+        n.made_wind = false;
+    }
+
+
+    private void release_surroundings(mut std::ecs::world& world, mut sky::now& n) {
+
+        if (n.made_surroundings) { world.take_resource<GLT::render::forced_environment>(); }
+        n.made_surroundings = false;
+    }
+
+
+    // The directional light that is the sun: at `to_light`, with `light`
+    private bool turn_light(mut std::ecs::world& world, std::math::vec3 to_light, std::math::vec3 light) {
+
+        mut std::option<std::ecs::entity> found = std::none;
+        world.each([mut &found](std::ecs::entity e, GLT::render::light& l, GLT::render::transform& t) {
+            if (found.is_none() && l.kind == GLT::render::light_kind::directional) { found = std::some(e); }
+        });
+        match (found) {
+            std::some(lamp) => {
+                f32 strength = light.x.max(light.y).max(light.z);
+                std::math::vec3 color = if (strength > 0.0) { light / strength } else { std::math::vec3::splat(1.0) };
+                GLT::render::light known = world.get<GLT::render::light>(lamp);
+                if ((known.intensity - strength).abs() > 1.0e-4 * strength.max(1.0e-3) || std::math::length(known.color - color) > 1.0e-3) {
+                    mut GLT::render::light& l = world.get_mut<GLT::render::light>(lamp);
+                    l.intensity = strength;
+                    l.color = color;
+                }
+                // (a light shines along its -z; the entity's frame may be a turned region's)
+                std::math::vec3 back = std::math::normalize(GLT::world::frame_of(world, lamp).direction_to_local(to_light.to<f64>()).to<f32>());
+                std::math::mat4x3 placed = world.get<GLT::render::transform>(lamp).world;
+                if (std::math::length(std::math::normalize_or_zero(placed.c2) - back) > 1.0e-5) {
+                    std::math::vec3 beside = if (back.y.abs() < 0.99) { std::math::vec3::unit_y() } else { std::math::vec3::unit_x() };
+                    std::math::vec3 right = std::math::normalize(std::math::cross(beside, back));
+                    world.get_mut<GLT::render::transform>(lamp).world = std::math::mat4x3::from_columns(right, std::math::cross(back, right), back, placed.c3);
+                }
+                return true;
+            },
+            std::none => return false,
+        }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_sky(mut std::ecs::world& world) {
+
+        world.register_component<sky::day>();
+        world.register_component<sky::weather>();
+        world.register_component<sky::fall_shown>();
+    }
+
+
+    (std::math::vec3, std::math::vec3) light_of(sky::now& n) {
+
+        // (the moon takes over while the sun is far enough down that its light is gone)
+        f32 night = 1.0 - std::math::smoothstep(-0.10, -0.02, n.heavens.to_sun.y);
+        f32 clear = 1.0 - sky::air::closed(n.weather.cover);
+        if (night > 0.0) {
+            return (n.heavens.to_moon, sky::air::light_through(n.haze, 0.002, n.heavens.to_moon) * n.star_color * (n.moonlight * night * clear));
+        }
+        return (n.heavens.to_sun, sky::air::light_through(n.haze, 0.002, n.heavens.to_sun) * n.star_color * (n.sunlight * clear));
+    }
+
+
+    void leave(mut std::ecs::world& world) {
+
+        match (world.take_resource<sky::now>()) {
+            std::some(known) => {
+                mut sky::now n = move known;
+                sky::release_wind(mut world, mut n);
+                sky::release_surroundings(mut world, mut n);
+                sky::show_fall(mut world, sky::falling{});
+            },
+            std::none => {},
+        }
+    }
+
+
+    void update(mut std::ecs::world& world, f32 seconds, bool running, bool edited) {
+
+        std::ecs::entity place = match (sky::day_of(mut world)) {
+            std::some(e) => e,
+            std::none => {
+                sky::leave(mut world);
+                return;
+            },
+        };
+        mut sky::now n = world.take_resource<sky::now>().value_or(sky::now{});
+        sky::day s = world.get<sky::day>(place);
+
+        u32 days_in_year = s.year.max(1);
+        f64 year = cast::round<f64>(days_in_year) * 24.0;
+        // the clock: kept in f64 (a real day's steps are too small for the component's f32); an hour or a day somebody
+        // else wrote sets it
+        if (s.time != n.wrote_time || s.date != n.wrote_date) {
+            n.hours = cast<f64>(s.time.clamp(0.0, 24.0)) + cast::round<f64>(s.date.clamp(1, days_in_year) - 1) * 24.0;
+        }
+        if (running && s.day_length > 0.0) { n.hours += cast<f64>(seconds) * 24.0 / (cast<f64>(s.day_length) * 60.0); }
+        if (n.hours >= year) { n.hours -= std::math::floor(n.hours / year) * year; }
+        f64 whole_days = std::math::floor(n.hours / 24.0);
+        f64 hour = n.hours - whole_days * 24.0;
+        if (running && s.day_length > 0.0) {
+            mut sky::day& shown = world.get_mut<sky::day>(place);
+            shown.time = cast::round<f32>(hour);
+            shown.date = cast::truncate<u32>(whole_days) + 1;
+        }
+        n.wrote_time = world.get<sky::day>(place).time;
+        n.wrote_date = world.get<sky::day>(place).date;
+        sky::almanac::planet home = sky::almanac::planet{ .tilt = cast<f64>(s.tilt), .nearest = cast<f64>(s.nearest), .farthest = cast<f64>(s.farthest),
+            .nearest_day = cast::round<f64>(s.nearest_day), .year = cast::round<f64>(days_in_year), .star_radius = cast<f64>(s.star_size),
+            .moon_month = cast<f64>(s.moon_month) };
+        n.heavens = sky::almanac::at(home, whole_days + 1.0, hour, s.latitude.clamp(-90.0, 90.0), s.north, s.moon_age);
+        n.ground = s.ground;
+        // (its light spreads over a sphere that grows with the square of the distance)
+        f64 nearer = sky::almanac::earth_distance / n.heavens.distance;
+        n.sunlight = s.sunlight.max(0.0) * if (s.dims) { cast::round<f32>(nearer * nearer) } else { 1.0 };
+        n.star_color = std::math::max(s.star_color, std::math::vec3::zero());
+        n.moon_size = s.moon_size.max(0.0);
+        n.moonlight = n.sunlight * sky::moon_share * s.moonlight.max(0.0) * n.heavens.moon_lit;
+        n.stars = s.stars.max(0.0);
+
+        // the weather, and its wind (while editing it may be kept out of the Scene: then the world is as without one)
+        std::option<std::ecs::entity> with_weather = match (sky::weather_of(mut world)) {
+            std::some(e) => if (edited && !world.get<sky::weather>(e).in_editor) { std::none } else { std::some(e) },
+            std::none => std::none,
+        };
+        mut f64 moves = cast<f64>(seconds);         // how far the weather goes on
+        match (with_weather) {
+            std::some(e) => {
+                sky::weather asked = world.get<sky::weather>(e);
+                sky::weather w = sky::settled(asked, n.wrote_preset);
+                if (w != asked) { world.get_mut<sky::weather>(e) = w; }
+                n.wrote_preset = w.preset;
+                if (w.paused) { moves = 0.0; }
+                f32 over = if (w.paused) { 0.0 } else if (running) { w.blend } else { w.blend.min(1.0) };
+                sky::advance(mut n.blend, sky::conditions_of(w), over, moves);
+                n.weather = n.blend.now;
+                if (w.makes_wind) {
+                    mut GLT::wind::settings wind = GLT::wind::settings_now(mut world);
+                    wind.speed = n.weather.wind;
+                    wind.gustiness = n.weather.gustiness;
+                    wind.direction = w.wind_direction;
+                    world.set_resource(GLT::wind::forced{ .wind = wind });
+                    n.made_wind = true;
+                } else {
+                    sky::release_wind(mut world, mut n);
+                }
+            },
+            std::none => {
+                n.weather = sky::conditions_of(sky::weather_preset::clear);
+                n.blend = default;
+                sky::release_wind(mut world, mut n);
+            },
+        }
+        n.haze = sky::air::haze_of(n.weather);
+
+        if (s.turns_light) {
+            (std::math::vec3 to_light, std::math::vec3 light) = sky::light_of(n);
+            if (sky::turn_light(mut world, to_light, light)) { n.told_no_sun = false; }
+            else if (!n.told_no_sun) {
+                n.told_no_sun = true;
+                std::log::warn("sky: the world has a Sky but no directional light: nothing in it gets sunlight. Add an entity with a Light of the kind directional; the sky turns it");
+            }
+        }
+        if (s.draws) {
+            // the world's own environment with this sky and the haze as fog: the haze of the ground's air, in the sky's colour
+            mut GLT::render::environment around = match (sky::surroundings_of(mut world)) {
+                std::some(e) => world.get<GLT::render::environment>(e).clone(),
+                std::none => GLT::render::environment{ .sun_size = 0.53 },
+            };
+            around.sky = GLT::render::sky_kind::material;
+            around.sun_size = n.heavens.sun_size;
+            around.background = std::string::from(sky::material_name);
+            around.ambient_intensity = 1.0;
+            around.fog_color = std::math::vec3::zero();
+            around.fog_density = sky::visible_depth / n.weather.visibility;
+            around.fog_height = s.ground;
+            around.fog_falloff = 1.0 / n.weather.haze_height;
+            around.fog_start = 0.0;
+            around.fog_scattering = 0.0;
+            around.fog_sky = 1.0;
+            around.rain = if (moves > 0.0 || seconds == 0.0) { n.weather.rain } else { 0.0 };     // (no rings under rain that hangs still)
+            world.set_resource(GLT::render::forced_environment{ .surroundings = move around });
+            n.made_surroundings = true;
+        } else {
+            sky::release_surroundings(mut world, mut n);
+        }
+        sky::fall_on(mut n.fall, n.weather, GLT::wind::prevailing(world, cast<f64>(s.ground) + 10.0), moves);
+        sky::show_fall(mut world, n.fall);
+        world.set_resource(move n);
+    }
+
+}

@@ -1,0 +1,187 @@
+
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Catching long frames: records all the time as the Profiler does, but keeps only the frames that took too long, with a few
+// before and after each, and has them in a file while they still run.
+//
+//     mut GLT::editor::spike_watch watch = GLT::editor::spike_watch::start(rules, folder);
+//     watch.take(mut capture);                 // once a pass: what was caught since goes into the Profiler's capture
+//     watch.stop();
+//
+// A thread of its own ("spike watch") empties the recording every few milliseconds, so it goes on while the main thread
+// hangs: a frame that is still running and is too long already is written as it goes on, zone by zone. When the process
+// crashes, the signal's handler waits until that thread has written the last records too. The file needs no Export and no
+// proper end: it is a JSON array, which ui.perfetto.dev reads without its closing bracket.
+//
+// The caught frames stand one after another, in the file and in the Profiler, however much time was between them
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // A file gets at most this large (bytes): nothing more is caught then
+    compile_time u64 spike_file_limit = 268435456;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Which frames are kept
+    struct spike_rules {
+
+        f32                                         longest = 33.0;         // ms: a frame that takes longer is caught
+        u32                                         before = 3;             // frames kept before it
+        u32                                         after = 3;              // and after it
+    }
+
+
+    // A frame that was caught
+    struct caught_spike {
+
+        u32                                         number = 0;             // the first is 1
+        u64                                         start = 0;              // where it stands among the caught frames (ns, the capture's clock)
+        u64                                         stop = 0;               // 0 while it still runs
+        std::string                                 at = default;           // the time of the day, "09:31:20"
+
+        f64 milliseconds();
+    }
+
+
+    enum trace_record_kind : u8 {
+
+        begin,
+        end,
+        frame,
+        counter,
+        message,
+        gpu,
+    }
+
+
+    // One record of a trace, as std::trace::reader gets it
+    struct trace_record {
+
+        GLT::editor::trace_record_kind              kind = GLT::editor::trace_record_kind::begin;
+        u32                                         lane = 0;               // gpu: its queue
+        u64                                         thread = 0;
+        u64                                         time = 0;               // ns
+        u64                                         stop = 0;               // gpu
+        u64                                         key = 0;
+        f64                                         value = 0.0;            // counter
+        std::string                                 text = default;         // message
+    }
+
+
+    // A place in the code that records, by the key its records name
+    struct trace_site {
+
+        u64                                         key = 0;
+        std::string                                 name = default;
+        std::string                                 function = default;
+        std::string                                 file = default;
+        u32                                         line = 0;
+    }
+
+
+    struct trace_thread {
+
+        u64                                         id = 0;
+        std::string                                 name = default;
+    }
+
+
+    // What was caught since it was taken last: records with their places among the caught frames, in the order a capture
+    // wants them, and the spikes that are new or have ended
+    struct caught_records {
+
+        std::darray<GLT::editor::trace_thread>      threads = default;
+        std::darray<GLT::editor::trace_site>        sites = default;
+        std::darray<GLT::editor::trace_record>      records = default;
+        std::darray<GLT::editor::caught_spike>      spikes = default;
+    }
+
+
+    // How the watch is doing
+    struct spike_status {
+
+        std::darray<GLT::editor::caught_spike>      spikes = default;
+        std::filesystem::path                       file = default;         // empty until something was caught
+        u64                                         bytes = 0;
+        bool                                        full = false;           // the file reached spike_file_limit
+        std::string                                 problem = default;      // the file can't be written
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // Finds the long frames in the records of a trace: std::trace::drain fills it, `look` decides. No thread, no file: what is
+    // to be written is `text`
+    class spike_catcher : std::trace::reader {
+
+        // `known`: a capture that collected before. A name is told to one collector only, once
+        static GLT::editor::spike_catcher make(GLT::editor::spike_rules rules, std::trace::capture& known);
+
+        void set_rules(GLT::editor::spike_rules rules) mut;
+
+        // Goes through what was recorded until `settled` (every record up to then has arrived). `clock`: the time of the
+        // day, for the spikes found
+        void look(u64 settled, std::str clock) mut;
+
+        // The process is about to end with `why`: keeps the frames until now as if this one was too long. Zones that are
+        // open stay open
+        void last_look(u64 settled, std::str clock, std::str why) mut;
+
+        // Ends what is being kept at `settled`, and the file
+        void finish(u64 settled) mut;
+
+        // The file's next part (empty: nothing new), and what the Profiler gets; both are empty afterwards
+        std::string take_text() mut;
+        GLT::editor::caught_records take_records() mut;
+
+        // Nothing more is kept from now on
+        void close() mut;
+
+        void on_thread(u64 thread_id, std::str name) mut override;
+        void on_site(u64 key, std::str name, std::str function, std::str file, u32 line) mut override;
+        void on_begin(u64 thread_id, u64 time, u64 key) mut override;
+        void on_end(u64 thread_id, u64 time) mut override;
+        void on_frame(u64 thread_id, u64 time, u64 key) mut override;
+        void on_counter(u64 thread_id, u64 time, u64 key, f64 value) mut override;
+        void on_message(u64 thread_id, u64 time, u64 key, std::str text) mut override;
+        void on_gpu(u64 start, u64 stop, u64 key, u32 lane_index) mut override;
+        void on_heap(u64 thread_id, u64 allocated_bytes, u64 freed_bytes, u64 allocations, u64 frees) mut override;
+    }
+
+
+    // The thread that watches; destroying it stops it. One at a time, and nobody else may collect the trace meanwhile
+    class spike_watch {
+
+        // Starts recording and watching; the file is made in `folder` when the first long frame comes. `known`: the capture
+        // the caught frames will go into (take)
+        static GLT::editor::spike_watch start(GLT::editor::spike_rules rules, std::filesystem::path folder, std::trace::capture& known);
+
+        void set_rules(GLT::editor::spike_rules rules) mut;
+
+        // Puts what was caught since the last call into `shown`; whether there was anything
+        bool take(mut std::trace::capture& shown) mut;
+
+        GLT::editor::spike_status status();
+
+        // Stops recording and watching and ends the file
+        void stop() mut;
+
+        ~spike_watch();
+    }
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Puts caught records into a capture, in place of its collect()
+    void show_records(mut std::trace::capture& shown, std::span<GLT::editor::trace_record> records);
+
+    // "20261203-094512": a file name's part from the wall clock (UTC)
+    std::string stamp_now();
+
+}

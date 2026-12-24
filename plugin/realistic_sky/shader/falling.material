@@ -1,0 +1,109 @@
+// What falls ("sky:falling"): rain as streaks, snow as flakes, and rain far off as faint sheets of many streaks. One mesh of
+// quads whose vertices carry four random numbers of their own; vertex() puts each quad into a box of the world around the
+// camera (as it falls out below it comes in above), turns it to the camera and lets it vanish where the cover says something is
+// over it. src/fall makes the entities, "sky:state" says where everything is now
+
+material {
+    blend = translucent;
+    shading = lit;
+    two_sided = true;
+}
+
+parameters {
+    texture state = "sky:state"         { group = "Tables"; usage = linear; wrap = clamp; filter = nearest; }
+    texture cover = "sky:cover"         { group = "Tables"; usage = linear; wrap = clamp; filter = nearest; }
+    texture cover_far = "sky:cover_far" { group = "Tables"; usage = linear; wrap = clamp; filter = nearest; }
+    float   kind = 0                    { group = "Kind"; min = 0; max = 2; description = "0: rain, 1: snow, 2: sheets of rain far off"; }
+    float   streak = 0.045              { group = "Rain"; min = 0.005; max = 0.2; description = "The seconds of its fall a drop is seen as a streak for"; }
+    float   drop_width = 0.008          { group = "Rain"; min = 0.001; max = 0.05; description = "How wide a streak is (m)"; }
+    float   rain_opacity = 0.8          { group = "Rain"; min = 0; max = 1; description = "How much a streak covers of what is behind it"; }
+    float   sheet_opacity = 0.3         { group = "Rain"; min = 0; max = 1; description = "The same of the sheets far off"; }
+    float   flake_size = 0.024          { group = "Snow"; min = 0.002; max = 0.2; description = "How wide a flake is (m)"; }
+    float   sway = 0.22                 { group = "Snow"; min = 0; max = 2; description = "How far flakes sway to the sides (m)"; }
+}
+
+// About the angle a pixel covers: nothing is drawn thinner, only fainter
+const float FINEST = 0.0009;
+
+void vertex(inout vertex_data v) {
+    vec4 own = v.color;
+    vec2 corner = v.uv;
+    int kind = int(params.kind + 0.5);
+    vec4 fall = state_of(6);
+    vec4 amounts = state_of(7);
+    float share = kind == 1 ? amounts.y : kind == 2 ? amounts.w : amounts.x;
+    float pick = fract(own.w * 61.0);
+    // (half of them in a smaller box: close by is where one sees each)
+    float side = kind == 2 ? 128.0 : pick < 0.5 ? 32.0 : 16.0;
+    vec4 layer = kind == 1 ? state_of(12 + int(pick * 2.0)) : state_of(8 + int(pick * 4.0));
+
+    vec3 p = mod(own.xyz * side + layer.xyz - v.camera_world, side) - side * 0.5;
+    if (kind == 1) {
+        float turn = 2.0 * PI * (own.x * 7.0 + fall.w * (0.21 + 0.2 * own.y));
+        p += params.sway * vec3(sin(turn), 0.0, cos(turn * 0.83 + own.z * 9.0));
+    }
+    float away = length(p);
+    float seen = share > 0.0 && own.w < share ? 1.0 : 0.0;
+    seen *= kind == 2 ? smoothstep(13.0, 24.0, away) * (1.0 - smoothstep(48.0, 62.0, away)) : smoothstep(0.35, 1.2, away) * (1.0 - smoothstep(0.34, 0.48, away / side));
+    vec2 size;
+    vec3 along;
+    vec3 to_camera = -p / max(away, 1e-3);
+    if (kind == 1) {
+        size = vec2(max(params.flake_size * (0.6 + 0.8 * own.z), away * FINEST));
+        along = vec3(0.0, 1.0, 0.0);
+    } else if (kind == 2) {
+        size = vec2(2.2 + 1.6 * own.x, 7.0);
+        along = -fall.xyz;
+    } else {
+        float width = params.drop_width * (0.7 + 0.6 * own.z);
+        size = vec2(max(width, away * FINEST), layer.w * params.streak);
+        seen *= width / size.x;
+        along = -fall.xyz;
+    }
+    // the quad's lowest point has to be reached: nothing is seen under a cover or in the water
+    float under = p.y - (kind == 1 ? 0.5 : 0.5 * along.y) * size.y;
+    if (seen <= 0.002 || under < amounts.z || rain_reach(p - along * 0.5 * size.y, 0.0) < 0.5) {
+        v.world_position = p;                   // (every corner at one point: nothing to draw)
+        v.color = vec4(0.0);
+        return;
+    }
+    vec3 across = cross(along, to_camera);
+    float wide = length(across);
+    across = wide > 1e-3 ? across / wide : vec3(1.0, 0.0, 0.0);
+    if (kind == 1) {
+        along = cross(to_camera, across);
+    }
+    v.world_position = p + across * (corner.x - 0.5) * size.x + along * (corner.y - 0.5) * size.y;
+    // (lit as a drop is, from everywhere above: by the sky, the sun and the lamps)
+    v.world_normal = normalize(to_camera + vec3(0.0, 0.9, 0.0));
+    v.color = vec4(own.xyz, seen);
+}
+
+float speckle(vec2 p) {
+    vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+void surface(surface_input i, inout surface_output o) {
+    int kind = int(params.kind + 0.5);
+    vec2 at = i.uv * 2.0 - 1.0;
+    float shape;
+    if (kind == 1) {
+        shape = 1.0 - smoothstep(0.35, 1.0, length(at));
+    } else if (kind == 2) {
+        // streaks side by side, each at a height of its own
+        float column = floor(i.uv.x * 70.0);
+        float start = speckle(vec2(column, i.color.x * 517.0));
+        float down = fract(i.uv.y * 9.0 + start * 13.0);
+        shape = step(0.55, speckle(vec2(column + 3.0, floor(i.uv.y * 9.0 + start * 13.0)))) * smoothstep(0.0, 0.2, down) * smoothstep(0.7, 0.4, down);
+        shape *= (1.0 - at.x * at.x) * (1.0 - at.y * at.y);
+    } else {
+        shape = (1.0 - at.x * at.x) * smoothstep(1.0, 0.4, abs(at.y));
+    }
+    o.base_color = kind == 1 ? vec3(0.95) : vec3(0.8, 0.83, 0.87);
+    o.roughness = 1.0;
+    o.specular = 0.0;
+    o.translucency = 0.5;
+    o.opacity = shape * i.color.a * (kind == 1 ? 0.95 : kind == 2 ? params.sheet_opacity : params.rain_opacity);
+}

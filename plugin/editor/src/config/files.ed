@@ -3,6 +3,7 @@ import std;
 import asset::content;
 import app::keymap;
 import app::state;
+import app::spikes;
 
 
 
@@ -139,9 +140,20 @@ namespace GLT::editor {
     }
 
 
+    GLT::editor::spike_rules load_spike_rules() {
+
+        GLT::editor::spike_rules fallback = default;
+        return GLT::editor::spike_rules{
+            .longest = GLT::editor::config_value("profiler.spike_longest").as_str().parse<f32>().value_or(fallback.longest).max(0.1),
+            .before = GLT::editor::config_value("profiler.spike_before").as_str().parse<u32>().value_or(fallback.before).min(60),
+            .after = GLT::editor::config_value("profiler.spike_after").as_str().parse<u32>().value_or(fallback.after).min(60),
+        };
+    }
+
+
     std::result<void, std::io_error> save_settings(GLT::editor::keymap& keys, bool open_floating,
         GLT::editor::gizmo_settings& gizmo, std::span<std::string> collapsed, std::span<GLT::editor::asset_kind> hidden,
-        GLT::editor::view_flags& view) {
+        GLT::editor::view_flags& view, GLT::editor::spike_rules& spikes) {
 
         mut std::string text = std::string::from("# The Gluttony editor's settings, changed by its Settings window\n");
         text.push_str("# windows = docked | floating: where windows go when they open\n");
@@ -174,6 +186,10 @@ namespace GLT::editor {
         text.push_str(std::format(f"view.regions = {if (view.regions) { "on" } else { "off" }}\n").as_str());
         text.push_str(std::format(f"view.outlines = {if (view.outlines) { "on" } else { "off" }}\n").as_str());
         text.push_str(std::format(f"view.icons = {if (view.icons) { "on" } else { "off" }}\n").as_str());
+        text.push_str("# the frames the Profiler catches: longer than so many ms, with so many frames before and after\n");
+        text.push_str(std::format(f"profiler.spike_longest = {spikes.longest}\n").as_str());
+        text.push_str(std::format(f"profiler.spike_before = {spikes.before}\n").as_str());
+        text.push_str(std::format(f"profiler.spike_after = {spikes.after}\n").as_str());
         text.push_str(
             "# key.<action> = [ctrl+][shift+][alt+][super+]<key>, empty for none; key names are std::windowing::key's (f11, comma, q, page_up, ...)\n");
         text.push_str(keys.to_text().as_str());

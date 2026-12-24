@@ -1,0 +1,81 @@
+// The loading screen Gluttony shows when a project has none of its own. The values it shows:
+// {loading.title} (the project), {loading.step} and {loading.detail} (what is being set up now), loading.share (how far,
+// 0 to 1; below 0: not known), {loading.done} (the steps that are done, one a line) and {loading.seconds}
+widget screen {
+    look = "screen";
+    fill_end = surface_sunken;
+    width = fill;
+    height = fill;
+}
+widget logo {
+    in = screen;
+    image = "logo";
+    image_size = (188, 183);
+    radius = 94;
+    glow = primary 0.55;
+    glow_size = 150;
+    align_x = center;
+    align_y = center;
+    offset = (0, -96);
+    animate = breathe glow from 0.5 to 1 over 2.6 back_and_forth;
+    animate = appear opacity from 0 to 1 over 0.5 out_cubic;
+}
+widget status {
+    in = screen;
+    flow = column;
+    gap = 6;
+    width = 560px;
+    align_x = center;
+    align_y = center;
+    offset = (0, 92);
+    text = "{loading.title}";
+    text_role = heading;
+    text_align = center;
+}
+widget step {
+    in = status;
+    text = "{loading.step}";
+    text_role = label;
+    text_color = text;
+    text_align = center;
+    width = fill;
+    margin = 0 10 0 0;
+}
+widget detail {
+    in = status;
+    text = "{loading.detail}";
+    text_role = caption;
+    text_color = text_muted;
+    text_align = center;
+    width = fill;
+    min_height = 17;
+}
+widget bar {
+    in = status;
+    kind = progress;
+    look = "progress";
+    fill = text 0.1;
+    value = "loading.share";
+    width = 360px;
+    height = 3px;
+    align_x = center;
+    margin = 0 10 0 0;
+}
+widget done {
+    in = screen;
+    text = "{loading.done}";
+    text_role = caption;
+    text_color = text_faint;
+    align_x = start;
+    align_y = end;
+    margin = 28;
+}
+widget engine {
+    in = screen;
+    text = "{engine.name}  ·  {loading.seconds} s";
+    text_role = caption;
+    text_color = text_faint;
+    align_x = end;
+    align_y = end;
+    margin = 28;
+}

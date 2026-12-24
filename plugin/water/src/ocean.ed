@@ -109,27 +109,33 @@ namespace water {
     }
 
 
-    // The waves' sideways moves at (x, z), relative to where they started
-    private std::math::vec2<f64> sideways(water::sea& s, f64 x, f64 z, f64 seconds) {
+    // The waves' sideways moves at (x, z), relative to where they started. `land`: what the land does to the waves
+    // around there (GLT::render::water_over)
+    private std::math::vec2<f64> sideways(water::sea& s, f64 x, f64 z, f64 seconds, GLT::render::water_land& land) {
 
         mut std::math::vec2<f64> moved = default;
+        f64 unit = std::math::tau_f64 / water::tile;
+        mut usize number = 0;
         // the breakers' crests lean (as core's water_height has them)
         for (water::breaker& b : s.breakers) {
             water::wave& w = s.waves[cast<usize>(b.wave)];
             std::math::vec4 carrier = std::math::vec4::make(w.n.x, w.n.y, w.amplitude, water::phase_at(w, seconds));
-            f64 count = std::math::sqrt(cast<f64>(w.n.x) * cast<f64>(w.n.x) + cast<f64>(w.n.y) * cast<f64>(w.n.y));
-            f64 lean = GLT::render::breaker_lean(water::breaker_now(s, b, seconds), carrier, x, z);
-            moved.x += cast<f64>(w.n.x) / count * lean;
-            moved.y += cast<f64>(w.n.y) / count * lean;
+            std::math::vec3<f64> turned = GLT::render::wave_over(land, b.wave < s.swell_waves, cast<f64>(w.n.x) * unit, cast<f64>(w.n.y) * unit);
+            f64 k = std::math::sqrt(turned.x * turned.x + turned.y * turned.y);
+            f64 lean = GLT::render::breaker_lean(water::breaker_now(s, b, seconds), carrier, x, z, land, b.wave < s.swell_waves);
+            moved.x += turned.x / k * lean;
+            moved.y += turned.y / k * lean;
         }
         for (water::wave& w : s.waves) {
-            f64 k = water::wave_number(w);
-            f64 kx = cast<f64>(w.n.x) * std::math::tau_f64 / water::tile;
-            f64 kz = cast<f64>(w.n.y) * std::math::tau_f64 / water::tile;
-            f64 theta = kx * x + kz * z - (cast<f64>(w.omega) * seconds + cast<f64>(w.start));
-            f64 q = cast<f64>(s.chop) * cast<f64>(w.amplitude) * std::math::sin(std::math::rad_f64(theta));
-            moved.x -= kx / k * q;
-            moved.y -= kz / k * q;
+            bool of_swell = number < cast<usize>(s.swell_waves);
+            std::math::vec3<f64> turned = GLT::render::wave_over(land, of_swell, cast<f64>(w.n.x) * unit, cast<f64>(w.n.y) * unit);
+            f64 k = std::math::sqrt(turned.x * turned.x + turned.y * turned.y);
+            f64 theta = turned.x * x + turned.y * z + turned.z - (cast<f64>(w.omega) * seconds + cast<f64>(w.start));
+            f64 share = cast<f64>(if (of_swell) { land.shares.x } else { land.shares.y });
+            f64 q = cast<f64>(s.chop) * cast<f64>(w.amplitude) * share * std::math::sin(std::math::rad_f64(theta));
+            moved.x -= turned.x / k * q;
+            moved.y -= turned.y / k * q;
+            number += 1;
         }
         return moved;
     }
@@ -156,6 +162,11 @@ namespace water {
             .peak_length = cast::round<f32>(std::math::tau_f64 / water::wave_number_of(peak, depth))
         };
 
+        // what focuses the light, from the same spectrum (its own run of random numbers: the waves above stay as
+        // they were)
+        mut water::random lens_rng = water::random{ .state = cast<u64>(o.seed) *% 0x9e3779b97f4a7c15 +% 7 };
+        s.lenses = water::waves_between(mut lens_rng, water::lens_count, water::longest_lens, water::shortest_lens, speed, fetch, depth, wind);
+
         // the swell: a long wave and two neighbours (longer and shorter, a little turned), first
         if (swell) {
             std::array<(f64, f64, f64), 3> parts = [(1.0, 1.0, 0.0), (1.3, 0.55, 9.0), (0.75, 0.4, -12.0)];
@@ -176,6 +187,7 @@ namespace water {
             }
             for (water::wave& w : s.waves) { rolling.push(w); }
             s.waves = move rolling;
+            s.swell_waves = water::swell_count;
         }
 
         // the breakers: two trains along the wind (the second smaller and turned), each a wave and two side waves that
@@ -242,16 +254,25 @@ namespace water {
             s.breaking = o.breaking.clamp(0.0, 1.0);
         }
 
+        water::measure(mut s, o.choppiness);
+        return s;
+    }
+
+
+    void measure(mut water::sea& s, f32 choppiness) {
+
         // the crests lean until the steepest point would fold over (times the choppiness)
         mut f64 steepness = 0.0;
         mut f64 heights = 0.0;
+        mut f64 squared = 0.0;
         for (water::wave& w : s.waves) {
             steepness += water::wave_number(w) * cast<f64>(w.amplitude);
             heights += cast<f64>(w.amplitude);
+            squared += cast<f64>(w.amplitude) * cast<f64>(w.amplitude);
         }
-        s.chop = cast::round<f32>(cast<f64>(o.choppiness.clamp(0.0, 1.0)) / steepness.max(1.0e-6));
+        s.chop = cast::round<f32>(cast<f64>(choppiness.clamp(0.0, 1.0)) / steepness.max(1.0e-6));
         s.heights = cast::round<f32>(heights);
-        return s;
+        s.usual = cast::round<f32>(1.41 * std::math::sqrt(squared));
     }
 
 
@@ -403,39 +424,90 @@ namespace water {
     }
 
 
+    std::math::vec2 towards(water::sea& s, usize first, usize last) {
+
+        mut std::math::vec2 sum = std::math::vec2::make(0.0, 0.0);
+        for (usize number : first..last.min(s.waves.length())) {
+            f32 length = std::math::length(s.waves[number].n);
+            if (length > 0.0)
+                sum += s.waves[number].n / length * (s.waves[number].amplitude * s.waves[number].amplitude);
+        }
+        f32 strength = std::math::length(sum);
+        return if (strength > 1.0e-9) { sum / strength } else { std::math::vec2::make(0.0, 0.0) };
+    }
+
+
+    f32 length_of(water::sea& s, usize first, usize last) {
+
+        mut f64 lengths = 0.0;
+        mut f64 weights = 0.0;
+        for (usize number : first..last.min(s.waves.length())) {
+            f64 weight = cast<f64>(s.waves[number].amplitude) * cast<f64>(s.waves[number].amplitude);
+            lengths += std::math::tau_f64 / water::wave_number(s.waves[number]) * weight;
+            weights += weight;
+        }
+        return if (weights > 1.0e-12) { cast::round<f32>(lengths / weights) } else { 0.0 };
+    }
+
+
     water::surface_point sample(water::sea& s, f64 x, f64 z, f64 seconds) {
 
+        // (what the land does to the waves here: looked up once, over the point asked for)
+        GLT::render::water_land land = match (s.calm) {
+            std::some(calm) => GLT::render::water_over(*calm, x, z),
+            std::none => GLT::render::water_land{ .at = std::math::vec2<f64>::make(x, z) },
+        };
         // the point the waves move over (x, z): x0 + sideways(x0) = x, found by a few fixed point steps
         mut f64 x0 = x;
         mut f64 z0 = z;
         u32 steps = if (s.breakers.is_empty()) { 5 } else { 10 };
         f64 step = if (s.breakers.is_empty()) { 1.0 } else { 0.6 };
         for (u32 i : 0..steps) {
-            std::math::vec2<f64> moved = water::sideways(s, x0, z0, seconds);
+            std::math::vec2<f64> moved = water::sideways(s, x0, z0, seconds, land);
             x0 += (x - moved.x - x0) * step;
             z0 += (z - moved.y - z0) * step;
         }
 
+        f64 unit = std::math::tau_f64 / water::tile;
+        f64 to_wall = std::math::sqrt(cast<f64>(land.wall.x) * cast<f64>(land.wall.x) + cast<f64>(land.wall.y) * cast<f64>(land.wall.y));
         mut f64 height = 0.0;
         mut std::math::vec3<f64> along_x = std::math::vec3<f64>::make(1.0, 0.0, 0.0);
         mut std::math::vec3<f64> along_z = std::math::vec3<f64>::make(0.0, 0.0, 1.0);
         mut std::math::vec3<f64> velocity = default;
+        mut usize number = 0;
         for (water::wave& w : s.waves) {
-            f64 k = water::wave_number(w);
-            f64 kx = cast<f64>(w.n.x) * std::math::tau_f64 / water::tile;
-            f64 kz = cast<f64>(w.n.y) * std::math::tau_f64 / water::tile;
-            f64 dx = kx / k;
-            f64 dz = kz / k;
-            f64 a = cast<f64>(w.amplitude);
+            bool of_swell = number < cast<usize>(s.swell_waves);
+            number += 1;
+            std::math::vec3<f64> turned = GLT::render::wave_over(land, of_swell, cast<f64>(w.n.x) * unit, cast<f64>(w.n.y) * unit);
+            f64 k = std::math::sqrt(turned.x * turned.x + turned.y * turned.y);
+            f64 dx = turned.x / k;
+            f64 dz = turned.y / k;
+            f64 a = cast<f64>(w.amplitude) * cast<f64>(if (of_swell) { land.shares.x } else { land.shares.y });
             f64 q = cast<f64>(s.chop) * a;
             f64 omega = cast<f64>(w.omega);
-            f64 theta = kx * x0 + kz * z0 - (omega * seconds + cast<f64>(w.start));
+            f64 theta = turned.x * x0 + turned.y * z0 + turned.z - (omega * seconds + cast<f64>(w.start));
             f64 c = std::math::cos(std::math::rad_f64(theta));
             f64 sn = std::math::sin(std::math::rad_f64(theta));
             height += a * c;
             along_x += std::math::vec3<f64>::make(-q * k * dx * dx * c, -a * k * dx * sn, -q * k * dx * dz * c);
             along_z += std::math::vec3<f64>::make(-q * k * dx * dz * c, -a * k * dz * sn, -q * k * dz * dz * c);
             velocity += std::math::vec3<f64>::make(dx * q * omega * c, a * omega * sn, dz * q * omega * c);
+            // what a wall throws back of the wave: the wave in the wall's mirror (it only lifts the surface)
+            // (none of a wave too short for it, GLT::render::thrown_shortest, all of one twice as long)
+            f64 long_enough = ((std::math::tau_f64 / k - GLT::render::thrown_shortest) / GLT::render::thrown_shortest).clamp(0.0, 1.0);
+            f64 back = a * cast<f64>(land.thrown * (1.0 - land.ashore)) * long_enough * long_enough * (3.0 - 2.0 * long_enough);
+            if (back > 0.0 && to_wall > 0.0) {
+                f64 wall_x = cast<f64>(land.wall.x) / to_wall;
+                f64 wall_z = cast<f64>(land.wall.y) / to_wall;
+                f64 towards_wall = turned.x * wall_x + turned.y * wall_z;
+                f64 mirrored = theta + 2.0 * towards_wall * (to_wall - wall_x * (x0 - x) - wall_z * (z0 - z));
+                f64 back_c = std::math::cos(std::math::rad_f64(mirrored));
+                f64 back_s = std::math::sin(std::math::rad_f64(mirrored));
+                height += back * back_c;
+                along_x.y -= back * (turned.x - 2.0 * towards_wall * wall_x) * back_s;
+                along_z.y -= back * (turned.y - 2.0 * towards_wall * wall_z) * back_s;
+                velocity.y += back * omega * back_s;
+            }
         }
         return water::surface_point{
             .height = height,
@@ -522,9 +594,11 @@ namespace water {
             .absorption = o.absorption,
             .scatter = o.water_color,
             .caustics = o.caustics,
-            .chop = s.chop
+            .chop = s.chop,
+            .calm = s.calm.clone()
         };
         for (water::wave& w : s.waves) { v.waves.push(std::math::vec4::make(w.n.x, w.n.y, w.amplitude, water::phase_at(w, seconds))); }
+        for (water::wave& w : s.lenses) { v.ripples.push(std::math::vec4::make(w.n.x, w.n.y, w.amplitude, water::phase_at(w, seconds))); }
         for (water::breaker& b : s.breakers) { v.breakers.push(water::breaker_now(s, b, seconds)); }
         return v;
     }

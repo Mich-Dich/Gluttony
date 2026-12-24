@@ -5,6 +5,9 @@ import app::state;
 import ui::icons;
 import ui::skin;
 import engine::platform::window_types;
+import engine::game::services;
+import engine::ui::layer;
+import engine::ui::loading_screen;
 
 
 
@@ -990,7 +993,8 @@ namespace GLT::editor {
     }
 
 
-    void viewport(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, GLT::editor::icon_set& icons, bool main) {
+    void viewport(mut std::ui::immediate::scope& d, mut GLT::editor::state& st, mut std::ecs::world& world, mut GLT::game::services& services,
+        GLT::editor::icon_set& icons, bool main) {
 
         std::ui::styled::tokens t = st.tokens;
         f32 k = t.density;
@@ -1003,6 +1007,16 @@ namespace GLT::editor {
             .width = inner.width + 2.0 * inset - 2.0,
             .height = inner.height + 2.0 * inset - 1.0
         };
+        // the pointer and the keys for what the game's plugins draw over its picture (its interface): the window's while
+        // the game has them and the pointer is over the picture, else a pointer that is nowhere
+        mut std::ui::input game_in = std::ui::input{ .dt = st.loading.seconds, .cursor = std::ui::vec2{ .x = -100000.0, .y = -100000.0 } };
+        if (st.play.captured && r.contains(d.ctx.in.cursor)) {
+            game_in.cursor = d.ctx.in.cursor;
+            game_in.mouse_down = d.ctx.in.mouse_down;
+            game_in.mouse_pressed = d.ctx.in.mouse_pressed;
+            game_in.mouse_released = d.ctx.in.mouse_released;
+            game_in.keys = d.ctx.in.keys.clone();
+        }
         // the renderer draws at the size the image takes on the screen (in a window of its own too, when that window
         // can show the image: on the main window's device)
         std::option<std::ui::texture> shown = st.scene.texture;
@@ -1069,6 +1083,45 @@ namespace GLT::editor {
             // the statistics, when the right-click menu turned them on: a plot of the recent frames
             if (st.scene.show_stats && shown.is_some()) {
                 GLT::editor::statistics_overlay(mut p, st, r, pad, glass, on_glass);
+            }
+            // what the game's plugins draw over its picture (its interface: a HUD, menus), under the loading screen. The
+            // pointer and the keys reach it while the game has them and the pointer is over the picture
+            st.scene.wants_pointer = false;
+            if (main && shown.is_some() && st.play.in_view) {
+                match (st.loading.screen) {
+                    std::some(screen) => {
+                        mut GLT::ui::layer_frame frame = GLT::ui::layer_frame{
+                            .world = world,
+                            .scene = match (st.play.session) {
+                                std::some(played) => (cast<u64>(played.generation) << 32) | cast<u64>(played.index),
+                                std::none => 0,
+                            },
+                            .area = r,
+                            .in = game_in,
+                            .seconds = st.loading.seconds,
+                            .list = p.list,
+                            .faces = p.faces,
+                            .images = st.interface_images,
+                            .standard = screen.design(),
+                            .content = st.content_root,
+                        };
+                        st.scene.layers.draw(services.layers, mut frame);
+                        st.scene.wants_pointer = frame.wants_pointer;
+                    },
+                    std::none => {},
+                }
+            }
+            // what the engine is setting up, over the view while it loads (its start, a play session's start)
+            if (main && st.loading.opacity > 0.0) {
+                match (mut st.loading.screen) {
+                    std::some(screen) => {
+                        p.list.push_clip(r);
+                        screen.update(st.loading.told, r, st.loading.seconds, st.loading.opacity, mut p.faces);
+                        screen.draw(mut p.list, mut p.faces);
+                        p.list.pop_clip();
+                    },
+                    std::none => {},
+                }
             }
             std::str note =
                 if (!main && shown.is_none()) { "The scene shows in the editor's main window" }

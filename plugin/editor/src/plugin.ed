@@ -5,6 +5,8 @@ import engine::plugin_system::i_renderer;
 import engine::plugin_system::catalog;
 import engine::platform::window_types;
 import engine::platform::window_system;
+import engine::application;
+import engine::loading::report;
 import app::keymap;
 import app::game_code;
 import app::state;
@@ -27,6 +29,9 @@ import engine::procmesh::recipe;
 import panel::import_window;
 import panel::enum_editor;
 import panel::input_editor;
+import panel::widget_editor;
+import panel::design_editor;
+import panel::interface_view;
 import panel::viewport;
 import window::outside;
 import window::presenters;
@@ -72,6 +77,7 @@ import engine::game::clock;
 // floating, GLT_EDITOR_SETTINGS=1 opens the settings (GLT_EDITOR_GAME_SETTINGS=1 the game's), GLT_EDITOR_CAPTURE=1
 // waits for the first binding's keys, GLT_EDITOR_OPENGL=1 draws with OpenGL, GLT_EDITOR_SNAP=1 starts with snapping on, GLT_EDITOR_SCENE_VIEW=<n> starts
 // with the renderer's view n, GLT_EDITOR_PROFILE=1 starts recording and shows the Profiler (maximized),
+// GLT_EDITOR_EXPORT_TRACE=<n> presses its Export at frame n, GLT_EDITOR_SPIKES=<ms> catches the frames that take longer,
 // GLT_EDITOR_OPEN_REGIONS=1 opens every region in the World panel, GLT_EDITOR_FILTER=<text> starts with that search,
 // GLT_EDITOR_STRESS=<n> adds n named, filed entities, GLT_EDITOR_SWITCH_AWAY=<n> asks for no renderer at frame n (as
 // another plugin could), GLT_EDITOR_RECONNECT=<n> asks for the project's renderer again at frame n,
@@ -114,6 +120,12 @@ namespace GLT::editor {
         std::string                                 graph_path = default;   // a graph to open in the graph editor (content-relative)
         std::string                                 input_path = default;   // an input action or mapping context to open (content-relative)
         std::option<usize>                          input_pick = std::none; // its mapping picked first
+        std::string                                 widget_path = default;  // a widget file to open in its window (content-relative)
+        std::string                                 widget_pick = default;  // its widget picked first, by name
+        bool                                        widget_try = false;     // its preview follows the pointer from the start
+        std::string                                 widget_values = default; // the values its preview is tried with ("name=text;name=text")
+        std::string                                 design_path = default;  // a design file to open in its window (content-relative)
+        std::string                                 design_sample = default; // what its preview shows first (buttons, panels, ...)
         u64                                         graph_pick = 0;         // its node picked first
         std::option<std::string>                    graph_menu = std::none; // its add menu open first, with this search
         std::string                                 import_files = default; // files to show in the import window
@@ -122,10 +134,12 @@ namespace GLT::editor {
         bool                                        game_settings = false;  // GLT_EDITOR_GAME_SETTINGS: the game's settings open
         bool                                        capture = false;
         bool                                        profile = false;
+        f32                                         spikes = 0.0;           // ms: the Profiler catches longer frames from the start (0: no)
         u64                                         shot_frame = 10;
         usize                                       stress = 0;              // entities to add before the first frame
         u64                                         switch_away = 0;         // the frame a switch is faked (0: never)
         u64                                         reconnect = 0;           // the frame the Scene asks again (0: never)
+        u64                                         export_trace = 0;        // the frame the Profiler's Export is pressed (0: never)
         u64                                         play = 0;                // the frame Play starts (0: never)
     }
 
@@ -165,6 +179,7 @@ namespace GLT::editor {
             log_lines = std::some(ctx.events.subscribe<GLT::api::log_record>(std::event::inbox_options{ .capacity = 8192 }));
             ready = std::some(ctx.events.subscribe<GLT::api::application_ready>(std::event::inbox_options{}));
             closing = std::some(ctx.events.subscribe<GLT::api::application_closing>(std::event::inbox_options{}));
+            game_ends = std::some(ctx.events.subscribe<GLT::game::session_end_asked>(std::event::inbox_options{}));
             world_saves = std::some(ctx.events.subscribe<GLT::world::world_saved>(std::event::inbox_options{}));
             world_opens = std::some(ctx.events.subscribe<GLT::world::world_opened>(std::event::inbox_options{}));
             // the Inspector shows the hierarchy's components too (std's: nothing else registers them); with the
@@ -214,6 +229,7 @@ namespace GLT::editor {
             st.world.show_bounds = shown.regions;
             st.scene.show_outlines = shown.outlines;
             st.scene.show_icons = shown.icons;
+            st.spike_rules = GLT::editor::load_spike_rules();
             // the worlds: the game's (the engine opens it) and the editor's, opened instead once the edited session runs
             st.project_file = ctx.project.file.clone();
             st.game_world = std::config::value_of(st.project_file, "world");
@@ -249,6 +265,12 @@ namespace GLT::editor {
                 .graph_path = std::env::variable("GLT_EDITOR_GRAPH").value_or(std::string{}),
                 .input_path = std::env::variable("GLT_EDITOR_INPUT").value_or(std::string{}),
                 .input_pick = std::env::variable("GLT_EDITOR_INPUT_PICK").value_or(std::string{}).as_str().parse<usize>(),
+                .widget_path = std::env::variable("GLT_EDITOR_WIDGET").value_or(std::string{}),
+                .widget_pick = std::env::variable("GLT_EDITOR_WIDGET_PICK").value_or(std::string{}),
+                .widget_try = std::env::variable("GLT_EDITOR_WIDGET_TRY").is_some(),
+                .widget_values = std::env::variable("GLT_EDITOR_WIDGET_VALUES").value_or(std::string{}),
+                .design_path = std::env::variable("GLT_EDITOR_DESIGN").value_or(std::string{}),
+                .design_sample = std::env::variable("GLT_EDITOR_DESIGN_SAMPLE").value_or(std::string{}),
                 .graph_pick = std::env::variable("GLT_EDITOR_GRAPH_PICK").value_or(std::string{}).as_str().parse<u64>().value_or(0),
                 .graph_menu = std::env::variable("GLT_EDITOR_GRAPH_MENU"),
                 .import_files = std::env::variable("GLT_EDITOR_IMPORT").value_or(std::string{}),
@@ -261,6 +283,8 @@ namespace GLT::editor {
                 .stress = std::env::variable("GLT_EDITOR_STRESS").value_or(std::string::from("0")).as_str().parse<usize>().value_or(0),
                 .switch_away = std::env::variable("GLT_EDITOR_SWITCH_AWAY").value_or(std::string::from("0")).as_str().parse<u64>().value_or(0),
                 .reconnect = std::env::variable("GLT_EDITOR_RECONNECT").value_or(std::string::from("0")).as_str().parse<u64>().value_or(0),
+                .spikes = std::env::variable("GLT_EDITOR_SPIKES").value_or(std::string::from("0")).as_str().parse<f32>().value_or(0.0),
+                .export_trace = std::env::variable("GLT_EDITOR_EXPORT_TRACE").value_or(std::string::from("0")).as_str().parse<u64>().value_or(0),
                 .play = std::env::variable("GLT_EDITOR_PLAY").value_or(std::string::from("0")).as_str().parse<u64>().value_or(0),
             };
             st.world_filter = std::env::variable("GLT_EDITOR_FILTER").value_or(std::string{});
@@ -285,6 +309,8 @@ namespace GLT::editor {
 
         void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override {
 
+            // (its thread runs this plugin's code, and ends its file)
+            st.spikes = std::none;
             if (hooks.screenshot.is_empty()) { save_layout_now(); }
             if (look_dirty) { save_look_now(); }
             for (mut GLT::editor::procmesh_document& d : st.procmesh.open.as_mut_span()) { GLT::editor::stop_procmesh_builds(mut d); }
@@ -448,6 +474,9 @@ namespace GLT::editor {
                 }
             }
             if (hooks.reconnect > 0 && frames == hooks.reconnect) { st.scene.reconnect = true; }
+            if (hooks.export_trace > 0 && frames == hooks.export_trace) {
+                st.exported = GLT::editor::trace_export{ .step = GLT::editor::export_step::asked };
+            }
             if (hooks.play > 0 && frames == hooks.play) { st.play.toggle = true; }
             mut bool captured = false;
             match (mut gpu) {
@@ -509,6 +538,8 @@ namespace GLT::editor {
                         }
                     }
                     GLT::editor::sync_scene(mut scene, mut g, mut st);
+                    GLT::editor::sync_loading(scene, mut g, mut st);
+                    GLT::editor::sync_interface_images(mut g, mut st);
                     GLT::editor::sync_players(mut g, mut st);
                     GLT::editor::sync_documents(mut g, mut st);
                     // each open mesh's preview, its own swapped in
@@ -619,7 +650,7 @@ namespace GLT::editor {
                     GLT::editor::view_flags shown = GLT::editor::view_flags{ .statistics = st.scene.show_stats, .regions = st.world.show_bounds,
                         .outlines = st.scene.show_outlines, .icons = st.scene.show_icons };
                     match (GLT::editor::save_settings(st.keys, st.open_floating, st.gizmo, st.inspector.collapsed.as_span(),
-                        st.content.hidden.as_span(), shown)) {
+                        st.content.hidden.as_span(), shown, st.spike_rules)) {
                         std::ok(_) => {},
                         std::error(e) => GLT::editor::notify(mut st, std::format(f"editor.cfg not saved: {e}").as_str(), true),
                     }
@@ -647,6 +678,7 @@ namespace GLT::editor {
         std::option<std::event::inbox<GLT::api::log_record>>            log_lines = std::none;
         std::option<std::event::inbox<GLT::api::application_ready>>     ready = std::none;
         std::option<std::event::inbox<GLT::api::application_closing>>   closing = std::none;   // the editor closes: the world is saved
+        std::option<std::event::inbox<GLT::game::session_end_asked>>    game_ends = std::none; // a played game asks to end (its menu's Quit)
         std::option<std::event::inbox<GLT::world::world_saved>>         world_saves = std::none;
         std::option<std::event::inbox<GLT::world::world_opened>>        world_opens = std::none;
         std::option<std::event::poster>                                 poster = std::none;
@@ -675,8 +707,13 @@ namespace GLT::editor {
 
             bool want_opengl = st.renderer_opengl || GLT::editor::env_flag("GLT_EDITOR_OPENGL");
             mut std::string why_not_vulkan = std::string::from("the renderer uses OpenGL");
+            // the engine drew the main window until now (its loading screen): the editor takes the window and draws
+            // on with the same presenter. One that reads its frames back (a screenshot hook) or OpenGL needs its own:
+            // the engine's is let go first, which frees the window for it
+            mut std::option<std::ui::vulkan::presenter<GLT::platform::vulkan>> engines = GLT::application::take_window();
+            if (want_opengl || !hooks.screenshot.is_empty()) { engines = std::none; }
             if (!want_opengl) {
-                match (GLT::editor::make_gpu(mut windows, main, "VULKAN", !hooks.screenshot.is_empty(), st.look, pictures, std::none)) {
+                match (GLT::editor::make_gpu(mut windows, main, "VULKAN", !hooks.screenshot.is_empty(), st.look, pictures, std::take(mut engines), std::none)) {
                     std::ok(g) => {
                         gpu = std::some(move g);
                         st.ui_graphics = std::string::from("VULKAN");
@@ -688,7 +725,7 @@ namespace GLT::editor {
                 }
             }
             if (gpu.is_none()) {
-                match (GLT::editor::make_gpu(mut windows, main, "OPENGL", false, st.look, pictures, std::none)) {
+                match (GLT::editor::make_gpu(mut windows, main, "OPENGL", false, st.look, pictures, std::none, std::none)) {
                     std::ok(g) => {
                         gpu = std::some(move g);
                         st.ui_graphics = std::string::from("OPENGL");
@@ -800,7 +837,7 @@ namespace GLT::editor {
                             std::none => std::none,
                         };
                         match (GLT::editor::make_gpu(mut ctx.windows, handle, st.ui_graphics.as_str(), false, st.look,
-                            pictures, move shared)) {
+                            pictures, std::none, move shared)) {
                             std::ok(g) => {
                                 outsides.push(GLT::editor::outside_view{
                                     .key = o.key,
@@ -1012,6 +1049,33 @@ namespace GLT::editor {
                     st.inputs.open[last].picked = hooks.input_pick;
                 }
             }
+            if (!hooks.widget_path.is_empty()) {
+                std::filesystem::path widget_file = st.content_root.clone() / hooks.widget_path.as_str();
+                GLT::editor::open_widget(mut st, widget_file.as_str(), hooks.widget_path.as_str());
+                if (!st.widgets.open.is_empty()) {
+                    usize last = st.widgets.open.length() - 1;
+                    st.widgets.open[last].picked = st.widgets.open[last].widgets.find(hooks.widget_pick.as_str()).value_or(std::ui::retained::widget_id{});
+                    st.widgets.open[last].view.interact = hooks.widget_try;
+                    for (std::str given : hooks.widget_values.as_str().split(';')) {
+                        match (given.find("=")) {
+                            std::some(equals) => st.widgets.open[last].values.push(GLT::editor::preview_value{
+                                .name = std::string::from(given.slice(0, equals).trim()),
+                                .text = std::string::from(given.slice(equals + 1, given.length()).trim()),
+                            }),
+                            std::none => {},
+                        }
+                    }
+                }
+            }
+            if (!hooks.design_path.is_empty()) {
+                std::filesystem::path design_file = st.content_root.clone() / hooks.design_path.as_str();
+                GLT::editor::open_design(mut st, design_file.as_str(), hooks.design_path.as_str());
+                if (!st.designs.open.is_empty()) {
+                    usize last = st.designs.open.length() - 1;
+                    st.designs.open[last].sample = std::meta::from_name<GLT::editor::design_sample>(hooks.design_sample.as_str())
+                        .value_or(GLT::editor::design_sample::buttons);
+                }
+            }
             if (!hooks.graph_path.is_empty()) {
                 std::filesystem::path graph_file = st.content_root.clone() / hooks.graph_path.as_str();
                 GLT::editor::open_graph(mut st, graph_file.as_str(), hooks.graph_path.as_str());
@@ -1041,8 +1105,9 @@ namespace GLT::editor {
             }
             if (hooks.game_settings) { ws.reopen(GLT::editor::game_settings_name); }
             if (hooks.capture) { st.capturing = std::some(GLT::editor::action::maximize_window); }
-            if (hooks.profile) {
-                GLT::editor::request(mut st, GLT::editor::action::toggle_recording);
+            if (hooks.spikes > 0.0) { st.spike_rules.longest = hooks.spikes; }
+            if (hooks.profile || hooks.spikes > 0.0) {
+                GLT::editor::request(mut st, if (hooks.spikes > 0.0) { GLT::editor::action::catch_spikes } else { GLT::editor::action::toggle_recording });
                 ws.reopen(GLT::editor::profiler_name);
             }
         }
@@ -1318,6 +1383,20 @@ namespace GLT::editor {
         // shows the edited world again. The selection follows from one world to the other
         void apply_play(mut GLT::api::update_context& ctx) mut {
 
+            // a played game that asks to end (a menu's Quit) stops playing, as the Stop button does
+            match (mut game_ends) {
+                std::some(asked) => {
+                    while (asked.next() is std::some(wish)) {
+                        bool played = st.play.session.is_some() && (st.play.session.value_or(GLT::game::session_id{}) == wish.session
+                            || st.play.others.any([&wish](GLT::editor::player_view& other) { return other.session == wish.session; }));
+                        if (played) {
+                            st.play.toggle = true;
+                            GLT::editor::notify(mut st, "The game asked to end: Play stopped", false);
+                        }
+                    }
+                },
+                std::none => {},
+            }
             if (std::take(mut st.play.toggle)) {
                 match (st.play.session) {
                     std::some(play) => {
@@ -1329,6 +1408,12 @@ namespace GLT::editor {
                         ctx.sessions.end(play);
                         stop_other_players(mut ctx);
                         ctx.sessions.show(ctx.sessions.primary());
+                        if (st.play.in_view) {
+                            // the edited world is new to the renderer again: the Scene shows the loading screen until
+                            // it is drawn
+                            GLT::editor::begin_scene_load(mut st, scene, std::format(f"{ctx.project.name.as_str()}  ·  Editor").as_str(),
+                                "back to the edited world");
+                        }
                         u32 players = st.play.players;
                         u64 last_view = st.play.last_view;
                         st.play = GLT::editor::play_view{ .players = players, .last_view = last_view, .mode = st.play.mode };
@@ -1360,6 +1445,12 @@ namespace GLT::editor {
                         st.play.captured_session = std::some(play);
                         st.play.in_view = !simulated && in_main;
                         st.play.show_view = st.play.in_view;
+                        if (st.play.in_view) {
+                            // the Scene shows the loading screen until it has drawn the copy and nothing comes late
+                            // any more (sync_loading ends it)
+                            GLT::editor::begin_scene_load(mut st, scene, std::format(f"{ctx.project.name.as_str()}  ·  Play").as_str(),
+                                "a copy of the edited world");
+                        }
                         if (simulated) {
                             // the View keeps the edited world; every player gets a window of its own, a click picks who plays
                             st.play.captured = false;
@@ -1741,6 +1832,19 @@ namespace GLT::editor {
         // (world_requests)
         void undo_or_redo(bool undo) mut {
 
+            // a widget file's or a design's window has the focus: its changes
+            for (mut GLT::editor::widget_document& doc : st.widgets.open.as_mut_span()) {
+                if (GLT::editor::document_focused(mut ws, doc.names)) {
+                    if (undo) { doc.undo_request = true; } else { doc.redo_request = true; }
+                    return;
+                }
+            }
+            for (mut GLT::editor::design_document& doc : st.designs.open.as_mut_span()) {
+                if (GLT::editor::document_focused(mut ws, doc.names)) {
+                    if (undo) { doc.undo_request = true; } else { doc.redo_request = true; }
+                    return;
+                }
+            }
             // a general graph's window has the focus: its graph's edits
             match (focused_general_graph()) {
                 std::some(g) => {
@@ -2291,6 +2395,110 @@ namespace GLT::editor {
                 if (GLT::editor::document_focused(mut ws, st.inputs.open[k].names)) { st.inputs.active = k; }
             }
             if (st.inputs.active >= st.inputs.open.length()) { st.inputs.active = 0; }
+
+            // widget files: the same, with the Hierarchy over the Elements, the Preview and the Details
+            for (usize k : 0..st.widgets.open.length()) {
+                if (std::take(mut st.widgets.open[k].save_request)) { GLT::editor::save_widget(mut st, k); }
+            }
+            for (mut GLT::editor::widget_document& doc : st.widgets.open.as_mut_span()) {
+                if (doc.names.window.is_empty()) {
+                    std::string title = std::format(f"Widget {GLT::editor::interface_title(doc.path.as_str()).as_str()}");
+                    std::string window = GLT::editor::free_window_name(mut ws, title.as_str());
+                    u64 id = st.next_document;
+                    st.next_document += 1;
+                    mut GLT::editor::document_names names = GLT::editor::document_names{
+                        .id = id,
+                        .window = window.clone(),
+                        .space = std::format(f"document {id}"),
+                    };
+                    names.panels.push(std::format(f"{window.as_str()} · Hierarchy"));
+                    names.panels.push(std::format(f"{window.as_str()} · Elements"));
+                    names.panels.push(std::format(f"{window.as_str()} · Preview"));
+                    names.panels.push(std::format(f"{window.as_str()} · Details"));
+                    std::ui::dock::layout start = GLT::editor::widget_document_layout(names.panels[0].as_str(), names.panels[1].as_str(),
+                        names.panels[2].as_str(), names.panels[3].as_str());
+                    GLT::editor::open_document_windows(mut ws, names, move start, std::ui::icon::layout);
+                    ws.set_icon(names.panels[0].as_str(), std::ui::icon::list);
+                    ws.set_icon(names.panels[1].as_str(), std::ui::icon::plus);
+                    ws.set_icon(names.panels[2].as_str(), std::ui::icon::layout);
+                    ws.set_icon(names.panels[3].as_str(), std::ui::icon::settings);
+                    ws.set_title(names.panels[0].as_str(), "Hierarchy");
+                    ws.set_title(names.panels[1].as_str(), "Elements");
+                    ws.set_title(names.panels[2].as_str(), "Preview");
+                    ws.set_title(names.panels[3].as_str(), "Details");
+                    doc.names = move names;
+                    doc.show_request = false;
+                } else if (std::take(mut doc.show_request)) {
+                    ws.reopen(doc.names.window.as_str());
+                }
+            }
+            mut usize widget_at = st.widgets.open.length();
+            while (widget_at > 0) {
+                widget_at -= 1;
+                bool by_tab = GLT::editor::document_window_closed(mut ws, st.widgets.open[widget_at].names);
+                bool asked = std::take(mut st.widgets.open[widget_at].close_request);
+                if (!asked && !by_tab) { continue; }
+                // closing saves it; when it can't be written it stays open
+                if (GLT::editor::widget_dirty(st.widgets.open[widget_at]) && !GLT::editor::save_widget(mut st, widget_at)) {
+                    if (by_tab) { ws.reopen(st.widgets.open[widget_at].names.window.as_str()); }
+                    continue;
+                }
+                GLT::editor::close_document_windows(mut ws, st.widgets.open[widget_at].names);
+                st.widgets.open.remove(widget_at);
+            }
+            for (usize k : 0..st.widgets.open.length()) {
+                if (GLT::editor::document_focused(mut ws, st.widgets.open[k].names)) { st.widgets.active = k; }
+            }
+            if (st.widgets.active >= st.widgets.open.length()) { st.widgets.active = 0; }
+            GLT::editor::update_widgets(mut st);
+
+            // design files: the same, with the design and its preview
+            for (usize k : 0..st.designs.open.length()) {
+                if (std::take(mut st.designs.open[k].save_request)) { GLT::editor::save_design(mut st, k); }
+            }
+            for (mut GLT::editor::design_document& doc : st.designs.open.as_mut_span()) {
+                if (doc.names.window.is_empty()) {
+                    std::string title = std::format(f"Design {GLT::editor::interface_title(doc.path.as_str()).as_str()}");
+                    std::string window = GLT::editor::free_window_name(mut ws, title.as_str());
+                    u64 id = st.next_document;
+                    st.next_document += 1;
+                    mut GLT::editor::document_names names = GLT::editor::document_names{
+                        .id = id,
+                        .window = window.clone(),
+                        .space = std::format(f"document {id}"),
+                    };
+                    names.panels.push(std::format(f"{window.as_str()} · Design"));
+                    names.panels.push(std::format(f"{window.as_str()} · Preview"));
+                    std::ui::dock::layout start = GLT::editor::design_document_layout(names.panels[0].as_str(), names.panels[1].as_str());
+                    GLT::editor::open_document_windows(mut ws, names, move start, std::ui::icon::eye);
+                    ws.set_icon(names.panels[0].as_str(), std::ui::icon::eye);
+                    ws.set_icon(names.panels[1].as_str(), std::ui::icon::layout);
+                    ws.set_title(names.panels[0].as_str(), "Design");
+                    ws.set_title(names.panels[1].as_str(), "Preview");
+                    doc.names = move names;
+                    doc.show_request = false;
+                } else if (std::take(mut doc.show_request)) {
+                    ws.reopen(doc.names.window.as_str());
+                }
+            }
+            mut usize design_at = st.designs.open.length();
+            while (design_at > 0) {
+                design_at -= 1;
+                bool by_tab = GLT::editor::document_window_closed(mut ws, st.designs.open[design_at].names);
+                bool asked = std::take(mut st.designs.open[design_at].close_request);
+                if (!asked && !by_tab) { continue; }
+                if (GLT::editor::design_dirty(st.designs.open[design_at]) && !GLT::editor::save_design(mut st, design_at)) {
+                    if (by_tab) { ws.reopen(st.designs.open[design_at].names.window.as_str()); }
+                    continue;
+                }
+                GLT::editor::close_document_windows(mut ws, st.designs.open[design_at].names);
+                st.designs.open.remove(design_at);
+            }
+            for (usize k : 0..st.designs.open.length()) {
+                if (GLT::editor::document_focused(mut ws, st.designs.open[k].names)) { st.designs.active = k; }
+            }
+            if (st.designs.active >= st.designs.open.length()) { st.designs.active = 0; }
+            GLT::editor::update_designs(mut st);
         }
 
 
@@ -2839,9 +3047,23 @@ namespace GLT::editor {
                         }
                     },
                     // a graph duplicates its own nodes (Ctrl+D in its canvas)
-                    GLT::editor::action::duplicate => { if (focused_graph().is_none() && focused_general_graph().is_none()) { st.world_requested.push(a); } },
+                    GLT::editor::action::duplicate => {
+                        // a widget file copies its picked widget
+                        mut bool widget = false;
+                        for (mut GLT::editor::widget_document& doc : st.widgets.open.as_mut_span()) {
+                            if (!widget && GLT::editor::document_focused(mut ws, doc.names)) {
+                                doc.duplicate_request = true;
+                                widget = true;
+                            }
+                        }
+                        if (!widget && focused_graph().is_none() && focused_general_graph().is_none()) { st.world_requested.push(a); }
+                    },
                     GLT::editor::action::toggle_recording => {
                         GLT::editor::toggle_recording(mut st);
+                        if (std::trace::enabled()) { ws.reopen(GLT::editor::profiler_name); }
+                    },
+                    GLT::editor::action::catch_spikes => {
+                        GLT::editor::toggle_spikes(mut st);
                         if (std::trace::enabled()) { ws.reopen(GLT::editor::profiler_name); }
                     },
                     GLT::editor::action::save_world => {
@@ -2866,6 +3088,18 @@ namespace GLT::editor {
                             }
                         }
                         for (mut GLT::editor::input_document& item : st.inputs.open.as_mut_span()) {
+                            if (!document && GLT::editor::document_focused(mut ws, item.names)) {
+                                item.save_request = true;
+                                document = true;
+                            }
+                        }
+                        for (mut GLT::editor::widget_document& item : st.widgets.open.as_mut_span()) {
+                            if (!document && GLT::editor::document_focused(mut ws, item.names)) {
+                                item.save_request = true;
+                                document = true;
+                            }
+                        }
+                        for (mut GLT::editor::design_document& item : st.designs.open.as_mut_span()) {
                             if (!document && GLT::editor::document_focused(mut ws, item.names)) {
                                 item.save_request = true;
                                 document = true;

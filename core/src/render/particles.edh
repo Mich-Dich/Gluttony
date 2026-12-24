@@ -1,5 +1,6 @@
 import std;
 import render::scene;
+import physics::body;
 
 
 
@@ -86,11 +87,15 @@ namespace GLT::render {
     // Each starts on `shape`, flying along the emitter's `direction` (its own space) within `spread` of it at `speed`
     // plus `speed_from_motion` m/s per m/s the emitter moves (flung harder the faster a boat goes), plus `inherit` of
     // the emitter's own velocity, then falls with `gravity` (1: as a stone), slows with `drag`
-    // (per second) and turns with `spin`. Over its life it goes from start to end size and colour (linear, alpha
+    // (per second) and turns with `spin`. What slows it is the air: in a world with a wind (GLT::wind) that air moves, so
+    // drag carries the particle along with `wind` of the wind at the emitter (1: all of it; without drag nothing does). Over its life it goes from start to end size and colour (linear, alpha
     // included). `lit` is how much the scene's light shades it (0: it shines by itself, its colour times `glow`);
     // `stretch` draws it longer along its velocity (rain, sparks: seconds of motion). Each "spread" makes particles
     // differ by up to that share. With `end_in_water` a particle ends where it falls into the water (the world's
-    // water_volumes) instead of sinking through it
+    // water_volumes) instead of sinking through it. With `collide` what has a collider stops the particles (the
+    // session's physics: without a physics plugin nothing does): one that hits a surface comes back with `bounce` of
+    // its speed into it and loses `friction` of its speed along it, then slides on along it; a body that moves carries
+    // along what it meets, and one that moves over a particle (or lands on it) pushes it out by the shortest way
     @std::ecs::tracked
     @std::ecs::persist{ .name = "glt.particle_emitter" }
     struct particle_emitter {
@@ -141,11 +146,21 @@ namespace GLT::render {
         f32                                         gravity = 0.0;
         @std::ui::range{ .min = 0.0, .max = 20.0 }
         f32                                         drag = 0.5;
+        // how much of the world's wind carries them, as far as `drag` holds them to the air
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         wind = 1.0;
         @std::ui::label{ .text = "Spin (per second)" }
         std::math::radians                          spin = std::math::deg(0.0);
         @std::ui::range{ .min = 0.0, .max = 1.0 }
         f32                                         spin_spread = 1.0;
         bool                                        end_in_water = false;
+        bool                                        collide = false;
+        // the layers of the colliders that stop them
+        u64                                         collide_layers = GLT::physics::all_layers;
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         bounce = 0.2;
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         friction = 0.3;
 
         @std::ui::group{ .name = "Look" }
         @std::ui::range{ .min = 0.0, .max = 10.0 }

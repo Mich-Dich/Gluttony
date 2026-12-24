@@ -645,9 +645,31 @@ namespace forward_plus {
             forward_plus::add_inputs(mut layer, k);
             blended_depth_pipeline = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, layer, 0)?);
         }
+        // the same depth alone, into the image the forward pass reads to know what lies behind such a surface
+        mut std::option<vk::pipeline<GLT::platform::vulkan>> front_pipeline = std::none;
+        if (layered) {
+            u64 fragment = match (s.variants[variant].depth) {
+                std::some(d) => d.handle(),
+                std::none => s.shaders.depth,
+            };
+            mut vk::graphics_pipeline_desc front = vk::graphics_pipeline_desc{
+                .layout = s.draw_layout.handle(),
+                .vertex = s.variants[variant].vertex.handle(),
+                .fragment = fragment,
+                .topology = k.topology,
+                .cull = cull,
+                .depth_test = true,
+                .depth_write = true,
+                .depth_compare = vk::VK_COMPARE_OP_LESS,
+                .depth_format = forward_plus::depth_format
+            };
+            forward_plus::add_inputs(mut front, k);
+            front_pipeline = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, front, 0)?);
+        }
         s.pipelines.push(forward_plus::mesh_pipelines{
             .forward = move forward_pipeline,
             .blended_depth = move blended_depth_pipeline,
+            .front = move front_pipeline,
             .depth = move depth_pipeline,
             .wire = move wire_pipeline,
             .shadow = move shadow_pipeline,

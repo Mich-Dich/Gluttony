@@ -1,0 +1,909 @@
+
+import std;
+import app::state;
+import engine::ui::assets;
+import panel::interface_view;
+import settings_page::rows;
+import ui::skin;
+import ui::widgets;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // The width of a sample button and of the caption in front of a sample's row (screen pixels)
+    private compile_time f32                            sample_button_width = 150.0;
+    private compile_time f32                            sample_caption_width = 110.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The palette's colours in the order the Palette section shows them, and their names there
+    private std::array<std::ui::retained::color_role, 19> palette_roles() {
+
+        return [std::ui::retained::color_role::background, std::ui::retained::color_role::surface, std::ui::retained::color_role::surface_raised,
+            std::ui::retained::color_role::surface_sunken, std::ui::retained::color_role::chrome, std::ui::retained::color_role::primary,
+            std::ui::retained::color_role::primary_hover, std::ui::retained::color_role::primary_pressed, std::ui::retained::color_role::on_primary,
+            std::ui::retained::color_role::text, std::ui::retained::color_role::text_muted, std::ui::retained::color_role::text_faint,
+            std::ui::retained::color_role::border, std::ui::retained::color_role::line, std::ui::retained::color_role::focus,
+            std::ui::retained::color_role::success, std::ui::retained::color_role::warning, std::ui::retained::color_role::danger,
+            std::ui::retained::color_role::shadow];
+    }
+
+
+    private std::array<std::static_str, 19> palette_labels() {
+
+        return ["Background", "Surface", "Surface raised", "Surface sunken", "Chrome", "Primary", "Primary hover", "Primary pressed", "On primary", "Text",
+            "Text muted", "Text faint", "Border", "Line", "Focus", "Success", "Warning", "Danger", "Shadow"];
+    }
+
+
+    // Gives the palette's colour of `role` another value
+    private void set_palette_color(mut std::ui::palette& colors, std::ui::retained::color_role role, std::ui::color value) {
+
+        match (role) {
+            std::ui::retained::color_role::background => { colors.background = value; },
+            std::ui::retained::color_role::surface => { colors.surface = value; },
+            std::ui::retained::color_role::surface_raised => { colors.surface_raised = value; },
+            std::ui::retained::color_role::surface_sunken => { colors.surface_sunken = value; },
+            std::ui::retained::color_role::chrome => { colors.chrome = value; },
+            std::ui::retained::color_role::primary => { colors.primary = value; },
+            std::ui::retained::color_role::primary_hover => { colors.primary_hover = value; },
+            std::ui::retained::color_role::primary_pressed => { colors.primary_pressed = value; },
+            std::ui::retained::color_role::on_primary => { colors.on_primary = value; },
+            std::ui::retained::color_role::text => { colors.text = value; },
+            std::ui::retained::color_role::text_muted => { colors.text_muted = value; },
+            std::ui::retained::color_role::text_faint => { colors.text_faint = value; },
+            std::ui::retained::color_role::border => { colors.border = value; },
+            std::ui::retained::color_role::line => { colors.line = value; },
+            std::ui::retained::color_role::focus => { colors.focus = value; },
+            std::ui::retained::color_role::success => { colors.success = value; },
+            std::ui::retained::color_role::warning => { colors.warning = value; },
+            std::ui::retained::color_role::danger => { colors.danger = value; },
+            std::ui::retained::color_role::shadow => { colors.shadow = value; },
+            _ => {},
+        }
+    }
+
+
+    // Whether every design has the look `name` (the standard design's looks: a file can change them, not take them out)
+    private bool is_standard_look(std::str name) {
+
+        return name == "screen" || name == "panel" || name == "card" || name == "button" || name == "button.primary" || name == "button.quiet"
+            || name == "progress" || name == "tag";
+    }
+
+
+    // Makes `text` the design the document holds. False (and the problem says why) when the text doesn't read
+    private bool show_text(mut GLT::editor::design_document& doc, std::str text) {
+
+        match (std::ui::retained::design::parse(text)) {
+            std::ok(read) => { doc.design = move read; },
+            std::error(problem) => {
+                doc.problem = std::format(f"{problem}");
+                return false;
+            },
+        }
+        if (doc.picked >= doc.design.looks.length()) { doc.picked = 0; }
+        doc.sample_stale = true;
+        return true;
+    }
+
+
+    // A change is finished: the text before it is kept to go back to
+    private void settle_now(mut GLT::editor::design_document& doc) {
+
+        doc.touched = false;
+        std::string text = doc.design.write();
+        if (text == doc.settled) { return; }
+        doc.undone_from.push(std::take(mut doc.settled));
+        if (doc.undone_from.length() > GLT::editor::interface_undo_steps) { doc.undone_from.remove(0); }
+        doc.redone_from.clear();
+        doc.settled = move text;
+    }
+
+
+    // settle_now once nothing is held or typed any more: a drag or a typed word is one change
+    private void settle(mut std::ui::immediate::scope& w, mut GLT::editor::design_document& doc) {
+
+        if (!doc.touched || w.ctx.in.mouse_down || w.ctx.typing_text()) { return; }
+        GLT::editor::settle_now(mut doc);
+    }
+
+
+    // A small text of the sample: what a row or a column of it is
+    private std::ui::retained::widget caption(std::str text, f32 width) {
+
+        return std::ui::retained::widget{
+            .text = std::string::from(text),
+            .text_role = std::some(std::ui::text_role::caption),
+            .text_color = std::ui::retained::ink::of(std::ui::retained::color_role::text_muted),
+            .width = if (width > 0.0) { std::ui::px(width) } else { std::ui::fit },
+            .align_y = std::ui::retained::alignment::center,
+        };
+    }
+
+
+    // The sample "buttons": the look on buttons held in each state, side by side under their names, a last one that
+    // follows the pointer, and a row of `count` to try
+    private void build_buttons(mut std::ui::retained::tree& shown, std::ui::retained::widget_id root, std::str look, std::str text, u32 count) {
+
+        std::array<std::str, 6> states = ["Normal", "Hovered", "Pressed", "Focused", "Disabled", "Follows the pointer"];
+        std::ui::retained::widget_id names = shown.add(root, std::ui::retained::widget{ .flow = std::ui::retained::flow::row, .gap = 16.0 });
+        for (std::str state : states) {
+            shown.add(names, GLT::editor::caption(state, sample_button_width));
+        }
+        std::ui::retained::widget_id held = shown.add(root, std::ui::retained::widget{ .flow = std::ui::retained::flow::row, .gap = 16.0 });
+        for (usize state : 0..states.length()) {
+            std::ui::retained::widget_id one = shown.add(held, std::ui::retained::widget{
+                .kind = std::ui::retained::widget_kind::button,
+                .look = std::string::from(look),
+                .text = std::string::from(text),
+                .width = std::ui::px(sample_button_width),
+                .enabled = state != 4,
+                .action = std::string::from("sample"),
+            });
+            match (state) {
+                0 => shown.pose(one, 0.0, 0.0, 0.0),
+                1 => shown.pose(one, 1.0, 0.0, 0.0),
+                2 => shown.pose(one, 1.0, 1.0, 0.0),
+                3 => shown.pose(one, 0.0, 0.0, 1.0),
+                4 => shown.pose(one, 0.0, 0.0, 0.0),
+                _ => {},
+            }
+        }
+        shown.add(root, GLT::editor::caption("A row of them, to try", 0.0));
+        std::ui::retained::widget_id row = shown.add(root, std::ui::retained::widget{ .flow = std::ui::retained::flow::row, .gap = 12.0 });
+        for (u32 number : 0..count) {
+            shown.add(row, std::ui::retained::widget{
+                .kind = std::ui::retained::widget_kind::button,
+                .look = std::string::from(look),
+                .text = std::format(f"{text} {number + 1}"),
+                .action = std::format(f"sample_{number + 1}"),
+            });
+        }
+    }
+
+
+    // The sample "panels": a large box in the look with a heading, a text and buttons in it, and `count` smaller ones
+    private void build_panels(mut std::ui::retained::tree& shown, std::ui::retained::widget_id root, std::str look, std::str text, u32 count) {
+
+        std::ui::retained::widget_id large = shown.add(root, std::ui::retained::widget{
+            .look = std::string::from(look),
+            .flow = std::ui::retained::flow::column,
+            .gap = 10.0,
+            .width = std::ui::px(460.0),
+        });
+        shown.add(large, std::ui::retained::widget{ .text = std::string::from("A panel in this look"), .text_role = std::some(std::ui::text_role::heading) });
+        shown.add(large, std::ui::retained::widget{
+            .text = std::format(f"{text}: what is in a panel sits inside the look's padding, with the look's gap between the parts."),
+            .wrap = true,
+            .width = std::ui::fill(1.0),
+        });
+        std::ui::retained::widget_id buttons = shown.add(large, std::ui::retained::widget{ .flow = std::ui::retained::flow::row, .gap = 8.0 });
+        shown.add(buttons, std::ui::retained::widget{ .kind = std::ui::retained::widget_kind::button, .look = std::string::from("button.primary"),
+            .text = std::string::from(text) });
+        shown.add(buttons, std::ui::retained::widget{ .kind = std::ui::retained::widget_kind::button, .look = std::string::from("button"),
+            .text = std::string::from("Back") });
+        std::ui::retained::widget_id row = shown.add(root, std::ui::retained::widget{ .flow = std::ui::retained::flow::row, .gap = 12.0, .width = std::ui::fill(1.0) });
+        for (u32 number : 0..count) {
+            std::ui::retained::widget_id small = shown.add(row, std::ui::retained::widget{
+                .look = std::string::from(look),
+                .flow = std::ui::retained::flow::column,
+                .width = std::ui::fill(1.0),
+                .min_height = 90.0,
+            });
+            shown.add(small, std::ui::retained::widget{ .text = std::format(f"{text} {number + 1}"), .text_role = std::some(std::ui::text_role::title) });
+            shown.add(small, GLT::editor::caption("fills its share of the row", 0.0));
+        }
+    }
+
+
+    // The sample "containers": `count` parts in the look in a row, a column and a grid
+    private void build_containers(mut std::ui::retained::tree& shown, std::ui::retained::widget_id root, std::str look, std::str text, u32 count) {
+
+        std::array<std::str, 3> names = ["Row", "Column", "Grid of 3 columns"];
+        std::array<std::ui::retained::flow, 3> flows = [std::ui::retained::flow::row, std::ui::retained::flow::column, std::ui::retained::flow::grid];
+        std::ui::retained::widget_id across = shown.add(root, std::ui::retained::widget{ .flow = std::ui::retained::flow::row, .gap = 40.0 });
+        for (usize which : 0..names.length()) {
+            std::ui::retained::widget_id block = shown.add(across, std::ui::retained::widget{ .flow = std::ui::retained::flow::column, .gap = 10.0 });
+            shown.add(block, GLT::editor::caption(names[which], 0.0));
+            std::ui::retained::widget_id holder = shown.add(block, std::ui::retained::widget{
+                .look = std::string::from("panel"),
+                .flow = flows[which],
+                .columns = 3,
+            });
+            for (u32 number : 0..count) {
+                shown.add(holder, std::ui::retained::widget{ .look = std::string::from(look), .text = std::format(f"{text} {number + 1}") });
+            }
+        }
+    }
+
+
+    // The sample "texts": every text role on a box in the look
+    private void build_texts(mut std::ui::retained::tree& shown, std::ui::retained::widget_id root, std::str look, std::str text) {
+
+        std::array<std::str, 8> names = ["Display", "Heading", "Title", "Body", "Label", "Caption", "Overline", "Code"];
+        std::array<std::ui::text_role, 8> roles = [std::ui::text_role::display, std::ui::text_role::heading, std::ui::text_role::title, std::ui::text_role::body,
+            std::ui::text_role::label, std::ui::text_role::caption, std::ui::text_role::overline, std::ui::text_role::code];
+        std::ui::retained::widget_id box = shown.add(root, std::ui::retained::widget{ .look = std::string::from(look), .flow = std::ui::retained::flow::column, .gap = 14.0 });
+        for (usize which : 0..names.length()) {
+            std::ui::retained::widget_id row = shown.add(box, std::ui::retained::widget{ .flow = std::ui::retained::flow::row, .gap = 16.0 });
+            shown.add(row, GLT::editor::caption(names[which], sample_caption_width));
+            shown.add(row, std::ui::retained::widget{ .text = std::string::from(text), .text_role = std::some(roles[which]) });
+        }
+    }
+
+
+    // The sample "bars": progress bars in the look at four shares, and spinners in three sizes
+    private void build_bars(mut std::ui::retained::tree& shown, std::ui::retained::widget_id root, std::str look) {
+
+        std::array<f32, 4> shares = [0.0, 0.35, 0.7, 1.0];
+        for (f32 share : shares) {
+            std::ui::retained::widget_id row = shown.add(root, std::ui::retained::widget{ .flow = std::ui::retained::flow::row, .gap = 16.0 });
+            shown.add(row, GLT::editor::caption(std::format(f"{cast::truncate<i32>((share * 100.0).round())} %").as_str(), sample_caption_width));
+            shown.add(row, std::ui::retained::widget{
+                .kind = std::ui::retained::widget_kind::progress,
+                .look = std::string::from(look),
+                .width = std::ui::px(420.0),
+                .height = std::ui::px(10.0),
+                .amount = share,
+                .align_y = std::ui::retained::alignment::center,
+            });
+        }
+        std::ui::retained::widget_id spinners = shown.add(root, std::ui::retained::widget{ .flow = std::ui::retained::flow::row, .gap = 24.0 });
+        shown.add(spinners, GLT::editor::caption("Spinners", sample_caption_width));
+        std::array<f32, 3> sizes = [20.0, 32.0, 56.0];
+        for (f32 size : sizes) {
+            shown.add(spinners, std::ui::retained::widget{
+                .kind = std::ui::retained::widget_kind::spinner,
+                .width = std::ui::px(size),
+                .height = std::ui::px(size),
+                .align_y = std::ui::retained::alignment::center,
+            });
+        }
+    }
+
+
+    // The sample "images": the image in a box in the look in every fit, and tinted with four colours
+    private void build_images(mut std::ui::retained::tree& shown, std::ui::retained::widget_id root, std::str look, std::str image) {
+
+        std::array<std::str, 4> fit_names = ["Contain", "Cover", "Stretch", "Natural"];
+        std::array<std::ui::retained::image_fit, 4> fits = [std::ui::retained::image_fit::contain, std::ui::retained::image_fit::cover,
+            std::ui::retained::image_fit::stretch, std::ui::retained::image_fit::natural];
+        std::ui::retained::widget_id fitted = shown.add(root, std::ui::retained::widget{ .flow = std::ui::retained::flow::row, .gap = 20.0 });
+        for (usize which : 0..fits.length()) {
+            std::ui::retained::widget_id block = shown.add(fitted, std::ui::retained::widget{ .flow = std::ui::retained::flow::column, .gap = 8.0 });
+            shown.add(block, GLT::editor::caption(fit_names[which], 0.0));
+            // the box cuts off what an image larger than it reaches out by (cover, natural)
+            std::ui::retained::widget_id box = shown.add(block, std::ui::retained::widget{
+                .look = std::string::from(look),
+                .padding = std::ui::retained::edges::all(0.0),
+                .width = std::ui::px(200.0),
+                .height = std::ui::px(120.0),
+                .clip = true,
+            });
+            shown.add(box, std::ui::retained::widget{
+                .image = std::string::from(image),
+                .image_fit = fits[which],
+                .image_place = std::ui::retained::image_place::behind,
+                .width = std::ui::fill(1.0),
+                .height = std::ui::fill(1.0),
+                .align_x = std::ui::retained::alignment::stretch,
+                .align_y = std::ui::retained::alignment::stretch,
+            });
+        }
+        std::array<std::str, 4> tint_names = ["As it is", "Primary", "Text muted", "Danger"];
+        std::array<std::ui::retained::ink, 4> tints = [std::ui::retained::ink{}, std::ui::retained::ink::of(std::ui::retained::color_role::primary),
+            std::ui::retained::ink::of(std::ui::retained::color_role::text_muted), std::ui::retained::ink::of(std::ui::retained::color_role::danger)];
+        std::ui::retained::widget_id tinted = shown.add(root, std::ui::retained::widget{ .flow = std::ui::retained::flow::row, .gap = 20.0 });
+        for (usize which : 0..tints.length()) {
+            std::ui::retained::widget_id block = shown.add(tinted, std::ui::retained::widget{ .flow = std::ui::retained::flow::column, .gap = 8.0 });
+            shown.add(block, GLT::editor::caption(tint_names[which], 0.0));
+            shown.add(block, std::ui::retained::widget{
+                .image = std::string::from(image),
+                .image_size = std::ui::vec2{ .x = 96.0, .y = 96.0 },
+                .tint = tints[which],
+            });
+        }
+    }
+
+
+    // The sample "menu": a small screen with every standard look in it
+    private void build_menu(mut std::ui::retained::tree& shown, std::ui::retained::widget_id root, std::str text) {
+
+        std::ui::retained::widget_id card = shown.add(root, std::ui::retained::widget{
+            .look = std::string::from("card"),
+            .flow = std::ui::retained::flow::column,
+            .gap = 14.0,
+            .width = std::ui::px(440.0),
+            .align_x = std::ui::retained::alignment::center,
+        });
+        shown.add(card, std::ui::retained::widget{ .look = std::string::from("tag"), .text = std::string::from("CHAPTER 1") });
+        shown.add(card, std::ui::retained::widget{ .text = std::string::from("Storm over the harbour"), .text_role = std::some(std::ui::text_role::heading) });
+        shown.add(card, std::ui::retained::widget{
+            .text = std::string::from("A card with a tag, a heading, a text, a bar and the three standard buttons."),
+            .text_color = std::ui::retained::ink::of(std::ui::retained::color_role::text_muted),
+            .wrap = true,
+            .width = std::ui::fill(1.0),
+        });
+        shown.add(card, std::ui::retained::widget{
+            .kind = std::ui::retained::widget_kind::progress,
+            .look = std::string::from("progress"),
+            .width = std::ui::fill(1.0),
+            .height = std::ui::px(8.0),
+            .amount = 0.62,
+        });
+        std::ui::retained::widget_id buttons = shown.add(card, std::ui::retained::widget{ .flow = std::ui::retained::flow::row, .gap = 8.0 });
+        shown.add(buttons, std::ui::retained::widget{ .kind = std::ui::retained::widget_kind::button, .look = std::string::from("button.primary"),
+            .text = std::string::from(text), .action = std::string::from("play") });
+        shown.add(buttons, std::ui::retained::widget{ .kind = std::ui::retained::widget_kind::button, .look = std::string::from("button"),
+            .text = std::string::from("Options"), .action = std::string::from("options") });
+        shown.add(buttons, std::ui::retained::widget{ .kind = std::ui::retained::widget_kind::button, .look = std::string::from("button.quiet"),
+            .text = std::string::from("Quit"), .action = std::string::from("quit") });
+        std::ui::retained::widget_id panel = shown.add(root, std::ui::retained::widget{
+            .look = std::string::from("panel"),
+            .flow = std::ui::retained::flow::row,
+            .gap = 12.0,
+            .align_x = std::ui::retained::alignment::center,
+        });
+        shown.add(panel, std::ui::retained::widget{ .kind = std::ui::retained::widget_kind::spinner, .width = std::ui::px(22.0), .height = std::ui::px(22.0) });
+        shown.add(panel, std::ui::retained::widget{ .text = std::string::from("A panel with a spinner"), .align_y = std::ui::retained::alignment::center });
+    }
+
+
+    // Builds the preview's sample anew from what the document says it shows
+    private void build_sample(mut GLT::editor::state& st, mut GLT::editor::design_document& doc) {
+
+        doc.sample_stale = false;
+        std::string look = if (!doc.sample_look.is_empty()) { doc.sample_look.clone() }
+            else if (doc.picked < doc.design.looks.length()) { doc.design.looks[doc.picked].name.clone() }
+            else { std::string::from("panel") };
+        if (doc.sample == GLT::editor::design_sample::widget_file) {
+            match (GLT::ui::read_widget_file(doc.sample_file.as_str(), st.content_root)) {
+                std::ok(read) => { doc.shown = move read; },
+                std::error(why) => {
+                    doc.shown = std::ui::retained::tree::make();
+                    std::string told = if (doc.sample_file.is_empty()) { std::string::from("Choose a widget file of the project above.") }
+                        else { std::format(f"{doc.sample_file.as_str()}: {why.as_str()}") };
+                    doc.shown.add(std::ui::retained::widget_id{}, std::ui::retained::widget{
+                        .text = move told,
+                        .anchor = std::ui::rect{ .x = 0.05, .y = 0.05, .width = 0.9, .height = 0.9 },
+                    });
+                },
+            }
+            return;
+        }
+        doc.shown = std::ui::retained::tree::make();
+        std::ui::retained::widget_id root = doc.shown.add(std::ui::retained::widget_id{}, std::ui::retained::widget{
+            .name = std::string::from("sample"),
+            .flow = std::ui::retained::flow::column,
+            .gap = 22.0,
+            .padding = std::ui::retained::edges::all(40.0),
+            .width = std::ui::fill(1.0),
+            .height = std::ui::fill(1.0),
+        });
+        std::str text = if (doc.sample_text.is_empty()) { "Play" } else { doc.sample_text.as_str() };
+        u32 count = doc.sample_count.clamp(1, 12);
+        match (doc.sample) {
+            GLT::editor::design_sample::buttons => GLT::editor::build_buttons(mut doc.shown, root, look.as_str(), text, count),
+            GLT::editor::design_sample::panels => GLT::editor::build_panels(mut doc.shown, root, look.as_str(), text, count),
+            GLT::editor::design_sample::containers => GLT::editor::build_containers(mut doc.shown, root, look.as_str(), text, count),
+            GLT::editor::design_sample::texts => GLT::editor::build_texts(mut doc.shown, root, look.as_str(), text),
+            GLT::editor::design_sample::bars => GLT::editor::build_bars(mut doc.shown, root, look.as_str()),
+            GLT::editor::design_sample::images => GLT::editor::build_images(mut doc.shown, root, look.as_str(), doc.sample_image.as_str()),
+            GLT::editor::design_sample::menu => GLT::editor::build_menu(mut doc.shown, root, text),
+            GLT::editor::design_sample::widget_file => {},
+        }
+    }
+
+
+    // A box of a look in one state: its fields. True when changed
+    private bool box_fields(mut std::ui::immediate::scope& w, mut std::ui::retained::box_look& box, std::ui::palette& colors, u64 id) {
+
+        mut bool changed = false;
+        if (GLT::editor::ink_field(mut w, "Fill", mut box.fill, colors, false, std::hash_combine(id, std::hash("fill")))) { changed = true; }
+        if (GLT::editor::ink_field(mut w, "Fill, lower end", mut box.fill_end, colors, false, std::hash_combine(id, std::hash("fill end")))) { changed = true; }
+        w.tooltip("Set: a gradient from the fill at the top to this at the bottom");
+        if (GLT::editor::ink_field(mut w, "Border", mut box.border, colors, false, std::hash_combine(id, std::hash("border")))) { changed = true; }
+        if (w.drag("Border width", mut box.border_width, 0.05)) {
+            box.border_width = box.border_width.max(0.0);
+            changed = true;
+        }
+        if (w.drag("Corners", mut box.radius, 0.25)) {
+            box.radius = box.radius.max(0.0);
+            changed = true;
+        }
+        w.tooltip("The corner radius (pixels)");
+        if (w.drag("Shadow", mut box.shadow, 0.05)) {
+            box.shadow = box.shadow.min(5);
+            changed = true;
+        }
+        w.tooltip("How high it floats: 0 none, up to 5");
+        if (GLT::editor::ink_field(mut w, "Glow", mut box.glow, colors, false, std::hash_combine(id, std::hash("glow")))) { changed = true; }
+        if (w.drag("Glow size", mut box.glow_size, 0.5)) {
+            box.glow_size = box.glow_size.max(0.0);
+            changed = true;
+        }
+        if (GLT::editor::ink_field(mut w, "Text", mut box.text, colors, false, std::hash_combine(id, std::hash("text")))) { changed = true; }
+        if (w.slider("Opacity", mut box.opacity, 0.0, 1.0)) { changed = true; }
+        if (w.drag("Scale", mut box.scale, 0.002)) {
+            box.scale = box.scale.clamp(0.1, 4.0);
+            changed = true;
+        }
+        w.tooltip("How large it is drawn around its middle (1: as it is): a button that gives under the finger");
+        {
+            mut std::ui::immediate::scope moved = w.row();
+            GLT::editor::row_label(mut moved, "Offset");
+            if (moved.width(std::ui::fill(1.0)).drag("", mut box.offset.x, 0.25)) { changed = true; }
+            if (moved.width(std::ui::fill(1.0)).drag("", mut box.offset.y, 0.25)) { changed = true; }
+        }
+        return changed;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void open_design(mut GLT::editor::state& st, std::str file, std::str path) {
+
+        for (mut GLT::editor::design_document& open : st.designs.open.as_mut_span()) {
+            if (open.file.as_str() == file) {
+                open.show_request = true;
+                return;
+            }
+        }
+        mut GLT::editor::design_document doc = GLT::editor::design_document{ .file = std::string::from(file), .path = std::string::from(path) };
+        doc.design = std::ui::retained::design::standard(st.look.theme());
+        match (std::filesystem::read_text(std::filesystem::path::from(file))) {
+            std::ok(text) => { if (GLT::editor::show_text(mut doc, text.as_str())) {} },
+            std::error(_) => { doc.problem = std::string::from("it can't be read"); },
+        }
+        // what it holds as read: it changed once it differs (a file that didn't read isn't written back unless edited)
+        doc.saved = doc.design.write();
+        doc.settled = doc.saved.clone();
+        doc.accent = doc.design.theme.colors.primary;
+        doc.view.size = 1;
+        doc.view.interact = true;
+        // the first look of its own is the one picked, else the button
+        for (usize which : 0..doc.design.looks.length()) {
+            if (doc.design.looks[which].name.as_str() == "button") { doc.picked = which; }
+        }
+        for (usize which : 0..doc.design.looks.length()) {
+            if (!GLT::editor::is_standard_look(doc.design.looks[which].name.as_str())) {
+                doc.picked = which;
+                break;
+            }
+        }
+        st.designs.open.push(move doc);
+        st.designs.active = st.designs.open.length() - 1;
+    }
+
+
+    bool is_design_path(std::str path) {
+
+        return path.ends_with(std::format(f".{GLT::ui::design_extension}").as_str());
+    }
+
+
+    bool design_dirty(GLT::editor::design_document& doc) {
+
+        return doc.touched || doc.settled != doc.saved;
+    }
+
+
+    bool save_design(mut GLT::editor::state& st, usize index) {
+
+        if (index >= st.designs.open.length()) { return false; }
+        GLT::editor::settle_now(mut st.designs.open[index]);
+        std::string text = st.designs.open[index].settled.clone();
+        std::string file = st.designs.open[index].file.clone();
+        std::string path = st.designs.open[index].path.clone();
+        match (std::filesystem::write_text(std::filesystem::path::from(file.as_str()), text.as_str())) {
+            std::ok(_) => {
+                st.designs.open[index].saved = move text;
+                st.designs.open[index].problem = std::string{};
+                // the widget windows wearing it read it again at once
+                for (mut GLT::editor::widget_document& wearing : st.widgets.open.as_mut_span()) { wearing.files_at = -100.0; }
+                GLT::editor::notify(mut st, std::format(f"Saved {path.as_str()}").as_str(), false);
+                return true;
+            },
+            std::error(_) => {
+                st.designs.open[index].problem = std::string::from("it can't be written");
+                GLT::editor::notify(mut st, std::format(f"{path.as_str()} can't be written").as_str(), true);
+                return false;
+            },
+        }
+    }
+
+
+    void update_designs(mut GLT::editor::state& st) {
+
+        for (usize index : 0..st.designs.open.length()) {
+            mut GLT::editor::design_document doc = std::take(mut st.designs.open[index]);
+            if (std::take(mut doc.undo_request)) {
+                GLT::editor::settle_now(mut doc);
+                match (doc.undone_from.pop()) {
+                    std::some(text) => {
+                        doc.redone_from.push(doc.settled.clone());
+                        if (GLT::editor::show_text(mut doc, text.as_str())) {}
+                        doc.settled = move text;
+                    },
+                    std::none => {},
+                }
+            }
+            if (std::take(mut doc.redo_request)) {
+                match (doc.redone_from.pop()) {
+                    std::some(text) => {
+                        doc.undone_from.push(doc.settled.clone());
+                        if (GLT::editor::show_text(mut doc, text.as_str())) {}
+                        doc.settled = move text;
+                    },
+                    std::none => {},
+                }
+            }
+            if (st.clock - doc.files_at >= GLT::editor::interface_files_interval) {
+                doc.files_at = st.clock;
+                doc.widget_files = GLT::editor::content_files_of(st.content_root, GLT::ui::widget_extension);
+                doc.image_files = GLT::editor::content_files_of(st.content_root, "png");
+                // a widget file shown as the sample is read again: it may have been saved
+                if (doc.sample == GLT::editor::design_sample::widget_file) { doc.sample_stale = true; }
+            }
+            if (doc.sample_stale) { GLT::editor::build_sample(mut st, mut doc); }
+            st.interface_images.give(mut doc.shown);
+            st.designs.open[index] = move doc;
+        }
+    }
+
+
+    void design_editor_main(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.designs.active;
+        if (at >= st.designs.open.length()) { return; }
+        mut GLT::editor::design_document doc = std::take(mut st.designs.open[at]);
+        GLT::editor::settle(mut w, mut doc);
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        u64 id = doc.names.id;
+        {
+            std::string title = GLT::editor::interface_title(doc.path.as_str());
+            std::string about = std::format(f"Design   ·   {doc.path.as_str()}   ·   {doc.design.looks.length()} looks");
+            GLT::editor::header_asked asked = GLT::editor::interface_header(mut w, mut st, std::ui::icon::eye, title.as_str(), about.as_str(),
+                GLT::editor::design_dirty(doc), id);
+            if (asked.save) { doc.save_request = true; }
+            if (asked.undo) { doc.undo_request = true; }
+            if (asked.redo) { doc.redo_request = true; }
+        }
+        if (!doc.problem.is_empty()) {
+            std::ui::rect line = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = (22.0 * k).round() });
+            mut std::ui::painter p = w.painter();
+            p.text(std::ui::vec2{ .x = line.x, .y = line.y + 2.0 }, std::format(f"The file: {doc.problem.as_str()}").as_str(), GLT::editor::ui_text(12.5, t.danger));
+        }
+        mut bool changed = false;
+        mut bool rebuilt = false;
+        {
+            mut std::ui::immediate::scope body = w.scroll(w.available_height());
+
+            // ---- the palette ----
+            {
+                mut std::ui::immediate::scope part = body.section("Palette", true);
+                if (part.open()) {
+                    {
+                        mut std::ui::immediate::scope made = part.row();
+                        std::array<std::str, 2> modes = ["Dark", "Light"];
+                        mut usize mode = if (doc.design.theme.mode == std::ui::brightness::light) { 1 } else { 0 };
+                        if (GLT::editor::segmented(mut made, t, modes.as_span(), mut mode, std::hash_combine(id, std::hash("mode")))) {
+                            doc.design.theme.mode = if (mode == 1) { std::ui::brightness::light } else { std::ui::brightness::dark };
+                            changed = true;
+                        }
+                        std::ui::rect swatch = made.allocate(std::ui::vec2{ .x = (34.0 * k).round(), .y = (28.0 * k).round() });
+                        if (made.color_picker("accent", swatch, mut doc.accent, false, false)) {}
+                        made.tooltip("The accent a whole palette is made from");
+                        if (GLT::editor::button(mut made, t, std::ui::icon::refresh, "Make from the accent", false, std::hash_combine(id, std::hash("from accent")))) {
+                            std::ui::theme made_from = std::ui::theme::from_accent(doc.accent, doc.design.theme.mode);
+                            doc.design.theme.colors = made_from.colors;
+                            changed = true;
+                        }
+                        made.tooltip("Makes every colour below anew from the accent, dark or light: the colours changed by hand are lost");
+                    }
+                    std::array<std::ui::retained::color_role, 19> roles = GLT::editor::palette_roles();
+                    std::array<std::static_str, 19> labels = GLT::editor::palette_labels();
+                    f32 row_height = (30.0 * k).round();
+                    mut usize which = 0;
+                    while (which < roles.length()) {
+                        std::ui::rect r = part.allocate(std::ui::vec2{ .x = part.available_width(), .y = row_height });
+                        for (usize column : 0..2) {
+                            usize shown = which + column;
+                            if (shown >= roles.length()) { continue; }
+                            f32 x = r.x + cast::round<f32>(column) * (r.width * 0.5).round();
+                            std::ui::rect swatch = std::ui::rect{ .x = x, .y = r.y + (4.0 * k).round(), .width = (34.0 * k).round(), .height = row_height - (8.0 * k).round() };
+                            mut std::ui::color value = std::ui::retained::ink::of(roles[shown]).color_in(doc.design.theme.colors);
+                            {
+                                mut std::ui::immediate::scope keyed = part.id(shown);
+                                if (keyed.color_picker(labels[shown], swatch, mut value, true, false)) {
+                                    GLT::editor::set_palette_color(mut doc.design.theme.colors, roles[shown], value);
+                                    changed = true;
+                                }
+                            }
+                            mut std::ui::painter p = part.painter();
+                            p.list.push_clip(std::ui::rect{ .x = x, .y = r.y, .width = (r.width * 0.5 - 6.0).max(0.0), .height = r.height });
+                            p.text(std::ui::vec2{ .x = swatch.right() + (8.0 * k).round(), .y = r.y + ((r.height - 16.0) * 0.5).round() }, labels[shown],
+                                GLT::editor::ui_text(12.5, t.text));
+                            p.list.pop_clip();
+                        }
+                        which += 2;
+                    }
+                }
+            }
+
+            // ---- the numbers ----
+            {
+                mut std::ui::immediate::scope part = body.section("Numbers", true);
+                if (part.open()) {
+                    if (part.slider("Density", mut doc.design.theme.density, 0.7, 1.5)) { changed = true; }
+                    part.tooltip("How much room everything takes (1: as designed)");
+                    mut f32 corners = doc.design.theme.radius.medium;
+                    if (part.slider("Corners", mut corners, 0.0, 24.0)) {
+                        doc.design.theme.radius.small = corners * 0.5;
+                        doc.design.theme.radius.medium = corners;
+                        doc.design.theme.radius.large = corners * 1.5;
+                        changed = true;
+                    }
+                    mut f32 text_scale = doc.design.text_scale;
+                    if (part.slider("Text scale", mut text_scale, 0.5, 2.0)) {
+                        doc.design.set_text_scale(text_scale);
+                        changed = true;
+                    }
+                }
+            }
+
+            // ---- the looks ----
+            {
+                mut std::ui::immediate::scope part = body.section("Looks", true);
+                if (part.open()) {
+                    for (usize which : 0..doc.design.looks.length()) {
+                        std::ui::rect r = part.allocate(std::ui::vec2{ .x = part.available_width(), .y = (28.0 * k).round() });
+                        std::ui::immediate::response resp = GLT::editor::selectable_row(mut part, st, std::hash_combine(id, std::hash_combine(std::hash("look row"), cast<u64>(which))),
+                            r, doc.picked == which);
+                        mut std::ui::painter p = part.painter();
+                        std::ui::retained::look& one = doc.design.looks[which];
+                        std::ui::rect chip = std::ui::rect{ .x = r.x + (8.0 * k).round(), .y = r.y + (6.0 * k).round(), .width = (26.0 * k).round(), .height = r.height - (12.0 * k).round() };
+                        if (one.normal.fill.is_set()) { p.list.fill(chip, one.normal.fill.color_in(doc.design.theme.colors), 3.0); }
+                        if (one.normal.border.is_set()) { p.list.stroke(chip.shrunk(0.5), one.normal.border.color_in(doc.design.theme.colors), 3.0, 1.0); }
+                        p.text(std::ui::vec2{ .x = chip.right() + (10.0 * k).round(), .y = r.y + ((r.height - 16.0) * 0.5).round() }, one.name.as_str(),
+                            GLT::editor::ui_text(12.5, t.text));
+                        if (!GLT::editor::is_standard_look(one.name.as_str())) {
+                            std::str own = "own";
+                            f32 pill_width = GLT::editor::pill_width(mut p, own);
+                            GLT::editor::pill(mut p, std::ui::vec2{ .x = r.right() - pill_width - 8.0, .y = r.y + (4.0 * k).round() }, own, t.muted, t.text.with_alpha(0.06));
+                        }
+                        if (resp.clicked && doc.picked != which) {
+                            doc.picked = which;
+                            doc.state = 0;
+                            rebuilt = true;
+                        }
+                    }
+                    {
+                        mut std::ui::immediate::scope adding = part.row();
+                        adding.placeholder("A new look's name (button.danger)");
+                        if (adding.width(std::ui::px((adding.available_width() - (150.0 * k).round()).max(80.0))).input_text("", mut doc.new_look)) {}
+                        bool free_name = !doc.new_look.is_empty() && doc.design.find(doc.new_look.as_str()).is_none();
+                        if (GLT::editor::button(mut adding, t, std::ui::icon::copy, "Copy the picked", false, std::hash_combine(id, std::hash("copy look"))) && free_name
+                            && doc.picked < doc.design.looks.length()) {
+                            mut std::ui::retained::look copied = doc.design.looks[doc.picked].clone();
+                            copied.name = std::take(mut doc.new_look);
+                            doc.design.set(move copied);
+                            doc.picked = doc.design.looks.length() - 1;
+                            doc.state = 0;
+                            changed = true;
+                            rebuilt = true;
+                        }
+                        adding.tooltip("A new look that starts as the picked one, under the name typed");
+                    }
+                }
+            }
+
+            // ---- the picked look ----
+            if (doc.picked < doc.design.looks.length()) {
+                mut std::ui::retained::look edited = doc.design.looks[doc.picked].clone();
+                std::ui::palette colors = doc.design.theme.colors;
+                mut bool look_changed = false;
+                std::string heading = std::format(f"The look  {edited.name.as_str()}");
+                mut std::ui::immediate::scope part = body.section(heading.as_str(), true);
+                if (part.open()) {
+                    if (part.choice("Text role", mut edited.text_role)) { look_changed = true; }
+                    if (part.drag("Text size", mut edited.text_size, 0.25)) {
+                        edited.text_size = edited.text_size.max(0.0);
+                        look_changed = true;
+                    }
+                    part.tooltip("Pixels; 0: the role's size");
+                    if (GLT::editor::edges_field(mut part, "Padding", mut edited.padding, std::hash_combine(id, std::hash("look padding")))) { look_changed = true; }
+                    if (part.drag("Gap", mut edited.gap, 0.25)) {
+                        edited.gap = edited.gap.max(0.0);
+                        look_changed = true;
+                    }
+                    part.tooltip("The room between the children of a widget in this look (pixels)");
+                    {
+                        mut std::ui::immediate::scope least = part.row();
+                        GLT::editor::row_label(mut least, "At least");
+                        if (least.width(std::ui::fill(1.0)).drag("", mut edited.min_width, 0.5)) { look_changed = true; }
+                        if (least.width(std::ui::fill(1.0)).drag("", mut edited.min_height, 0.5)) { look_changed = true; }
+                        least.tooltip("The least width and height of a widget in this look (pixels)");
+                    }
+                    if (part.drag("Change takes", mut edited.transition, 0.005)) {
+                        edited.transition = edited.transition.clamp(0.0, 5.0);
+                        look_changed = true;
+                    }
+                    part.tooltip("Seconds from one state's box to the next");
+
+                    std::ui::styled::gap(mut part, 6.0);
+                    std::array<std::str, 5> states = ["Normal", "Hovered", "Pressed", "Focused", "Disabled"];
+                    mut usize state = doc.state.min(4);
+                    if (GLT::editor::segmented(mut part, t, states.as_span(), mut state, std::hash_combine(id, std::hash("look state")))) { doc.state = state; }
+                    if (state == 0) {
+                        if (GLT::editor::box_fields(mut part, mut edited.normal, colors, std::hash_combine(id, 0))) { look_changed = true; }
+                    } else {
+                        mut std::option<std::ui::retained::box_look> own = match (state) {
+                            1 => edited.hovered,
+                            2 => edited.pressed,
+                            3 => edited.focused,
+                            _ => edited.disabled,
+                        };
+                        mut bool has_own = own.is_some();
+                        if (part.checkbox("A box of its own in this state", mut has_own)) {
+                            // it starts as what the state shows without one: the normal box, the hovered one when pressed
+                            own = if (has_own) { std::some(if (state == 2) { edited.hovered.value_or(edited.normal) } else { edited.normal }) } else { std::none };
+                            look_changed = true;
+                        }
+                        part.tooltip("Off: the state looks like the normal box (pressed: like hovered)");
+                        match (own) {
+                            std::some(box) => {
+                                mut std::ui::retained::box_look in_state = box;
+                                if (GLT::editor::box_fields(mut part, mut in_state, colors, std::hash_combine(id, cast<u64>(state)))) {
+                                    own = std::some(in_state);
+                                    look_changed = true;
+                                }
+                            },
+                            std::none => {},
+                        }
+                        if (look_changed) {
+                            match (state) {
+                                1 => { edited.hovered = own; },
+                                2 => { edited.pressed = own; },
+                                3 => { edited.focused = own; },
+                                _ => { edited.disabled = own; },
+                            }
+                        }
+                    }
+
+                    std::ui::styled::gap(mut part, 8.0);
+                    if (GLT::editor::is_standard_look(edited.name.as_str())) {
+                        if (GLT::editor::button(mut part, t, std::ui::icon::history, "Back to the standard", false, std::hash_combine(id, std::hash("reset look")))) {
+                            mut std::ui::retained::design standard = std::ui::retained::design::standard(doc.design.theme.clone());
+                            match (standard.find(edited.name.as_str())) {
+                                std::some(as_made) => {
+                                    edited = as_made.clone();
+                                    look_changed = true;
+                                },
+                                std::none => {},
+                            }
+                        }
+                        part.tooltip("Every design has this look: this makes it what the standard design has again");
+                    } else {
+                        if (GLT::editor::button(mut part, t, std::ui::icon::trash, "Take this look out", false, std::hash_combine(id, std::hash("remove look")))) {
+                            doc.design.looks.remove(doc.picked);
+                            doc.picked = 0;
+                            doc.state = 0;
+                            changed = true;
+                            rebuilt = true;
+                            look_changed = false;
+                        }
+                    }
+                }
+                if (look_changed) {
+                    doc.design.set(move edited);
+                    changed = true;
+                }
+            }
+            std::ui::styled::gap(mut body, 24.0);
+        }
+        if (changed) {
+            doc.touched = true;
+            doc.shown.design_changed();
+        }
+        if (rebuilt) { doc.sample_stale = true; }
+        st.designs.open[at] = move doc;
+    }
+
+
+    void design_editor_preview(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.designs.active;
+        if (at >= st.designs.open.length()) { return; }
+        mut GLT::editor::design_document doc = std::take(mut st.designs.open[at]);
+        GLT::editor::settle(mut w, mut doc);
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        u64 id = doc.names.id;
+
+        // what the preview shows, and on what
+        {
+            mut std::ui::immediate::scope what = w.row();
+            std::array<std::str, 8> samples = ["Buttons", "Panels", "Rows, columns, grids", "Texts", "Bars and spinners", "Images", "A small menu", "A widget file"];
+            std::array<GLT::editor::design_sample, 8> sample_values = [GLT::editor::design_sample::buttons, GLT::editor::design_sample::panels,
+                GLT::editor::design_sample::containers, GLT::editor::design_sample::texts, GLT::editor::design_sample::bars, GLT::editor::design_sample::images,
+                GLT::editor::design_sample::menu, GLT::editor::design_sample::widget_file];
+            mut usize sample = 0;
+            for (usize listed : 0..sample_values.length()) {
+                if (sample_values[listed] == doc.sample) { sample = listed; }
+            }
+            if (what.width(std::ui::px((190.0 * k).round())).combo("", mut sample, samples.as_span())) {
+                doc.sample = sample_values[sample];
+                doc.sample_stale = true;
+            }
+            what.tooltip("What the design is shown on");
+            bool wears_look = doc.sample != GLT::editor::design_sample::menu && doc.sample != GLT::editor::design_sample::widget_file;
+            if (wears_look) {
+                mut std::darray<std::string> looks = default;
+                for (std::ui::retained::look& one : doc.design.looks) { looks.push(one.name.clone()); }
+                {
+                    mut std::ui::immediate::scope sized = what.width(std::ui::px((180.0 * k).round()));
+                    if (GLT::editor::name_field(mut sized, "", mut doc.sample_look, looks.as_span(), "The picked look", std::hash_combine(id, std::hash("sample look")))) {
+                        doc.sample_stale = true;
+                    }
+                }
+                what.tooltip("The look the sample's parts wear");
+            }
+            bool has_text = doc.sample != GLT::editor::design_sample::bars && doc.sample != GLT::editor::design_sample::images
+                && doc.sample != GLT::editor::design_sample::widget_file;
+            if (has_text) {
+                what.placeholder("The sample's text");
+                if (what.width(std::ui::px((150.0 * k).round())).input_text("", mut doc.sample_text)) { doc.sample_stale = true; }
+            }
+            bool counted = doc.sample == GLT::editor::design_sample::buttons || doc.sample == GLT::editor::design_sample::panels
+                || doc.sample == GLT::editor::design_sample::containers;
+            if (counted) {
+                if (what.width(std::ui::px((64.0 * k).round())).drag("", mut doc.sample_count, 0.05)) {
+                    doc.sample_count = doc.sample_count.clamp(1, 12);
+                    doc.sample_stale = true;
+                }
+                what.tooltip("How many parts the sample has");
+            }
+            if (doc.sample == GLT::editor::design_sample::images) {
+                mut std::darray<std::string> images = default;
+                images.push(std::string::from(GLT::ui::logo_image));
+                for (std::string& file : doc.image_files) { images.push(file.clone()); }
+                mut std::ui::immediate::scope sized = what.width(std::ui::px((220.0 * k).round()));
+                if (GLT::editor::name_field(mut sized, "", mut doc.sample_image, images.as_span(), "No image", std::hash_combine(id, std::hash("sample image")))) {
+                    doc.sample_stale = true;
+                }
+            }
+            if (doc.sample == GLT::editor::design_sample::widget_file) {
+                mut std::ui::immediate::scope sized = what.width(std::ui::px((260.0 * k).round()));
+                if (GLT::editor::name_field(mut sized, "", mut doc.sample_file, doc.widget_files.as_span(), "Choose a widget file", std::hash_combine(id, std::hash("sample file")))) {
+                    doc.sample_stale = true;
+                }
+            }
+        }
+        {
+            mut std::ui::immediate::scope tools = w.row();
+            if (GLT::editor::view_settings(mut tools, mut st, mut doc.view, false, std::hash_combine(id, std::hash("design view")))) {}
+        }
+        std::ui::styled::gap(mut w, 4.0);
+        doc.view.interact = true;
+        GLT::editor::interface_canvas(mut w, mut st, mut doc.shown, doc.design, mut doc.view, std::hash_combine(id, std::hash("design canvas")));
+        // what its buttons say is of no use here
+        doc.shown.take_events();
+        st.designs.open[at] = move doc;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+}

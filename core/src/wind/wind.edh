@@ -1,0 +1,228 @@
+
+import std;
+import inspect::marks;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The wind of a world: one wind that everything asks the same way (the ocean, what the wind pushes, rain, particles,
+// sound), whatever works it out. Roadmap: docs/roadmap/wind.md.
+//
+// A world's wind is the resource GLT::wind::state. Two questions are asked of it:
+//     prevailing(w, height)    the large, slow wind: for what must not follow gusts (a sea's waves, the clouds' drift)
+//     at(w, point)             everything at a point: the prevailing wind there with its gusts
+// Both give meters per second along the world's axes; y is 0 (this wind blows level).
+//
+// The wind here is the engine's own answer, good without any plugin: a wind of one direction and speed that is faster
+// higher up (the ground slows it: a logarithmic profile over `roughness`), with gusts. Gusts are a few waves each that
+// travel with the wind and slowly change: one set makes the wind stronger and weaker, another turns it a little. A
+// wave has a whole number of crests per world tile (the material contract's WORLD_TILE), so the gusts are the same
+// one tile further and a shader can make the same ones from the same numbers.
+//
+// The gusts are worked out from the seed and the time alone: the same settings advanced by the same steps give the same
+// wind on every machine.
+//
+// Angles follow the ocean's convention: `direction` says where the wind blows to, in degrees from +x towards +z
+
+namespace GLT::wind {
+
+    // CONSTANTS =======================================================================================================
+
+    // Meters per tile of the world (the material contract's WORLD_TILE): the gusts repeat every tile
+    compile_time f64 world_tile = 4096.0;
+
+    // The height over the ground a wind's speed is given for (m), as weather stations measure it
+    compile_time f64 reference_height = 10.0;
+
+    // The lowest height over the ground the profile is read at (m): nearer the ground the wind is as it is there
+    compile_time f64 lowest_height = 0.5;
+
+    // The most the wind high up is of its speed at reference_height
+    compile_time f64 most_height_share = 2.0;
+
+    // How many waves make the gusts' strength, and how many their turning
+    compile_time usize gust_waves = 6;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // One wave of the gusts: `crests` whole crests per world tile along x and z, `share` of its set's sum (the shares
+    // of a set add up to 1), and where it is now (`turns`: 0 to 1 of a turn). A point is at
+    // tau * ((crests.x * x + crests.y * z) / world_tile - turns) on it
+    struct gust_wave {
+
+        std::math::vec2                             crests = default;
+        f32                                         share = 0.0;
+        f32                                         length = 0.0;           // m, from crest to crest
+        f64                                         turns = 0.0;
+    }
+
+    // The wind as shaders read it (material/contract.glsl's wind_field, 14 vec4): a renderer puts it into its frame's
+    // data as it is
+    @std::layout{ .no_implicit_padding = true }
+    @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
+    struct shader_field {
+
+        std::math::vec4                             flow = default;         // the wind at reference_height (x, z), gustiness, veer (rad)
+        std::math::vec4                             ground = default;       // the ground relative to the eye, roughness, 1 / ln(10 / roughness)
+        std::array<std::math::vec4, 6>              strength = default;     // the gusts' waves: crests.x, crests.y, share, turns at the eye
+        std::array<std::math::vec4, 6>              turning = default;
+    }
+
+    // RESOURCES =======================================================================================================
+
+    // A world's wind as it is now. Made and moved on by GLT::wind::update (a session calls it at the start of every
+    // pass, with the seconds its clock ran); none: the world has no wind and every question is answered with 0
+    @std::ecs::resource
+    struct state {
+
+        f64                                         direction = 0.0;        // where it blows to (rad, from +x towards +z)
+        f32                                         speed = 0.0;            // m/s at reference_height
+        f32                                         gustiness = 0.0;        // the share of the speed gusts add and take, 0 to 1
+        f32                                         veer = 0.0;             // how far gusts turn it either way (rad)
+        f32                                         ground = 0.0;           // the height the wind blows over (m)
+        f32                                         roughness = 0.03;       // m
+        f32                                         push = 1.0;             // how hard it pushes bodies (0: not at all, 1: as air does)
+        f32                                         sound = 1.0;            // how loud it is heard (0: not at all)
+        f32                                         gust_size = 0.0;        // what the waves were made for (m)
+        u32                                         seed = 0;
+        bool                                        made = false;           // whether the waves are made
+        std::array<GLT::wind::gust_wave, 6>         strength = default;     // gust_waves of each
+        std::array<GLT::wind::gust_wave, 6>         turning = default;
+    }
+
+    // A wind something sets in place of the world's settings (weather that changes it over time): while a world has
+    // this resource, GLT::wind::update takes its values and leaves the settings on the world's entity alone. Never
+    // saved; take the resource away to give the wind back to the settings
+    @std::ecs::resource
+    struct forced {
+
+        GLT::wind::settings                         wind = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers the component types of this module in `world` with core's code
+    void register_wind(mut std::ecs::world& world);
+
+    // The wind `from` describes, its gusts where they start
+    GLT::wind::state make_state(GLT::wind::settings& from);
+
+    // Moves `w` on by `seconds`, with the values of `from` from now on: the gusts travel with the wind and change.
+    // The waves are made again (and start again) when the seed or the gusts' size changed; a wind that turns or
+    // changes its speed keeps its gusts
+    void advance(mut GLT::wind::state& w, GLT::wind::settings& from, f64 seconds);
+
+    // The wind `from` describes after `seconds` (make_state and one advance)
+    GLT::wind::state state_of(GLT::wind::settings& from, f64 seconds);
+
+    // The share of its speed at reference_height the wind has at the world height `height`: 1 there, less nearer the
+    // ground (never less than at lowest_height over it), more above (at most most_height_share)
+    f32 height_share(GLT::wind::state& w, f64 height);
+
+    // The large wind at the world height `height` (m/s; y is 0): no gusts, so it changes only as slowly as whoever
+    // sets the wind changes it
+    std::math::vec3 prevailing(GLT::wind::state& w, f64 height);
+
+    // The wind at the world point `point` (m/s; y is 0): the prevailing wind at its height, stronger or weaker and
+    // turned a little by the gusts that are there now
+    std::math::vec3 at(GLT::wind::state& w, std::math::vec3<f64> point);
+
+    // The wind at each of `points` into `out` (cleared first; as many as there are points)
+    void at_points(GLT::wind::state& w, std::span<std::math::vec3<f64>> points, mut std::darray<std::math::vec3>& out);
+
+    // One pass of `world`'s wind: its state made from the world's GLT::wind::forced, else from the first
+    // GLT::wind::settings found, and moved on by `seconds` (0: the gusts stand still). Without
+    // either the world has no wind (the state goes)
+    void update(mut std::ecs::world& world, f64 seconds);
+
+    // The prevailing wind of `world` at the world height `height`; 0 when it has no wind
+    std::math::vec3 prevailing(std::ecs::world& world, f64 height);
+
+    // The wind of `world` at the world point `point`; 0 when it has no wind
+    std::math::vec3 at(std::ecs::world& world, std::math::vec3<f64> point);
+
+    // The wind at the point `local` of `e` (its own space); 0 when the world has no wind or `e` no place
+    std::math::vec3 at_entity(std::ecs::world& world, std::ecs::entity e, std::math::vec3 local);
+
+    // What `world`'s wind is made from now: GLT::wind::forced, else its settings, else a calm. What code that sets a wind
+    // starts from (change it and set it as GLT::wind::forced)
+    GLT::wind::settings settings_now(mut std::ecs::world& world);
+
+    // The wind of `world` for shaders whose positions are relative to `eye` (a camera's place in the world): the
+    // contract's wind_at gives with it what `at` gives. All 0 when the world has no wind
+    GLT::wind::shader_field shader_field_of(std::ecs::world& world, std::math::vec3<f64> eye);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // COMPONENTS ======================================================================================================
+
+    // A world's wind, on the world's own entity (the first found counts): where it blows to and how fast, how gusty it
+    // is, the ground it blows over, and how hard it pushes what can move (wind::force). Something that makes weather sets
+    // the same values through GLT::wind::forced
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.wind" }
+    @GLT::inspect::world_only
+    struct settings {
+
+        @std::ui::group{ .name = "Wind" }
+        @std::ui::unit{ .text = "deg" }
+        @std::ui::tooltip{ .text = "Where the wind blows to, from +x towards +z" }
+        f32                                         direction = 30.0;
+        @std::ui::group{ .name = "Wind" }
+        @std::ui::range{ .min = 0.0, .max = 60.0 }
+        @std::ui::unit{ .text = "m/s" }
+        @std::ui::tooltip{ .text = "The wind's speed 10 m above the ground (5: a breeze, 15: a gale, 30: a hurricane)" }
+        f32                                         speed = 6.0;
+
+        @std::ui::group{ .name = "Gusts" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "The share of its speed the wind gains and loses in gusts (0: a steady wind)" }
+        f32                                         gustiness = 0.25;
+        @std::ui::group{ .name = "Gusts" }
+        @std::ui::range{ .min = 0.0, .max = 45.0 }
+        @std::ui::unit{ .text = "deg" }
+        @std::ui::tooltip{ .text = "How far gusts turn the wind to either side" }
+        f32                                         veer = 8.0;
+        @std::ui::group{ .name = "Gusts" }
+        @std::ui::range{ .min = 10.0, .max = 1000.0 }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "The size of the largest gusts; smaller ones ride on them" }
+        f32                                         gust_size = 120.0;
+        @std::ui::group{ .name = "Gusts" }
+        @std::ui::tooltip{ .text = "Another seed gives other gusts from the same wind" }
+        u32                                         seed = 1;
+
+        @std::ui::group{ .name = "Ground" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "The height of the ground or the sea the wind blows over: the wind is slower near it" }
+        f32                                         ground = 0.0;
+        @std::ui::group{ .name = "Ground" }
+        @std::ui::range{ .min = 0.0001, .max = 2.0 }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How rough the ground is: 0.0002 open sea, 0.03 grass, 0.5 woods and towns. Rougher ground slows the wind near it more" }
+        f32                                         roughness = 0.03;
+
+        @std::ui::group{ .name = "Bodies" }
+        @std::ui::range{ .min = 0.0, .max = 4.0 }
+        @std::ui::tooltip{ .text = "How hard the wind pushes what can move (0: not at all, 1: as real air does)" }
+        f32                                         push = 1.0;
+
+        @std::ui::group{ .name = "Sound" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How loud the wind is heard while the game runs: it rises and howls with the wind at the camera, gusts included (0: not at all)" }
+        f32                                         sound = 1.0;
+
+        @std::ui::group{ .name = "View" }
+        @std::ui::label{ .text = "Show arrows" }
+        @std::ui::tooltip{ .text = "Draws the wind as arrows around what the camera looks at: longer is stronger, orange is a gust, blue a lull" }
+        bool                                        show = false;
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

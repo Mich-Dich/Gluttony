@@ -268,6 +268,11 @@ namespace GLT::editor {
                 if (view.menu_item(if (std::trace::enabled()) { std::ui::icon::stop } else { std::ui::icon::play },
                     record_label, record_keys.as_str())) { GLT::editor::request(mut st,
                     GLT::editor::action::toggle_recording); }
+                std::string spike_keys = GLT::editor::shortcut_of(st, GLT::editor::action::catch_spikes);
+                if (view.menu_item(if (st.spikes.is_some()) { std::ui::icon::stop } else { std::ui::icon::bolt },
+                    if (st.spikes.is_some()) { "Stop catching spikes" } else { "Catch spikes" }, spike_keys.as_str())) {
+                    GLT::editor::request(mut st, GLT::editor::action::catch_spikes);
+                }
             }
             {
                 mut std::ui::immediate::scope window_menu = row.menu("Window");

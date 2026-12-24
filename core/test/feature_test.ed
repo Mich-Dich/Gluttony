@@ -1,0 +1,209 @@
+import std;
+import platform::window_types;
+import render::material;
+import render::feature;
+import render::feature_host;
+
+
+
+// Render features without a renderer, on a software device (lavapipe): the registry keeps its sources in order, a
+// feature is made and dropped with its source, its passes fill a flat texture, a volume, a cube and a mip, one reads
+// what another wrote, a texture made once keeps what it holds, what is published is found under its name (black before),
+// a pass that doesn't compile is left out and a texture nobody asks for goes. `edaxc test feature_test` runs it
+
+namespace rg = std::graphics::graph;
+namespace vk = std::graphics::vulkan;
+
+// What the test's feature does this frame, and how often its functions ran 
+static std::atomic<i32> made = default;
+static std::atomic<i32> dropped = default;
+static std::atomic<bool> without_extra = default;
+static std::atomic<i32> table_passes = default;
+
+struct fill_parameters {
+
+    std::math::vec4 color = default;
+}
+
+
+// Fills a table once, then a volume from it with this frame's colour, a cube, and the table's second mip
+class test_feature : GLT::render::feature {
+
+    void extract(mut GLT::render::feature_extract& ctx) mut override {
+
+        if (ctx.first) { firsts += 1; }
+        eye = ctx.eye;
+    }
+
+
+    void prepare(mut GLT::render::frame_builder& frame) mut override {
+
+        GLT::render::feature_texture table = frame.texture(GLT::render::feature_texture_desc{ .name = std::string::from("table"),
+            .format = rg::pixel_format::rgba32_float, .width = 8, .height = 8, .mips = 2 });
+        if (frame.is_new(table)) {
+            table_passes.fetch_wrapping_add(1, std::memory_order::relaxed);
+            frame.compute(GLT::render::feature_pass{ .name = "test table",
+                .code = "layout(local_size_x = 8, local_size_y = 8) in;\nvoid main() {\n    imageStore(target, ivec2(gl_GlobalInvocationID.xy), vec4(vec2(gl_GlobalInvocationID.xy), frame.clock.z, 1.0));\n}\n",
+                .outputs = std::darray<GLT::render::feature_output>::from([GLT::render::feature_output{ .name = "target", .texture = table }]) });
+            frame.compute(GLT::render::feature_pass{ .name = "test mip",
+                .code = "layout(local_size_x = 4, local_size_y = 4) in;\nvoid main() {\n    imageStore(target, ivec2(gl_GlobalInvocationID.xy), vec4(7.0));\n}\n",
+                .outputs = std::darray<GLT::render::feature_output>::from([GLT::render::feature_output{ .name = "target", .texture = table, .mip = 1 }]) });
+        }
+        GLT::render::feature_texture volume = frame.texture(GLT::render::feature_texture_desc{ .name = std::string::from("volume"),
+            .format = rg::pixel_format::rgba32_float, .shape = rg::texture_shape::volume, .width = 4, .height = 4, .depth = 4 });
+        fill_parameters p = fill_parameters{ .color = std::math::vec4::make(0.5, 0.25, frame.frame().clock.z, 2.0) };
+        frame.compute(GLT::render::feature_pass{ .name = "test volume",
+            .shared = "float twice(float x) { return 2.0 * x; }\n",
+            .code = "layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;\nvoid main() {\n    ivec3 at = ivec3(gl_GlobalInvocationID);\n    imageStore(target, at, vec4(texelFetch(table, ivec2(at.x, 3), 0).x + float(at.z) * 10.0, twice(params.color.x), params.color.z, textureLod(table, vec2(0.5), 1.0).x));\n}\n",
+            .parameters_glsl = "    vec4 color;",
+            .parameters = GLT::render::parameter_bytes(p),
+            .inputs = std::darray<GLT::render::feature_input>::from([GLT::render::feature_input{ .name = "table", .texture = table }]),
+            .outputs = std::darray<GLT::render::feature_output>::from([GLT::render::feature_output{ .name = "target", .texture = volume }]) });
+        frame.publish("test:volume", volume);
+        frame.publish("test:table", table);
+        // (its code is wrong on purpose)
+        frame.compute(GLT::render::feature_pass{ .name = "test mistake", .code = "layout(local_size_x = 1) in;\nvoid main() { nonsense(); }\n",
+            .outputs = std::darray<GLT::render::feature_output>::from([GLT::render::feature_output{ .name = "target", .texture = volume }]) });
+        if (!without_extra.load(std::memory_order::relaxed)) {
+            GLT::render::feature_texture sky = frame.texture(GLT::render::feature_texture_desc{ .name = std::string::from("cube"),
+                .shape = rg::texture_shape::cube, .width = 4, .height = 4, .mips = 2 });
+            frame.compute(GLT::render::feature_pass{ .name = "test cube",
+                .code = "layout(local_size_x = 4, local_size_y = 4) in;\nvoid main() {\n    imageStore(target, ivec3(gl_GlobalInvocationID), vec4(float(gl_GlobalInvocationID.z)));\n}\n",
+                .outputs = std::darray<GLT::render::feature_output>::from([GLT::render::feature_output{ .name = "target", .texture = sky }]),
+                .groups_z = 6 });
+            frame.publish("test:cube", sky);
+        }
+    }
+
+
+    ~test_feature() { dropped.fetch_wrapping_add(1, std::memory_order::relaxed); }
+
+    i32                                             firsts = 0;
+    std::math::vec3<f64>                            eye = default;
+}
+
+
+std::unique_ptr<GLT::render::feature> make_test_feature() {
+
+    made.fetch_wrapping_add(1, std::memory_order::relaxed);
+    return std::unique_ptr<test_feature>::make(test_feature{});
+}
+
+
+GLT::render::feature_source source_of(std::str name, i32 order) {
+
+    return GLT::render::feature_source{ .name = std::string::from(name), .order = order,
+        .publishes = std::darray<GLT::render::feature_publication>::from([
+            GLT::render::feature_publication{ .name = std::string::from("test:volume"), .shape = rg::texture_shape::volume },
+            GLT::render::feature_publication{ .name = std::string::from("test:table") },
+            GLT::render::feature_publication{ .name = std::string::from("test:cube"), .shape = rg::texture_shape::cube },
+        ]),
+        .make = make_test_feature };
+}
+
+
+// The texels (rgba32f) of a level of the published image `t` of the host's, read back: copied through a second host
+// feature would hide mistakes, so a buffer it is
+std::darray<f32> texels_of(vk::device<GLT::platform::vulkan>& gpu, u64 image, u32 width, u32 height, u32 depth, u32 mip) {
+
+    u64 bytes = cast<u64>(width) * cast<u64>(height) * cast<u64>(depth) * 16;
+    vk::buffer<GLT::platform::vulkan> readback = vk::buffer<GLT::platform::vulkan>::make(gpu, vk::buffer_desc{ .size = bytes,
+        .usage = vk::VK_BUFFER_USAGE_TRANSFER_DST_BIT, .memory = vk::memory_usage::readback, .name = "test read back" }).expect("a buffer");
+    mut vk::frames<GLT::platform::vulkan> frames = vk::frames<GLT::platform::vulkan>::make(gpu, 1).expect("frames");
+    vk::frame f = frames.begin();
+    vk::VkImageSubresourceRange all = vk::VkImageSubresourceRange{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .baseMipLevel = mip, .levelCount = 1, .layerCount = 1 };
+    vk::image_barrier(gpu.vk(), f.commands, image, all, vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, vk::VK_ACCESS_2_MEMORY_WRITE_BIT, vk::VK_PIPELINE_STAGE_2_COPY_BIT, vk::VK_ACCESS_2_TRANSFER_READ_BIT);
+    vk::VkBufferImageCopy region = vk::VkBufferImageCopy{
+        .imageSubresource = vk::VkImageSubresourceLayers{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = mip, .layerCount = 1 },
+        .imageExtent = vk::VkExtent3D{ .width = width, .height = height, .depth = depth },
+    };
+    unsafe { gpu.vk().vkCmdCopyImageToBuffer(f.commands, image, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.handle(), 1, std::raw::address_of(region)); }
+    vk::image_barrier(gpu.vk(), f.commands, image, all, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        vk::VK_PIPELINE_STAGE_2_COPY_BIT, vk::VK_ACCESS_2_TRANSFER_READ_BIT, vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, vk::VK_ACCESS_2_MEMORY_READ_BIT);
+    frames.end(f).expect("submit");
+    frames.wait_all();
+    return readback.read<f32>(0, cast::truncate<usize>(bytes / 4));
+}
+
+
+i32 main() {
+
+    vk::device<GLT::platform::vulkan> gpu = vk::device<GLT::platform::vulkan>::make(vk::device_options{
+        .application = "render features test", .validation = true, .prefer = vk::gpu_preference::software }).expect("a Vulkan device");
+
+    // the sources stay sorted; one of a known name takes its place
+    mut GLT::render::feature_registry registry = GLT::render::feature_registry{};
+    registry.add(source_of("b", 5));
+    registry.add(source_of("a", 5));
+    registry.add(source_of("late", 9));
+    registry.add(source_of("early", -1));
+    run_time check (registry.sources().length() == 4 && registry.sources()[0].name.as_str() == "early" && registry.sources()[1].name.as_str() == "a"
+        && registry.sources()[3].name.as_str() == "late") else "by order, then by name";
+    u64 before = registry.sources()[1].serial;
+    registry.add(source_of("a", 5));
+    run_time check (registry.sources().length() == 4 && registry.sources()[1].serial != before) else "registered again: another serial";
+    std::array<std::str, 4> all = ["a", "b", "late", "early"];
+    for (std::str name : all) { registry.remove(name); }
+    run_time check (registry.sources().is_empty()) else "taken away";
+
+    mut std::ecs::world world = std::ecs::world::make();
+    mut GLT::render::material_library materials = GLT::render::material_library::make();
+    mut GLT::render::feature_host host = GLT::render::feature_host::make();
+    mut vk::frames<GLT::platform::vulkan> frames = vk::frames<GLT::platform::vulkan>::make(gpu, 2).expect("frames");
+    mut f32 number = 0.0;
+
+    // without a source nothing is made, not even on the device
+    host.extract(mut world, mut registry, mut materials, std::math::vec3<f64>::make(0.0, 0.0, 0.0), 0.016, true);
+    run_time check (host.is_empty() && host.find("test:volume").is_none() && host.textures().is_empty()) else "nothing without a source";
+
+    registry.add(source_of("test", 0));
+    for (u32 i : 0..5) {
+        host.extract(mut world, mut registry, mut materials, std::math::vec3<f64>::make(1.0, 2.0, 3.0), 0.016, i == 0);
+        number += 1.0;
+        vk::frame f = frames.begin();
+        host.record(gpu, f.commands, f.slot, GLT::render::feature_frame{ .clock = std::math::vec4::make(number, 0.016, number, 0.0) }).expect("recorded");
+        frames.end(f).expect("submit");
+    }
+    frames.wait_all();
+    run_time check (made.load(std::memory_order::relaxed) == 1 && dropped.load(std::memory_order::relaxed) == 0) else f"one feature for one source ({made.load(std::memory_order::relaxed)})";
+    run_time check (table_passes.load(std::memory_order::relaxed) == 1) else f"the table is filled once ({table_passes.load(std::memory_order::relaxed)})";
+    run_time check (host.textures().length() == 3) else "a table, a volume, a cube";
+    GLT::render::published_texture volume = host.find("test:volume").expect("published");
+    run_time check (volume.shape == rg::texture_shape::volume && volume.depth == 4 && volume.generation != 0) else "the volume under its name";
+    run_time check (host.find("test:cube").expect("published").shape == rg::texture_shape::cube) else "and the cube";
+    run_time check (host.find("test:other").is_none()) else "nothing under a name no source has";
+    std::shared_ptr<GLT::render::texture_data> named = materials.find_texture("test:volume", GLT::render::texture_usage::linear);
+    run_time check ((*named).name() == "test:volume") else "materials can name it";
+    std::darray<f32> table = texels_of(gpu, host.image_of("test:table"), 8, 8, 1, 0);
+    run_time check (table[(3 * 8 + 5) * 4] == 5.0 && table[(3 * 8 + 5) * 4 + 1] == 3.0 && table[2] == 1.0) else "the table from its first frame";
+    run_time check (texels_of(gpu, host.image_of("test:table"), 4, 4, 1, 1)[0] == 7.0) else "its second mip";
+    std::darray<f32> cells = texels_of(gpu, host.image_of("test:volume"), 4, 4, 4, 0);
+    usize at = (2 * 16 + 1 * 4 + 3) * 4;
+    run_time check (cells[at] == 23.0 && cells[at + 1] == 1.0 && cells[at + 2] == 5.0 && cells[at + 3] == 7.0)
+        else f"the volume from the table, the parameters and this frame ({cells[at]}, {cells[at + 1]}, {cells[at + 2]}, {cells[at + 3]})";
+
+    // a texture nobody asks for goes after a while, and its name shows black again
+    without_extra.store(true, std::memory_order::relaxed);
+    for (u32 i : 0..12) {
+        host.extract(mut world, mut registry, mut materials, std::math::vec3<f64>::make(1.0, 2.0, 3.0), 0.016, false);
+        vk::frame f = frames.begin();
+        host.record(gpu, f.commands, f.slot, GLT::render::feature_frame{}).expect("recorded");
+        frames.end(f).expect("submit");
+    }
+    run_time check (host.textures().length() == 2 && host.find("test:cube").expect("black").generation == 0) else "what nobody asks for goes";
+
+    // the source registered again (its plugin reloaded): a new feature, the old one gone; taken away: none
+    registry.add(source_of("test", 0));
+    host.extract(mut world, mut registry, mut materials, std::math::vec3<f64>::make(1.0, 2.0, 3.0), 0.016, false);
+    run_time check (made.load(std::memory_order::relaxed) == 2 && dropped.load(std::memory_order::relaxed) == 1) else f"made again ({made.load(std::memory_order::relaxed)}, {dropped.load(std::memory_order::relaxed)})";
+    registry.remove("test");
+    host.extract(mut world, mut registry, mut materials, std::math::vec3<f64>::make(1.0, 2.0, 3.0), 0.016, false);
+    run_time check (dropped.load(std::memory_order::relaxed) == 2 && host.is_empty() && host.textures().is_empty()) else "and gone with its source, its textures too";
+    run_time check (host.find("test:volume").expect("black").generation == 0 && host.find("test:volume").expect("black").shape == rg::texture_shape::volume)
+        else "a material that names it still reads a black volume";
+    frames.wait_all();
+    run_time check (gpu.validation_messages() == 0) else f"{gpu.validation_messages()} messages of the validation layer";
+    std::println("render features: all checks passed");
+    return 0;
+}
