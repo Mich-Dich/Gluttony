@@ -20,6 +20,9 @@ namespace build {
             .root = "src/plugin.ed",
             .modules = "src"
         });
+        // every file optimized, debug builds included; to step through one file in a debugger,
+        // give it `@std::optimize{ .level = std::build::optimization::none };`
+        graph.optimize_files(sky, "src/**/*.ed", std::build::optimization::speed);
         graph.import_modules(sky, core, "engine");
         graph.link(sky, graph.target_of(core, "engine"));           // its code and state: in the engine, the program that loads it
         // what a game imports as `sky::...` (to set the time, to change the weather)
@@ -47,9 +50,6 @@ namespace build {
             graph.import_modules(pictures, core, "engine");
             graph.import_modules(pictures, raster, "forward_plus");
             graph.import_modules(pictures, tracer, "path_tracer");
-            std::build::target looks = graph.add_executable(std::build::edax_target{ .name = "life_look", .root = "test/life_look.ed", .modules = "src" });
-            graph.import_modules(looks, core, "engine");
-            graph.import_modules(looks, raster, "forward_plus");
         }
 
         // built on its own: next to the project's game code (../../build/plugin from <project>/plugin/realistic_sky); in

@@ -54,6 +54,11 @@ namespace GLT::editor {
         if (extension == "genum") { return GLT::editor::icon::enum_big; }
         if (extension == "gaction") { return GLT::editor::icon::input_action_big; }
         if (extension == "gmapping") { return GLT::editor::icon::input_mapping_big; }
+        if (extension == "ganimgraph") { return GLT::editor::icon::animation_graph_big; }
+        if (extension == "ganim") { return GLT::editor::icon::animation_big; }
+        if (extension == "gskel") { return GLT::editor::icon::skeleton_big; }
+        if (extension == "gblendspace") { return GLT::editor::icon::blend_space_big; }
+        if (extension == "gbonemap") { return GLT::editor::icon::bone_map_big; }
         return match (kind) {
             GLT::editor::asset_kind::folder => GLT::editor::icon::folder_big,
             GLT::editor::asset_kind::world => GLT::editor::icon::world_big,
@@ -68,6 +73,7 @@ namespace GLT::editor {
             GLT::editor::asset_kind::config => GLT::editor::icon::config_big,
             GLT::editor::asset_kind::other => GLT::editor::icon::file_big,
             GLT::editor::asset_kind::prefab => GLT::editor::icon::prefab_big,
+            GLT::editor::asset_kind::animation => GLT::editor::icon::animation_big,
         };
     }
 
@@ -1162,6 +1168,26 @@ namespace GLT::editor {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
+    bool open_asset(mut GLT::editor::state& st, std::str path) {
+
+        std::string rel = st.content.relative(path);
+        if (path.ends_with(".gmat") || path.ends_with(".gminst")) { GLT::editor::open_material(mut st, rel.as_str()); }
+        else if (path.ends_with(".gmesh")) { GLT::editor::open_mesh(mut st, rel.as_str()); }
+        else if (path.ends_with(".gpmesh") || GLT::procmesh::is_graph_path(path)) { GLT::editor::open_procmesh(mut st, rel.as_str()); }
+        else if (path.ends_with(".world")) { st.world.open_request = std::string::from(path); }
+        else if (path.ends_with(".gprefab")) { st.prefab_open = move rel; }
+        else if (path.ends_with(".genum")) { GLT::editor::open_enum(mut st, path, rel.as_str()); }
+        else if (GLT::editor::is_input_path(path)) { GLT::editor::open_input(mut st, path, rel.as_str()); }
+        else if (GLT::editor::opens_in_graph_editor(path)) { GLT::editor::open_graph(mut st, path, rel.as_str()); }
+        else if (GLT::editor::opens_in_animation_editor(path)) { GLT::editor::open_animation(mut st, path, rel.as_str()); }
+        else if (GLT::editor::is_bone_map_path(path)) { GLT::editor::open_bone_map(mut st, path, rel.as_str()); }
+        else if (GLT::editor::is_widget_path(path)) { GLT::editor::open_widget(mut st, path, rel.as_str()); }
+        else if (GLT::editor::is_design_path(path)) { GLT::editor::open_design(mut st, path, rel.as_str()); }
+        else { return false; }
+        return true;
+    }
+
+
     void content_panel(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, GLT::editor::icon_set& icons,
         mut std::asset::registry& assets, GLT::asset::template_registry& templates) {
 
@@ -1244,7 +1270,12 @@ namespace GLT::editor {
                         std::string path = std::string::from(st.content.items[i].path.as_str());
                         GLT::editor::asset_kind kind = st.content.items[i].kind;
                         bool is_folder = kind == GLT::editor::asset_kind::folder;
-                        if (resp.state.hovered) { on_cell = true; }
+                        if (resp.state.hovered) {
+                            on_cell = true;
+                            std::filesystem::path named = std::filesystem::path::from(path.as_str());
+                            std::static_str what = GLT::editor::type_of_file(named.extension());
+                            grid.tooltip(if (what == "") { std::string::from(named.file_name()) } else { std::format(f"{named.file_name()} · {what}") }.as_str());
+                        }
                         if (st.content.selected.as_str() == path.as_str()) { selected_cell = cell; }
 
                         // pressed: it may be dragged onto a folder; dragged over a folder: it goes in when let go
@@ -1361,46 +1392,15 @@ namespace GLT::editor {
                         std::string path = std::string::from(st.content.items[i].path.as_str());
                         GLT::editor::asset_kind kind = st.content.items[i].kind;
                         std::string rel = st.content.relative(path.as_str());
-                        bool asset_file = path.as_str().ends_with(".gmat") || path.as_str().ends_with(".gminst")
-                            || path.as_str().ends_with(".gtex") || path.as_str().ends_with(".gmesh")
-                            || path.as_str().ends_with(".gpmesh") || GLT::procmesh::is_graph_path(path.as_str()) || path.as_str().ends_with(".genum")
-                            || GLT::editor::opens_in_graph_editor(path.as_str()) || GLT::editor::opens_in_animation_editor(path.as_str())
-                            || GLT::editor::is_bone_map_path(path.as_str())
-                            || GLT::editor::is_input_path(path.as_str())
-                            || GLT::editor::is_interface_file(path.as_str());
                         if (kind == GLT::editor::asset_kind::folder) {
                             open = std::some(std::filesystem::path::from(path.as_str()));
-                        } else if (path.as_str().ends_with(".gmat") || path.as_str().ends_with(".gminst")) {
-                            GLT::editor::open_material(mut st, rel.as_str());
-                        } else if (path.as_str().ends_with(".gmesh")) {
-                            GLT::editor::open_mesh(mut st, rel.as_str());
-                        } else if (path.as_str().ends_with(".gpmesh") || GLT::procmesh::is_graph_path(path.as_str())) {
-                            GLT::editor::open_procmesh(mut st, rel.as_str());
-                        } else if (path.as_str().ends_with(".world")) {
-                            st.world.open_request = path.clone();
-                        } else if (path.as_str().ends_with(".gprefab")) {
-                            st.prefab_open = rel.clone();
-                        } else if (path.as_str().ends_with(".genum")) {
-                            GLT::editor::open_enum(mut st, path.as_str(), rel.as_str());
-                        } else if (GLT::editor::is_input_path(path.as_str())) {
-                            GLT::editor::open_input(mut st, path.as_str(), rel.as_str());
-                        } else if (GLT::editor::opens_in_graph_editor(path.as_str())) {
-                            GLT::editor::open_graph(mut st, path.as_str(), rel.as_str());
-                        } else if (GLT::editor::opens_in_animation_editor(path.as_str())) {
-                            GLT::editor::open_animation(mut st, path.as_str(), rel.as_str());
-                        } else if (GLT::editor::is_bone_map_path(path.as_str())) {
-                            GLT::editor::open_bone_map(mut st, path.as_str(), rel.as_str());
-                        } else if (GLT::editor::is_widget_path(path.as_str())) {
-                            GLT::editor::open_widget(mut st, path.as_str(), rel.as_str());
-                        } else if (GLT::editor::is_design_path(path.as_str())) {
-                            GLT::editor::open_design(mut st, path.as_str(), rel.as_str());
-                        } else if (!asset_file) {
+                        } else if (!GLT::editor::open_asset(mut st, path.as_str())) {
                             std::darray<std::asset::import_choice> ways =
                                 assets.imports_for(std::filesystem::path::from(path.as_str()));
                             if (!ways.is_empty()) {
                                 st.content.selected = path.clone();
                                 import_now = std::some(ways[0].kind.clone());
-                            }
+                            } else { GLT::editor::notify(mut st, std::format(f"Nothing in the editor opens {rel.as_str()}").as_str(), false); }
                         }
                     },
                     std::none => {},

@@ -66,6 +66,11 @@ namespace GLT::editor {
             GLT::editor::icon::prefab => "prefab.png",
             GLT::editor::icon::input_action_big => "input_action_big.png",
             GLT::editor::icon::input_mapping_big => "input_mapping_big.png",
+            GLT::editor::icon::animation_graph_big => "animation_graph_big.png",
+            GLT::editor::icon::animation_big => "animation_big.png",
+            GLT::editor::icon::skeleton_big => "skeleton_big.png",
+            GLT::editor::icon::blend_space_big => "blend_space_big.png",
+            GLT::editor::icon::bone_map_big => "bone_map_big.png",
             GLT::editor::icon::count => "",
         };
     }
@@ -79,7 +84,7 @@ namespace GLT::editor {
         mut GLT::editor::icon_images out = default;
         mut std::string missing = default;
         // in the enum's order: pictures[i] is icon i
-        std::array<GLT::editor::icon, 39> all = [
+        std::array<GLT::editor::icon, 44> all = [
             GLT::editor::icon::translate, GLT::editor::icon::rotate, GLT::editor::icon::scale,
             GLT::editor::icon::folder,
             GLT::editor::icon::folder_open, GLT::editor::icon::folder_big, GLT::editor::icon::file_big,
@@ -93,6 +98,8 @@ namespace GLT::editor {
             GLT::editor::icon::region_big, GLT::editor::icon::shader_big, GLT::editor::icon::config_big,
             GLT::editor::icon::material_instance_big, GLT::editor::icon::procmesh, GLT::editor::icon::terrain,
             GLT::editor::icon::prefab, GLT::editor::icon::input_action_big, GLT::editor::icon::input_mapping_big,
+            GLT::editor::icon::animation_graph_big, GLT::editor::icon::animation_big, GLT::editor::icon::skeleton_big,
+            GLT::editor::icon::blend_space_big, GLT::editor::icon::bone_map_big,
         ];
         for (GLT::editor::icon which : all) {
             std::static_str name = GLT::editor::file_of(which);

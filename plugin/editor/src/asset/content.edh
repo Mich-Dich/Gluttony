@@ -30,6 +30,7 @@ namespace GLT::editor {
         config,                             // .cfg, .edp, .layout, .json, .toml
         other,
         prefab,                             // .gprefab: a tree of entities placed as linked instances
+        animation,                          // .ganimgraph, .gblendspace, .gbonemap, .ganim (clips), .gskel (a skeleton)
     }
 
 
@@ -256,10 +257,10 @@ namespace GLT::editor {
     // FUNCTION DECLARATION ============================================================================================
 
     // The kinds of files, in the order the view settings list them (folders aren't one: they are always shown)
-    compile_time std::array<GLT::editor::asset_kind, 12> file_kinds = [
+    compile_time std::array<GLT::editor::asset_kind, 13> file_kinds = [
         GLT::editor::asset_kind::world, GLT::editor::asset_kind::region, GLT::editor::asset_kind::prefab, GLT::editor::asset_kind::mesh,
         GLT::editor::asset_kind::material, GLT::editor::asset_kind::material_instance, GLT::editor::asset_kind::image,
-        GLT::editor::asset_kind::audio, GLT::editor::asset_kind::code, GLT::editor::asset_kind::shader,
+        GLT::editor::asset_kind::animation, GLT::editor::asset_kind::audio, GLT::editor::asset_kind::code, GLT::editor::asset_kind::shader,
         GLT::editor::asset_kind::config, GLT::editor::asset_kind::other,
     ];
 
@@ -279,6 +280,10 @@ namespace GLT::editor {
 
     // A colour per kind for the strip at the bottom of a tile (the accent marks the selection)
     std::ui::color strip_of(GLT::editor::asset_kind kind);
+
+
+    // What a file is, for people: "Animation graph", "Clips", "Mesh graph"; "" for one the editor doesn't know by its extension
+    std::static_str type_of_file(std::str extension);
 
 
     // An asset kind's name for people: "glt.material_instance" → "Material instance"

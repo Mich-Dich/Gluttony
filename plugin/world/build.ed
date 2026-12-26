@@ -12,6 +12,9 @@ namespace build {
             .root = "src/plugin.ed",
             .modules = "src"
         });
+        // every file optimized, debug builds included; to step through one file in a debugger,
+        // give it `@std::optimize{ .level = std::build::optimization::none };`
+        graph.optimize_files(world, "src/**/*.ed", std::build::optimization::speed);
         graph.import_modules(world, core, "engine");
         graph.link(world, graph.target_of(core, "engine"));         // its code and state: in the engine, the program that loads it
         std::trace::add_options(mut graph, world);              // -Dtracing=on|off, -Dtrace_allocations=on|off

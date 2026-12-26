@@ -40,6 +40,7 @@ namespace GLT::editor {
     private compile_time f64 procmesh_code_poll = 1.0;             // seconds between looks at the module's files
 
     private compile_time f32 sheet_row = 22.0;
+    private compile_time u64 dense_from = 8000;                       // triangles from which the edges stay off until asked for
 
     // MACROS ==========================================================================================================
 
@@ -3606,6 +3607,7 @@ namespace GLT::editor {
                     d.steps = r.steps;
                     d.marks = std::take(mut r.marks);
                     d.triangles = GLT::editor::level_triangles(g, 0);
+                    if (!d.wire_chosen) { d.show_wire = d.triangles < GLT::editor::dense_from; }
                     d.edges_level = 0;
                     d.result = std::some(move g);
                     d.mesh = std::take(mut r.mesh);
@@ -4289,6 +4291,7 @@ namespace GLT::editor {
                 std::ui::rect edges = bar.allocate(std::ui::vec2{ .x = (72.0 * k).round(), .y = chip_height });
                 if (GLT::editor::chip(mut bar, t, edges, "Edges", d.show_wire, std::hash("procmesh edges"))) {
                     d.show_wire = !d.show_wire;
+                    d.wire_chosen = true;
                 }
                 if (d.colliders.is_some()) {
                     std::ui::rect pieces = bar.allocate(std::ui::vec2{ .x = (82.0 * k).round(), .y = chip_height });
@@ -4349,7 +4352,7 @@ namespace GLT::editor {
                     menu.muted(f"Show");
                     menu.toggle("Ground", mut d.preview.show_ground);
                     menu.toggle("Bounds", mut d.preview.show_bounds);
-                    menu.toggle("Edges", mut d.show_wire);
+                    if (menu.toggle("Edges", mut d.show_wire)) { d.wire_chosen = true; }
                     if (d.colliders.is_some()) { menu.toggle("Colliders", mut d.show_colliders); }
                     if (d.looks) { menu.toggle("Queries", mut d.show_queries); }
                     match (d.graph.tiles) {
@@ -4778,6 +4781,20 @@ namespace GLT::editor {
             }
             if (GLT::editor::button(mut bar, t, std::ui::icon::cube, "Bake", false, std::hash("procmesh bake"))) { d.bake_request = true; }
             bar.tooltip("Writes this mesh, and every variant the entities use, as .gmesh files next to the recipe (entities that build baked take them)");
+            if (bar.icon_button(std::ui::icon::layout, "Tidy up: a line for each thing the graph makes, its steps from left to right, values under the step that uses them, a box around each comment's nodes. It makes the same as before")) {
+                mut std::graph::document tidied = GLT::procmesh::document_of(d.graph);
+                std::graph::tidy(mut tidied, d.library, std::graph::tidy_look{});
+                match (GLT::procmesh::asset_of(tidied)) {
+                    std::ok(in_order) => {
+                        GLT::editor::graph_step(mut d, "");
+                        d.graph = move in_order;
+                        GLT::editor::graph_changed(mut d);
+                        d.graph_view.selected.clear();              // the whole graph in sight, not only the picked node
+                        d.graph_view.fit_next = true;
+                    },
+                    std::error(why) => { d.graph_note = why.message.clone(); },
+                }
+            }
             if (bar.icon_button(std::ui::icon::undo, "Undo the last edit of the graph")) { d.undo_request = true; }
             if (bar.icon_button(std::ui::icon::redo, "Redo")) { d.redo_request = true; }
         }

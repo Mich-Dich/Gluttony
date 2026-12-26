@@ -20,6 +20,11 @@ namespace GLT::editor {
 
     // FUNCTION DECLARATION ============================================================================================
 
+    // Opens the file `path` (absolute) in the window made for it: a material, a mesh, a graph, a world in the Scene, …;
+    // false: nothing in the editor opens such a file
+    bool open_asset(mut GLT::editor::state& st, std::str path);
+
+
     // The project's content (`<project>/asset`, the asset registry's root), laid out like the C++ editor's content
     // browser: a folder tree on the left ("FOLDERS", Collapse; it opens to the open folder), and on the right back,
     // forward and up, the breadcrumbs, a search field, New, Refresh and the view settings (the icons' size, in a popup)

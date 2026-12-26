@@ -19,6 +19,7 @@ import config::files;
 import settings_page::rows;
 import ui::skin;
 import window::layouts;
+import panel::content;
 import panel::profiler;
 import panel::material_editor;
 import panel::mesh;
@@ -471,6 +472,13 @@ namespace GLT::editor {
             if (editor_world_pending && edit_poster.is_some() && st.world.open_request.is_empty()) {
                 editor_world_pending = false;
                 st.world.open_request = std::string::from((st.content_root / st.editor_world.as_str()).as_str());
+            }
+            if (st.content.view.opens.is_empty()) {
+                st.content.view.opens = std::string::from("gmat gminst gmesh gpmesh gpgraph gterrain gprefab genum gaction gmapping gscript ganimgraph gblendspace gbonemap ganim gskel gwidget gdesign");
+            }
+            if (!st.content.view.open_request.is_empty()) {
+                std::string wanted_file = std::take(mut st.content.view.open_request);
+                GLT::editor::open_asset(mut st, (st.content_root / wanted_file.as_str()).as_str());
             }
             open_requested_world(world);
             st.scene.drop_area = std::none;                 // the Scene sets it again while it is drawn
@@ -2519,7 +2527,7 @@ namespace GLT::editor {
             }
             for (mut GLT::editor::animation_document& doc : st.animations.open.as_mut_span()) {
                 if (doc.names.window.is_empty()) {
-                    std::string title = std::format(f"{if (doc.is_space) { "Blend space" } else { "Animation" }} {GLT::editor::graph_title(doc.path.as_str()).as_str()}");
+                    std::string title = std::format(f"{if (doc.is_space) { "Blend space" } else if (doc.path.as_str().ends_with(".ganim")) { "Clips" } else if (doc.path.as_str().ends_with(".gskel")) { "Skeleton" } else { "Animation" }} {GLT::editor::graph_title(doc.path.as_str()).as_str()}");
                     std::string window = GLT::editor::free_window_name(mut ws, title.as_str());
                     u64 id = st.next_document;
                     st.next_document += 1;

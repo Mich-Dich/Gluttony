@@ -19,6 +19,12 @@ namespace forward_plus {
     // The spot lights that matter most get a block (2 x 2 cells) instead of a cell
     private compile_time usize sharp_spots = 2;
 
+    // The farthest cascade is this much larger than its slice needs
+    private compile_time f32 far_room = 1.08;
+
+    // How many frames in a row the farthest cascade is used before it is drawn again
+    private compile_time u32 far_kept_frames = 2;
+
     // How far past their edges point light faces see, in texels: the filter reads a little around a texel
     private compile_time f32 face_margin = 3.0;
 
@@ -134,7 +140,8 @@ namespace forward_plus {
             f32 at = middle.min(to);
             f32 radius_a = std::math::sqrt((at - from) * (at - from) + slope * from * from);
             f32 radius_b = std::math::sqrt((to - at) * (to - at) + slope * to * to);
-            f32 radius = radius_a.max(radius_b) * 1.02;
+            // (the farthest a little larger: it is used for some frames while the camera moves on, keep_far_cascade)
+            f32 radius = radius_a.max(radius_b) * (if (i + 1 == forward_plus::shadow_cascades) { forward_plus::far_room } else { 1.02 });
             mut std::math::vec3 center = camera.world.c3 + forward * at;
             std::math::vec4 rect = forward_plus::cascade_rect(i);
             f32 pixels = cast::round<f32>(forward_plus::sun_cascade_size);
@@ -198,6 +205,42 @@ namespace forward_plus {
 
         return if (std::math::abs(direction.y) > 0.99) { std::math::vec3::make(1.0, 0.0, 0.0) }
             else { std::math::vec3::make(0.0, 1.0, 0.0) };
+    }
+
+
+    bool keep_far_cascade(mut std::option<forward_plus::kept_cascade>& kept, std::span<mut forward_plus::shadow_view> views, std::math::vec3<f64> eye) {
+
+        usize far = cast<usize>(forward_plus::shadow_cascades) - 1;
+        if (views.length() <= far || views[far].position.w > 0.5 || views[far].split <= 0.0) {
+            kept = std::none;
+            return false;
+        }
+        forward_plus::shadow_view planned = views[far];
+        mut bool reused = false;
+        if (mut kept is std::some(old)) {
+            // the drawn view seen from where the camera is now
+            std::math::vec3 moved = (eye - old.eye).to<f32>();
+            std::math::mat4 seen = old.view.view_projection * std::math::mat4::translation(moved);
+            // this frame's slice: its middle and how much of the view it takes
+            f32 radius = planned.texel * cast::round<f32>(forward_plus::sun_cascade_size) * 0.5;
+            f32 old_radius = old.view.texel * cast::round<f32>(forward_plus::sun_cascade_size) * 0.5;
+            std::math::vec4 viewer = forward_plus::viewer_of(planned);
+            std::math::vec3 along = std::math::vec3::make(-viewer.x, -viewer.y, -viewer.z);
+            std::math::vec4 was = forward_plus::viewer_of(old.view);
+            std::math::vec3 middle = std::math::vec3::make(planned.position.x, planned.position.y, planned.position.z) + along * (radius * 2.0 + 10.0);
+            std::math::vec4 at = seen * std::math::vec4::make(middle.x, middle.y, middle.z, 1.0);
+            f32 takes = radius / old_radius * (1.02 / forward_plus::far_room);
+            bool same_sun = viewer.x * was.x + viewer.y * was.y + viewer.z * was.z > 0.99999;
+            if (old.used < forward_plus::far_kept_frames && same_sun && at.x.abs() + takes <= 1.0 && at.y.abs() + takes <= 1.0) {
+                old.used += 1;
+                views[far].view_projection = seen;
+                views[far].position = std::math::vec4::make(old.view.position.x - moved.x, old.view.position.y - moved.y, old.view.position.z - moved.z, 0.0);
+                views[far].texel = old.view.texel;
+                reused = true;
+            }
+        }
+        if (!reused) { kept = std::some(forward_plus::kept_cascade{ .view = planned, .eye = eye }); }
+        return reused;
     }
 
 

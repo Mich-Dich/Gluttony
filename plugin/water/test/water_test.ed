@@ -1964,6 +1964,13 @@ void what_the_levels_cost() {
         drawing[2] += before_pictures.elapsed().as_seconds_f64();
     }
     std::println(f"water: a pass and its picture: one square of 64 m (65536 cells) {passing[0] / 0.3:.2} ms and {drawing[0] / 0.3:.2} ms; one rectangle of 128 m by 64 m (131072 cells) {passing[1] / 0.3:.2} ms and {drawing[1] / 0.3:.2} ms; three levels that reach as far (24576 cells) {passing[2] / 0.3:.2} ms and {drawing[2] / 0.3:.2} ms");
+    // (a grid laid along a boat that has turned)
+    std::time::instant before_turn = std::time::instant::now();
+    for (u32 turn : 0..10) {
+        std::math::radians to = std::math::deg(20.0 * cast::round<f32>(turn + 1));
+        water::stir::turn_to(mut alone[0], water::stir::frame{ .along_x = std::math::cos(to), .along_z = std::math::sin(to) });
+    }
+    std::println(f"water: a square of 64 m (65536 cells) laid anew in another direction in {before_turn.elapsed().as_seconds_f64() * 100.0:.2} ms");
     mut usize too_small = 0;
     for (water::stir::layer& grid : levels) {
         for (usize index : 0..grid.height.length()) {

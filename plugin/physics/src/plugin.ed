@@ -65,10 +65,12 @@ namespace physics_plugin {
                 std::some(v) => v.as_str() == "1",
                 std::none => false,
             };
+            shapes = std::some(std::shared_ptr<std::mutex<physics_plugin::made_shapes>>::make(
+                std::mutex<physics_plugin::made_shapes>::make(physics_plugin::made_shapes{})));
         }
 
 
-        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { }
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { shapes = std::none; }
 
 
         void on_update(mut GLT::api::update_context& ctx) mut override { }
@@ -78,8 +80,13 @@ namespace physics_plugin {
 
             match (physics_plugin::jolt_simulation::make(ctx.world)) {
                 std::ok(made) => {
-                    std::unique_ptr<physics_plugin::jolt_simulation> simulation =
+                    mut std::unique_ptr<physics_plugin::jolt_simulation> simulation =
                         std::unique_ptr<physics_plugin::jolt_simulation>::make(move made);
+                    if (shapes is std::some(known)) {
+                        mut std::mutex_guard<physics_plugin::made_shapes> all = (*known).lock();
+                        (*all).next_session();
+                        (*simulation).share_shapes(known.clone());
+                    }
                     ctx.world.set_resource(GLT::physics::scene{ .simulation = move simulation });
                 },
                 std::error(e) => std::log::error(f"physics: the session gets no simulation ({e.message.as_str()})"),
@@ -118,6 +125,7 @@ namespace physics_plugin {
         }
 
         bool                                                            verbose = false;    // GLT_PHYSICS_VERBOSE=1
+        std::option<std::shared_ptr<std::mutex<physics_plugin::made_shapes>>> shapes = std::none;   // of all sessions
     }
 
     // CLASS PUBLIC ====================================================================================================

@@ -23,8 +23,8 @@ namespace GLT::animation {
     private compile_time f64 look_every = 1.0;
 
     // The functions of expressions a value may call, by the index value_does::called has
-    private compile_time std::array<std::static_str, 25> value_functions = ["abs", "floor", "ceil", "round", "sqrt", "sin", "cos", "tan", "min", "max",
-        "clamp", "lerp", "pow", "if", "length", "x", "y", "z", "w", "dot", "cross", "normalize", "distance", "rotate_y", "sign"];
+    private compile_time std::array<std::static_str, 27> value_functions = ["abs", "floor", "ceil", "round", "sqrt", "sin", "cos", "tan", "min", "max",
+        "clamp", "lerp", "pow", "if", "length", "x", "y", "z", "w", "dot", "cross", "normalize", "distance", "rotate_y", "smoothstep", "noise", "sign"];
 
     // How deep values and poses may go into each other
     private compile_time u32 deepest = 60;

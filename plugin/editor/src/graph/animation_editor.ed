@@ -68,6 +68,29 @@ namespace GLT::editor {
     }
 
 
+    // Whether the file isn't a graph but something to look at in the same window: clips, a skeleton
+    private bool only_looked_at(std::str path) { return path.ends_with(".ganim") || path.ends_with(".gskel"); }
+
+
+    // A graph that shows the clips of `path` (the picked one is its input), or the skeleton `path` at rest
+    private GLT::animation::animation_graph_file graph_to_look_at(std::str path) {
+
+        mut GLT::animation::animation_graph_file out = GLT::animation::animation_graph_file{};
+        out.main = out.add_part(GLT::animation::part_kind::pose);
+        bool clips = path.ends_with(".ganim");
+        if (clips) {
+            out.inputs.push(std::graph::parameter{ .name = std::string::from("clip"), .value_type = std::string::from(GLT::animation::animation_type),
+                .text = std::string::from(path), .tooltip = std::string::from("Which of the file's animations is shown") });
+        } else { out.shown.skeleton = std::string::from(path); }
+        mut std::graph::document& doc = out.parts[0].doc;
+        u64 end = doc.nodes[0].id;
+        u64 shown = doc.add_node(if (clips) { "animation" } else { "rest" }, std::math::vec2::make(-280.0, 0.0));
+        if (clips) { doc.set_setting(shown, "animation", "$clip"); }
+        _ = doc.connect(shown, 0, end, 0, false);
+        return out;
+    }
+
+
     // Reads `text` as the document's file; why it can't
     private std::option<std::string> read_into(mut GLT::editor::animation_document& d, std::str text) {
 
@@ -319,8 +342,11 @@ namespace GLT::editor {
             }
             if (bar.icon_button(std::ui::icon::undo, "Undo")) { d.undo_request = true; }
             if (bar.icon_button(std::ui::icon::redo, "Redo")) { d.redo_request = true; }
-            if (bar.button("Save")) { d.save_request = true; }
-            bar.tooltip("Writes the graph to its file (Ctrl+S); what plays it goes on with the new one");
+            if (d.only_look) { bar.muted(f"Only to look at: nothing of it is saved"); }
+            else {
+                if (bar.button("Save")) { d.save_request = true; }
+                bar.tooltip("Writes the graph to its file (Ctrl+S); what plays it goes on with the new one");
+            }
         }
         if (back is std::some(depth)) { GLT::editor::animation_back(mut d, depth); }
     }
@@ -1236,7 +1262,8 @@ namespace GLT::editor {
 
     bool opens_in_animation_editor(std::str path) {
 
-        return path.ends_with(std::format(f".{GLT::animation::graph_extension}").as_str()) || path.ends_with(std::format(f".{GLT::animation::space_extension}").as_str());
+        return path.ends_with(std::format(f".{GLT::animation::graph_extension}").as_str()) || path.ends_with(std::format(f".{GLT::animation::space_extension}").as_str())
+            || GLT::editor::only_looked_at(path);
     }
 
 
@@ -1251,7 +1278,11 @@ namespace GLT::editor {
         }
         mut GLT::editor::animation_document d = GLT::editor::animation_document{ .file = std::string::from(file), .path = std::string::from(path),
             .is_space = path.ends_with(std::format(f".{GLT::animation::space_extension}").as_str()) };
-        match (std::filesystem::read_text(std::filesystem::path::from(file))) {
+        d.only_look = GLT::editor::only_looked_at(path);
+        if (d.only_look) {
+            d.graph = GLT::editor::graph_to_look_at(path);
+            d.show_bones = path.ends_with(".gskel");
+        } else { match (std::filesystem::read_text(std::filesystem::path::from(file))) {
             std::ok(text) => {
                 if (GLT::editor::read_into(mut d, text.as_str()) is std::some(why)) {
                     GLT::editor::notify(mut st, std::format(f"{path} can't be read: {why.as_str()}").as_str(), true);
@@ -1263,7 +1294,7 @@ namespace GLT::editor {
                 d.graph = if (d.is_space) { GLT::editor::graph_around(GLT::animation::blend_space::of(1)) } else { GLT::animation::animation_graph_file::fresh() };
                 d.problem = std::string::from("the file isn't there yet: saving writes it");
             },
-        }
+        } }
         d.way.push(if (d.is_space) { GLT::editor::animation_place{ .kind = GLT::editor::animation_place_kind::space, .id = d.graph.spaces[0].id } }
             else { GLT::editor::animation_place{ .kind = GLT::editor::animation_place_kind::part, .id = d.graph.main } });
         d.saved_version = d.version;
@@ -1273,12 +1304,13 @@ namespace GLT::editor {
     }
 
 
-    bool animation_dirty(GLT::editor::animation_document& d) { return d.version != d.saved_version; }
+    bool animation_dirty(GLT::editor::animation_document& d) { return !d.only_look && d.version != d.saved_version; }
 
 
     bool save_animation(mut GLT::editor::state& st, usize at) {
 
         if (at >= st.animations.open.length()) { return false; }
+        if (st.animations.open[at].only_look) { return true; }
         if (st.animations.open[at].members_changed) { GLT::editor::take_members(mut st.animations.open[at]); }
         std::string path = st.animations.open[at].path.clone();
         mut bool written = false;

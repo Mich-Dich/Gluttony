@@ -20,6 +20,9 @@ namespace build {
             .root = "src/plugin.ed",
             .modules = "src"
         });
+        // every file optimized, debug builds included; to step through one file in a debugger,
+        // give it `@std::optimize{ .level = std::build::optimization::none };`
+        graph.optimize_files(screens, "src/**/*.ed", std::build::optimization::speed);
         graph.import_modules(screens, core, "engine");
         graph.link(screens, graph.target_of(core, "engine"));       // its code and state: in the engine, the program that loads it
         // what a game imports as `screens::...` (to set the values its screens show, to show and hide them, to ask

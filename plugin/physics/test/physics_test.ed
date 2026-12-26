@@ -417,6 +417,43 @@ void hull_and_height_field() {
 }
 
 
+// Two sessions with the same compound collider share its shape; another scale is another shape, and shapes nobody asks
+// for are forgotten
+void shapes_of_two_sessions() {
+
+    std::shared_ptr<std::mutex<physics_plugin::made_shapes>> shapes = std::shared_ptr<std::mutex<physics_plugin::made_shapes>>::make(
+        std::mutex<physics_plugin::made_shapes>::make(physics_plugin::made_shapes{}));
+    for (i32 session : 0..3) {
+        {
+            mut std::mutex_guard<physics_plugin::made_shapes> all = (*shapes).lock();
+            (*all).next_session();
+        }
+        mut std::ecs::world world = session_world();
+        mut std::event::router events = std::event::router::make();
+        mut physics_plugin::jolt_simulation sim = physics_plugin::jolt_simulation::make(world).expect("a simulation");
+        sim.share_shapes(shapes.clone());
+        mut GLT::physics::collider_parts floor = default;
+        floor.pieces.push(GLT::physics::collider_piece{ .kind = GLT::physics::piece_kind::box, .center = std::math::vec3::make(0.0, -0.5, 0.0),
+            .half_extent = std::math::vec3::make(2.0, 0.5, 2.0) });
+        f32 size = if (session == 2) { 2.0 } else { 1.0 };
+        std::ecs::entity ground = world.spawn(
+            GLT::render::transform{ .world = std::math::mat4x3::scaling(std::math::vec3::make(size, size, size)) },
+            GLT::physics::collider{ .shape = GLT::physics::shape_kind::compound }, move floor);
+        world.update();
+        pass(mut sim, mut world, mut events, 1.0 / 60.0, false);
+        run_time check (sim.has_body(ground)) else "a body in every session";
+        bool out_there = sim.cast_ray(GLT::physics::ray{ .origin = std::math::vec3<f64>::make(3.0, 10.0, 0.0),
+            .direction = std::math::vec3::make(0.0, -20.0, 0.0) }).is_some();
+        run_time check (out_there == (session == 2)) else "the shape has the size of its own entity";
+        usize expected = if (session == 2) { 2 } else { 1 };
+        run_time check ((*(*shapes).lock()).count() == expected) else "one shape for what is the same";
+    }
+    mut std::mutex_guard<physics_plugin::made_shapes> all = (*shapes).lock();
+    for (i32 session : 0..8) { (*all).next_session(); }
+    run_time check ((*all).count() == 0) else "shapes nobody asks for are forgotten";
+}
+
+
 // A mesh collider of many triangles (a terrain tile): its shape is made on the shape thread, so the pass that sees it
 // doesn't wait; the body comes a pass or more later and catches what falls on it. Its old body stays while a new
 // geometry's shape is made
@@ -848,6 +885,7 @@ i32 main() {
     step_hooks();
     mass_properties();
     hull_and_height_field();
+    shapes_of_two_sessions();
     cooked_meshes();
     compound_pieces();
     joints();

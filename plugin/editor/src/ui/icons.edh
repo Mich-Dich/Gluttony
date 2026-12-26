@@ -56,6 +56,11 @@ namespace GLT::editor {
         prefab,
         input_action_big,                   // the content browser's tiles of input actions and mapping contexts
         input_mapping_big,
+        animation_graph_big,                // the content browser's tiles of what is animated
+        animation_big,
+        skeleton_big,
+        blend_space_big,
+        bone_map_big,
         count,
     }
 

@@ -462,34 +462,13 @@ namespace water::stir {
     }
 
 
-    // What `values` (a grid of `columns` x `rows`) has at `column_at` and `row_at` (in cells from the grid's corner: a
-    // cell's middle is at its number and a half), read from the sixteen cells around so that waves a few cells long
-    // keep their height (a Catmull-Rom spline along each way); cells outside the grid count as 0
-    private f32 read_smoothly(std::darray<f32>& values, i64 columns, i64 rows, f64 column_at, f64 row_at) {
+    // How much each of the four cells around a place counts, `along` of the way from the second to the third (a
+    // Catmull-Rom spline: waves a few cells long keep their height)
+    private f32x4 shares_at(f32 along) {
 
-        f64 from_column = std::math::floor(column_at - 0.5);
-        f64 from_row = std::math::floor(row_at - 0.5);
-        f32 along = cast::round<f32>(column_at - 0.5 - from_column);
-        f32 across = cast::round<f32>(row_at - 0.5 - from_row);
-        std::array<f32, 4> shares_along = [
-            (-along * along * along + 2.0 * along * along - along) * 0.5, (3.0 * along * along * along - 5.0 * along * along + 2.0) * 0.5,
-            (-3.0 * along * along * along + 4.0 * along * along + along) * 0.5, (along * along * along - along * along) * 0.5];
-        std::array<f32, 4> shares_across = [
-            (-across * across * across + 2.0 * across * across - across) * 0.5, (3.0 * across * across * across - 5.0 * across * across + 2.0) * 0.5,
-            (-3.0 * across * across * across + 4.0 * across * across + across) * 0.5, (across * across * across - across * across) * 0.5];
-        mut f32 read = 0.0;
-        for (i64 step_row : 0..4) {
-            i64 row = cast::truncate<i64>(from_row) + step_row - 1;
-            if (row < 0 || row >= rows)
-                continue;
-            for (i64 step_column : 0..4) {
-                i64 column = cast::truncate<i64>(from_column) + step_column - 1;
-                if (column < 0 || column >= columns)
-                    continue;
-                read += values[cast::truncate<usize>(row * columns + column)] * shares_along[cast::truncate<usize>(step_column)] * shares_across[cast::truncate<usize>(step_row)];
-            }
-        }
-        return read;
+        f32 square = along * along;
+        f32 cube = square * along;
+        return [(-cube + 2.0 * square - along) * 0.5, (3.0 * cube - 5.0 * square + 2.0) * 0.5, (-3.0 * cube + 4.0 * square + along) * 0.5, (cube - square) * 0.5];
     }
 
 
@@ -512,19 +491,49 @@ namespace water::stir {
         speed.resize(grid.height.length(), 0.0);
         foam.resize(grid.height.length(), 0.0);
         if (!grid.still) {
+            // where the first cell's middle was in the grid as it lay (in cells from its first cell's middle), and how
+            // much further each column and each row is
+            std::math::vec2<f64> start = water::stir::into(grid.lies, water::stir::out_of(lies, corner + std::math::vec2<f64>::make(cell * 0.5, cell * 0.5)));
+            std::math::vec2<f64> next_column = water::stir::into(grid.lies, water::stir::out_of(lies, corner + std::math::vec2<f64>::make(cell * 1.5, cell * 0.5)));
+            std::math::vec2<f64> next_row = water::stir::into(grid.lies, water::stir::out_of(lies, corner + std::math::vec2<f64>::make(cell * 0.5, cell * 1.5)));
+            std::math::vec2<f64> first = (start - grid.corner) / cell - std::math::vec2<f64>::make(0.5, 0.5);
+            std::math::vec2 by_column = ((next_column - start) / cell).to<f32>();
+            std::math::vec2 by_row = ((next_row - start) / cell).to<f32>();
+            std::math::vec2 from = first.to<f32>();
+            // read from the sixteen cells around it. The edge's water is calm (its ramps): a cell so near the edge that
+            // some of the sixteen are outside starts still
+            std::span<f32> heights = grid.height.as_span();
+            std::span<f32> speeds = grid.speed.as_span();
+            std::span<f32> foams = grid.foam.as_span();
+            usize across = cast::truncate<usize>(columns);
+            f32 last_column = cast::round<f32>(columns - 2);
+            f32 last_row = cast::round<f32>(rows - 2);
             for (i64 row : 0..rows) {
-                for (i64 column : 0..columns) {
-                    // where this cell's middle was in the grid as it lay
-                    std::math::vec2<f64> was = water::stir::into(grid.lies, water::stir::out_of(lies,
-                        corner + std::math::vec2<f64>::make((cast::round<f64>(column) + 0.5) * cell, (cast::round<f64>(row) + 0.5) * cell)));
-                    f64 column_at = (was.x - grid.corner.x) / cell;
-                    f64 row_at = (was.y - grid.corner.y) / cell;
-                    if (column_at < -1.0 || row_at < -1.0 || column_at > cast::round<f64>(columns) + 1.0 || row_at > cast::round<f64>(rows) + 1.0)
+                f32 row_x = from.x + by_row.x * cast::round<f32>(row);
+                f32 row_y = from.y + by_row.y * cast::round<f32>(row);
+                usize into_row = cast::truncate<usize>(row) * across;
+                std::span<mut f32> height_row = height.as_mut_span().slice(into_row, into_row + across);
+                std::span<mut f32> speed_row = speed.as_mut_span().slice(into_row, into_row + across);
+                std::span<mut f32> foam_row = foam.as_mut_span().slice(into_row, into_row + across);
+                for (usize column : 0..across) {
+                    f32 at_column = row_x + by_column.x * cast::round<f32>(column);
+                    f32 at_row = row_y + by_column.y * cast::round<f32>(column);
+                    if (at_column < 1.0 || at_row < 1.0 || at_column >= last_column || at_row >= last_row)
                         continue;
-                    usize index = cast::truncate<usize>(row * columns + column);
-                    height[index] = water::stir::read_smoothly(grid.height, columns, rows, column_at, row_at).clamp(-water::stir::most_height, water::stir::most_height);
-                    speed[index] = water::stir::read_smoothly(grid.speed, columns, rows, column_at, row_at);
-                    foam[index] = water::stir::read_smoothly(grid.foam, columns, rows, column_at, row_at).clamp(0.0, 1.0);
+                    f32 whole_column = at_column.floor();
+                    f32 whole_row = at_row.floor();
+                    f32x4 along = water::stir::shares_at(at_column - whole_column);
+                    f32x4 down = water::stir::shares_at(at_row - whole_row);
+                    usize place = (cast::truncate<usize>(whole_row) - 1) * across + cast::truncate<usize>(whole_column) - 1;
+                    f32x4 high = f32x4::load(heights, place) * f32x4::splat(down[0]) + f32x4::load(heights, place + across) * f32x4::splat(down[1])
+                        + f32x4::load(heights, place + across * 2) * f32x4::splat(down[2]) + f32x4::load(heights, place + across * 3) * f32x4::splat(down[3]);
+                    f32x4 fast = f32x4::load(speeds, place) * f32x4::splat(down[0]) + f32x4::load(speeds, place + across) * f32x4::splat(down[1])
+                        + f32x4::load(speeds, place + across * 2) * f32x4::splat(down[2]) + f32x4::load(speeds, place + across * 3) * f32x4::splat(down[3]);
+                    f32x4 white = f32x4::load(foams, place) * f32x4::splat(down[0]) + f32x4::load(foams, place + across) * f32x4::splat(down[1])
+                        + f32x4::load(foams, place + across * 2) * f32x4::splat(down[2]) + f32x4::load(foams, place + across * 3) * f32x4::splat(down[3]);
+                    height_row[column] = (high * along).reduce_add().clamp(-water::stir::most_height, water::stir::most_height);
+                    speed_row[column] = (fast * along).reduce_add();
+                    foam_row[column] = (white * along).reduce_add().clamp(0.0, 1.0);
                 }
             }
         }

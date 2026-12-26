@@ -15,6 +15,9 @@ namespace build {
             .root = "src/entry_point.ed",
             .modules = "src"
         });
+        // every file optimized, debug builds included (it runs every frame); to step through one file in a debugger,
+        // give it `@std::optimize{ .level = std::build::optimization::none };`
+        graph.optimize_files(engine, "src/**/*.ed", std::build::optimization::speed);
         graph.export_modules(engine, "engine", "src");      // what other projects import as `engine::...`; plugins link `engine`
 
         // what C and C++ scripts of a game plugin link: include/gluttony/script.h and script.hpp, and the list their
@@ -107,6 +110,12 @@ namespace build {
         graph.add_executable(std::build::edax_target{
             .name = "graph_yaml",
             .root = "tool/graph_yaml.ed",
+            .modules = "src"
+        });
+        // puts the nodes of a folder's procedural graphs in order (tool/graph_tidy.ed)
+        graph.add_executable(std::build::edax_target{
+            .name = "graph_tidy",
+            .root = "tool/graph_tidy.ed",
             .modules = "src"
         });
         // exports procedural graphs as static meshes with their levels of detail (tool/mesh_export.ed)

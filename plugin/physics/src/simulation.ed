@@ -57,6 +57,14 @@ namespace physics_plugin {
         std::result<jolt::shape, jolt::error>       shape;
     }
 
+    // made_shapes: a shape and the session that asked for it last; how many sessions one stays without being asked for
+    private struct made_shape {
+        jolt::shape                                 shape;
+        u64                                         session = 0;
+    }
+
+    private compile_time u64 sessions_kept = 4;
+
     // The world for several threads that only ask it something between two steps (Jolt's queries take turns by themselves)
     private view struct asked_world : unsafe std::sendable, unsafe std::shareable {
 
@@ -485,6 +493,58 @@ namespace physics_plugin {
 
     // CLASS IMPLEMENTATION ============================================================================================
 
+    class made_shapes {
+
+        static u64 key_of(GLT::physics::collider& c, u64 points, std::math::vec3 scale, std::math::vec3 shift) {
+
+            mut u64 key = std::stable_hash::step(points, cast<u64>(cast<u8>(c.shape)));
+            std::array<std::math::vec3, 3> placed = [scale, c.offset, shift];
+            for (std::math::vec3 v : placed) {
+                key = std::stable_hash::step(key, cast<u64>(unsafe { cast::reinterpret<u32>(v.x) }));
+                key = std::stable_hash::step(key, cast<u64>(unsafe { cast::reinterpret<u32>(v.y) }));
+                key = std::stable_hash::step(key, cast<u64>(unsafe { cast::reinterpret<u32>(v.z) }));
+            }
+            return key;
+        }
+
+
+        std::option<jolt::shape> find(u64 key) mut {
+
+            match (shapes.get_mut(key)) {
+                std::some(found) => {
+                    found.session = session;
+                    return std::some(found.shape.clone());
+                },
+                std::none => return std::none,
+            }
+        }
+
+
+        void keep(u64 key, jolt::shape& shape) mut {
+
+            shapes.insert(key, physics_plugin::made_shape{ .shape = shape.clone(), .session = session });
+        }
+
+
+        void next_session() mut {
+
+            session += 1;
+            mut std::darray<u64> old = default;
+            for (std::map_entry<u64, physics_plugin::made_shape> entry : shapes.entries()) {
+                if (entry.value.session + physics_plugin::sessions_kept < session) { old.push(entry.key); }
+            }
+            for (u64 key : old) { shapes.remove(key); }
+        }
+
+
+        usize count() { return shapes.length(); }
+
+
+        std::hash_map<u64, physics_plugin::made_shape>                  shapes = default;
+        u64                                                             session = 0;
+    }
+
+
     class jolt_simulation {
 
         static std::result<physics_plugin::jolt_simulation, jolt::error> make(std::ecs::world& world) {
@@ -505,6 +565,9 @@ namespace physics_plugin {
                 .settings_now = settings
             });
         }
+
+
+        void share_shapes(std::shared_ptr<std::mutex<physics_plugin::made_shapes>> shapes) mut { shared = std::some(move shapes); }
 
 
         void begin_pass(mut std::ecs::world& world, mut std::event::router& events, f32 seconds, bool running) mut override {
@@ -1055,15 +1118,28 @@ namespace physics_plugin {
             }
             remove_body(e);
             std::option<GLT::physics::rigid_body&> moving = world.find<GLT::physics::rigid_body>(e);
-            jolt::shape shape = match (physics_plugin::shape_of(c, at.scale, geometry, heights, parts, moving)) {
-                std::ok(s) => move s,
-                std::error(err) => {
-                    // a mesh whose geometry isn't there yet comes later; anything else is a mistake
-                    if (c.shape != GLT::physics::shape_kind::mesh && c.shape != GLT::physics::shape_kind::convex_hull &&
-                        !(c.shape == GLT::physics::shape_kind::compound && parts.is_none())) {
-                        std::log::warn(f"physics: entity {e} gets no body ({err.message.as_str()})");
-                    }
-                    return false;
+            std::math::vec3 shift = match (moving) {
+                std::some(r) => r.center_of_mass_offset * at.scale,
+                std::none => std::math::vec3::zero(),
+            };
+            u64 points_key = if (c.shape == GLT::physics::shape_kind::compound) { parts_key } else { heights_key };
+            u64 shape_key = physics_plugin::made_shapes::key_of(c, points_key, at.scale, shift);
+            std::option<jolt::shape> known = if (points_key != 0) { known_shape(shape_key) } else { std::none };
+            jolt::shape shape = match (move known) {
+                std::some(shared_shape) => move shared_shape,
+                std::none => match (physics_plugin::shape_of(c, at.scale, geometry, heights, parts, moving)) {
+                    std::ok(s) => {
+                        if (points_key != 0) { keep_shape(shape_key, s); }
+                        move s
+                    },
+                    std::error(err) => {
+                        // a mesh whose geometry isn't there yet comes later; anything else is a mistake
+                        if (c.shape != GLT::physics::shape_kind::mesh && c.shape != GLT::physics::shape_kind::convex_hull &&
+                            !(c.shape == GLT::physics::shape_kind::compound && parts.is_none())) {
+                            std::log::warn(f"physics: entity {e} gets no body ({err.message.as_str()})");
+                        }
+                        return false;
+                    },
                 },
             };
             return add_body(mut world, e, move shape, c, rigid, velocity_from, key, heights_key, parts_key, with_mesh);
@@ -1389,6 +1465,31 @@ namespace physics_plugin {
         }
 
 
+        // The shape another body was made with (made_shapes::key_of), in this session or an earlier one
+        std::option<jolt::shape> known_shape(u64 key) {
+
+            match (shared) {
+                std::some(shapes) => {
+                    mut std::mutex_guard<physics_plugin::made_shapes> all = (*shapes).lock();
+                    return (*all).find(key);
+                },
+                std::none => return std::none,
+            }
+        }
+
+
+        void keep_shape(u64 key, jolt::shape& shape) {
+
+            match (shared) {
+                std::some(shapes) => {
+                    mut std::mutex_guard<physics_plugin::made_shapes> all = (*shapes).lock();
+                    (*all).keep(key, shape);
+                },
+                std::none => {},
+            }
+        }
+
+
         void remove_body(std::ecs::entity e) mut {
 
             match (bodies.remove(e)) {
@@ -1423,6 +1524,7 @@ namespace physics_plugin {
         std::option<std::channel_receiver<physics_plugin::cooked>>      from_cooks = std::none;
         std::hash_map<std::ecs::entity, physics_plugin::cooking>        waiting = default;    // bodies waiting for their shapes
         u64                                                             serials = 0;
+        std::option<std::shared_ptr<std::mutex<physics_plugin::made_shapes>>> shared = std::none;   // the shapes of all sessions
         usize                                                           added_since_optimized = 0;
         usize                                                           points_made = 0;    // of the shapes made in this pass, not on the shape thread
     }

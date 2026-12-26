@@ -218,6 +218,17 @@ namespace forward_plus {
 
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
+    // The next of the pipelines made, in the order they were asked for
+    private std::result<vk::pipeline<GLT::platform::vulkan>, std::string> next_made(mut std::darray<std::option<std::result<vk::pipeline<GLT::platform::vulkan>, std::string>>>& made,
+        mut usize& next) {
+
+        next += 1;
+        return match (std::take(mut made[next - 1])) {
+            std::some(one) => move one,
+            std::none => std::error(std::string::from("a pipeline wasn't made")),
+        };
+    }
+
     // FUNCTION IMPLEMENTATION =========================================================================================
 
     usize identity_of(forward_plus::gpu_mesh& mesh) {
@@ -527,13 +538,12 @@ namespace forward_plus {
     }
 
 
-    std::result<usize, std::string> pipelines_for(vk::device<GLT::platform::vulkan>& g,
-        mut forward_plus::render_state& s, usize key,
-        usize variant,
-        GLT::render::material_settings settings) {
+    u64 pipelines_id(usize key, usize variant) { return cast<u64>(key) * 1000003 + cast<u64>(variant); }
 
-        u64 id = cast<u64>(key) * 1000003 + cast<u64>(variant);
-        if (s.pipeline_of.get(id) is std::some(found)) { return std::ok(found); }
+
+    forward_plus::pipelines_wanted wanted_pipelines(forward_plus::render_state& s, usize key, usize variant, GLT::render::material_settings settings) {
+
+        mut forward_plus::pipelines_wanted out = forward_plus::pipelines_wanted{ .id = forward_plus::pipelines_id(key, variant) };
         forward_plus::mesh_key k = s.keys[key];
         bool lit = forward_plus::is_triangles(k.topology);
         bool blended = settings.blend == GLT::render::blend_mode::translucent || settings.blend == GLT::render::blend_mode::additive;
@@ -562,9 +572,8 @@ namespace forward_plus {
         };
         forward.add_color(forward_plus::hdr_format);
         forward_plus::add_inputs(mut forward, k);
-        vk::pipeline<GLT::platform::vulkan> forward_pipeline = vk::pipeline<GLT::platform::vulkan>::make_graphics(g, forward, 0)?;
+        out.forward = forward;
 
-        mut std::option<vk::pipeline<GLT::platform::vulkan>> depth_pipeline = std::none;
         if (lit && !blended) {
             u64 fragment = match (s.variants[variant].depth) {
                 std::some(d) => d.handle(),
@@ -582,12 +591,10 @@ namespace forward_plus {
                 .depth_format = forward_plus::depth_format
             };
             forward_plus::add_inputs(mut depth, k);
-            depth_pipeline = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, depth, 0)?);
+            out.depth = std::some(depth);
         }
         // the shadow views: the same depth, both faces (thin walls), pushed away from the light by a bias that grows
         // with the slope, clamped to the view's depth range (casters between the light and the view still count)
-        mut std::option<vk::pipeline<GLT::platform::vulkan>> shadow_pipeline = std::none;
-        mut std::option<vk::pipeline<GLT::platform::vulkan>> clipped_pipeline = std::none;
         if (lit && !blended) {
             u64 fragment = match (s.variants[variant].depth) {
                 std::some(d) => d.handle(),
@@ -608,12 +615,11 @@ namespace forward_plus {
                 .depth_bias_slope = 2.0
             };
             forward_plus::add_inputs(mut shadow, k);
-            shadow_pipeline = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, shadow, 0)?);
+            out.shadow = std::some(shadow);
             shadow.depth_clamp = false;
-            clipped_pipeline = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, shadow, 0)?);
+            out.shadow_clipped = std::some(shadow);
         }
         // the edges: the triangles as lines a little towards the camera, over what the forward pass drew
-        mut std::option<vk::pipeline<GLT::platform::vulkan>> wire_pipeline = std::none;
         if (lit && !blended && s.shaders.wire != 0) {
             mut vk::graphics_pipeline_desc wire = vk::graphics_pipeline_desc{
                 .layout = s.draw_layout.handle(),
@@ -631,10 +637,9 @@ namespace forward_plus {
             };
             wire.add_color(forward_plus::hdr_format);
             forward_plus::add_inputs(mut wire, k);
-            wire_pipeline = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, wire, 0)?);
+            out.wire = std::some(wire);
         }
         // a layered blended surface's depth: in the forward pass (its colour attachment untouched)
-        mut std::option<vk::pipeline<GLT::platform::vulkan>> blended_depth_pipeline = std::none;
         if (layered) {
             u64 fragment = match (s.variants[variant].depth) {
                 std::some(d) => d.handle(),
@@ -654,10 +659,9 @@ namespace forward_plus {
             };
             layer.add_color(forward_plus::hdr_format);
             forward_plus::add_inputs(mut layer, k);
-            blended_depth_pipeline = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, layer, 0)?);
+            out.blended_depth = std::some(layer);
         }
         // the same depth alone, into the image the forward pass reads to know what lies behind such a surface
-        mut std::option<vk::pipeline<GLT::platform::vulkan>> front_pipeline = std::none;
         if (layered) {
             u64 fragment = match (s.variants[variant].depth) {
                 std::some(d) => d.handle(),
@@ -675,18 +679,60 @@ namespace forward_plus {
                 .depth_format = forward_plus::depth_format
             };
             forward_plus::add_inputs(mut front, k);
-            front_pipeline = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, front, 0)?);
+            out.front = std::some(front);
         }
-        s.pipelines.push(forward_plus::mesh_pipelines{
-            .forward = move forward_pipeline,
-            .blended_depth = move blended_depth_pipeline,
-            .front = move front_pipeline,
-            .depth = move depth_pipeline,
-            .wire = move wire_pipeline,
-            .shadow = move shadow_pipeline,
-            .shadow_clipped = move clipped_pipeline
-        });
-        s.pipeline_of.insert(id, s.pipelines.length() - 1);
+        return out;
+    }
+
+
+    std::result<void, std::string> make_pipelines(vk::device<GLT::platform::vulkan>& g, mut forward_plus::render_state& s, std::span<forward_plus::pipelines_wanted> wanted) {
+
+        // every pipeline is a piece of work of its own
+        mut std::darray<vk::graphics_pipeline_desc> pieces = default;
+        for (forward_plus::pipelines_wanted& w : wanted) {
+            pieces.push(w.forward);
+            std::array<std::option<vk::graphics_pipeline_desc>, 6> others = [w.blended_depth, w.front, w.depth, w.wire, w.shadow, w.shadow_clipped];
+            for (std::option<vk::graphics_pipeline_desc>& other : others) { if (other is std::some(described)) { pieces.push(described); } }
+        }
+        mut std::darray<std::option<std::result<vk::pipeline<GLT::platform::vulkan>, std::string>>> made = default;
+        for (usize i : 0..pieces.length()) { made.push(std::none); }
+        usize threads = std::thread::available_parallelism().min(8).min(pieces.length());
+        if (threads > 1) {
+            std::thread_pool workers = std::thread_pool::make(std::thread_pool::options{ .threads = threads, .name = "pipelines" });
+            std::parallel::transform(workers, pieces.as_span(), made.as_mut_span(), [&g](vk::graphics_pipeline_desc& piece)
+                -> std::option<std::result<vk::pipeline<GLT::platform::vulkan>, std::string>> { return std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, piece, 0)); });
+        } else {
+            for (usize i : 0..pieces.length()) { made[i] = std::some(vk::pipeline<GLT::platform::vulkan>::make_graphics(g, pieces[i], 0)); }
+        }
+        mut usize next = 0;
+        for (forward_plus::pipelines_wanted& w : wanted) {
+            vk::pipeline<GLT::platform::vulkan> forward = forward_plus::next_made(mut made, mut next)?;
+            mut std::array<std::option<vk::pipeline<GLT::platform::vulkan>>, 6> others = [std::none, std::none, std::none, std::none, std::none, std::none];
+            std::array<bool, 6> there = [w.blended_depth.is_some(), w.front.is_some(), w.depth.is_some(), w.wire.is_some(), w.shadow.is_some(), w.shadow_clipped.is_some()];
+            for (usize i : 0..6) { if (there[i]) { others[i] = std::some(forward_plus::next_made(mut made, mut next)?); } }
+            s.pipelines.push(forward_plus::mesh_pipelines{
+                .forward = move forward,
+                .blended_depth = std::take(mut others[0]),
+                .front = std::take(mut others[1]),
+                .depth = std::take(mut others[2]),
+                .wire = std::take(mut others[3]),
+                .shadow = std::take(mut others[4]),
+                .shadow_clipped = std::take(mut others[5])
+            });
+            s.pipeline_of.insert(w.id, s.pipelines.length() - 1);
+        }
+        return std::ok();
+    }
+
+
+    std::result<usize, std::string> pipelines_for(vk::device<GLT::platform::vulkan>& g,
+        mut forward_plus::render_state& s, usize key,
+        usize variant,
+        GLT::render::material_settings settings) {
+
+        if (s.pipeline_of.get(forward_plus::pipelines_id(key, variant)) is std::some(found)) { return std::ok(found); }
+        std::array<forward_plus::pipelines_wanted, 1> one = [forward_plus::wanted_pipelines(s, key, variant, settings)];
+        forward_plus::make_pipelines(g, mut s, one.as_span())?;
         return std::ok(s.pipelines.length() - 1);
     }
 

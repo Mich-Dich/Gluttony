@@ -478,8 +478,62 @@ void simplified_colliders() {
 }
 
 
+// The shapes for what lives and what is pointed: cones, limbs, a mirrored field, and several fields in one combination
+void pointed_and_living() {
+
+    // a cone: one point at its tip, closed, a third of its cylinder, facing out
+    std::modeling::geometry cone = std::modeling::cone(0.5, 0.0, 1.0, 48, 3, true);
+    f64 wanted = 3.141592653589793 * 0.25 / 3.0;
+    run_time check (near(std::modeling::volume_of(cone), wanted, 0.01)) else f"a cone's volume ({std::modeling::volume_of(cone)}, {wanted})";
+    mut u32 tips = 0;
+    for (std::math::vec3 q : cone.positions) { if (q.x.abs() + q.z.abs() < 1.0e-6 && q.y > 0.4) { tips += 1; } }
+    run_time check (tips == 1) else f"one point at the tip ({tips})";
+    mut u32 open = 0;
+    for (u32 t : std::modeling::edges_of(cone).twin) { if (t == 0xffffffff) { open += 1; } }
+    run_time check (open == 0 && cone.problem().is_none()) else f"closed ({open} open edges)";
+    run_time check (near(std::modeling::volume_of(std::modeling::cone(0.5, 0.25, 1.0, 48, 1, true)), 3.141592653589793 * (0.25 + 0.125 + 0.0625) / 3.0, 0.01)) else "cut off";
+
+    // as a field: on its surface at both ends, a tapering side, a tip without a radius
+    std::modeling::sdf limb = std::modeling::sdf_cone(default, std::math::vec3::make(0.0, 2.0, 0.0), 0.5, 0.25);
+    run_time check (std::modeling::sdf_distance(limb, std::math::vec3::make(0.0, 2.25, 0.0)).abs() < 1.0e-5
+        && std::modeling::sdf_distance(limb, std::math::vec3::make(0.0, -0.5, 0.0)).abs() < 1.0e-5) else "a cone's ends";
+    run_time check (std::modeling::sdf_distance(std::modeling::sdf_cone(default, std::math::vec3::make(0.0, 1.0, 0.0), 0.3, 0.0), std::math::vec3::make(0.0, 1.0, 0.0)).abs() < 1.0e-5) else "its tip";
+    std::modeling::sdf egg = std::modeling::sdf_ellipsoid(default, std::math::vec3::make(1.0, 2.0, 0.5));
+    run_time check (std::modeling::sdf_distance(egg, std::math::vec3::make(0.0, 2.0, 0.0)).abs() < 1.0e-5 && std::modeling::sdf_distance(egg, default) < -0.4) else "an ellipsoid";
+    run_time check (near(std::modeling::volume_of(std::modeling::mesh_sdf(egg, 0.04)), 4.0 / 3.0 * 3.141592653589793, 0.02)) else "its volume";
+
+    // a tall flat limb is as high at its places as its sizes say, all along, and lies in its bounds
+    std::array<std::math::vec3, 3> way = [std::math::vec3::make(0.0, 0.0, 1.0), std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(0.0, 0.0, -1.0)];
+    std::array<std::math::vec3, 3> sizes = [std::math::vec3::make(0.05, 0.2, 0.0), std::math::vec3::make(0.1, 0.5, 0.0), std::math::vec3::make(0.05, 0.2, 0.0)];
+    std::modeling::sdf fish = std::modeling::sdf_limb(way.as_span(), sizes.as_span(), std::math::vec3::make(0.0, 1.0, 0.0));
+    run_time check (std::modeling::sdf_distance(fish, std::math::vec3::make(0.0, 0.5, 0.0)).abs() < 1.0e-3
+        && std::modeling::sdf_distance(fish, std::math::vec3::make(0.1, 0.0, 0.0)).abs() < 1.0e-3) else "a limb's height and width";
+    std::modeling::geometry body = std::modeling::mesh_sdf(fish, 0.02);
+    mut f32 top = 0.0;
+    mut f32 near_the_nose = 0.0;
+    for (std::math::vec3 q : body.positions) {
+        top = top.max(q.y);
+        if ((q.z - 0.9).abs() < 0.02) { near_the_nose = near_the_nose.max(q.y); }
+    }
+    run_time check ((top - 0.5).abs() < 0.01 && near_the_nose < 0.27) else f"no higher than it is said to be ({top}, {near_the_nose} near its end)";
+    std::math::aabb<f32> room = std::modeling::sdf_bounds(fish);
+    std::math::aabb<f32> takes = body.bounds();
+    run_time check (takes.max.y <= room.max.y + 1.0e-4 && takes.min.z >= room.min.z - 1.0e-4 && takes.max.x <= room.max.x + 1.0e-4) else "in its bounds";
+    run_time check (body.problem().is_none() && std::modeling::volume_of(body) > 0.0) else "facing out";
+
+    // mirrored: the same on both sides, and its bounds hold both
+    std::modeling::sdf both = std::modeling::sdf_mirrored(std::modeling::sdf_sphere(std::math::vec3::make(2.0, 0.0, 0.0), 0.5), 0);
+    run_time check (std::modeling::sdf_distance(both, std::math::vec3::make(-2.0, 0.0, 0.0)) == std::modeling::sdf_distance(both, std::math::vec3::make(2.0, 0.0, 0.0))
+        && (std::modeling::sdf_distance(both, std::math::vec3::make(-2.0, 0.0, 0.0)) + 0.5).abs() < 1.0e-5) else "mirrored";
+    run_time check (std::modeling::sdf_bounds(both).min.x <= -2.5 + 1.0e-4 && std::modeling::sdf_bounds(both).max.x >= 2.5 - 1.0e-4) else "its bounds";
+    std::modeling::sdf back = std::modeling::sdf_of(std::modeling::sdf_geometry(std::modeling::sdf_combine(both, fish, std::modeling::boolean_op::union, 0.1))).expect("a field");
+    run_time check (std::modeling::sdf_distance(back, std::math::vec3::make(-2.0, 0.6, 0.1)) == std::modeling::sdf_distance(std::modeling::sdf_combine(both, fish, std::modeling::boolean_op::union, 0.1), std::math::vec3::make(-2.0, 0.6, 0.1))) else "carried in a geometry";
+}
+
+
 i32 main() {
 
+    pointed_and_living();
     booleans();
     hulls();
     knives();

@@ -28,6 +28,9 @@ ctx.world.spawn(GLT::render::transform{ .world = std::math::mat4x3::translation(
   or more later, and a body whose geometry changed keeps its old shape until the new one is there. So do smaller ones
   once a pass has made shapes of 512 points itself: a region with many boulders is no long pass. The broad phase is
   optimized only after many bodies came at once (a world loading), not for each body streamed in.
+- **Shapes shared by sessions:** the shapes of compounds and height fields are kept by what they are made from
+  (`physics_plugin::made_shapes`), so Play starts with those the editor's world has. What no session asked for in the last
+  four is forgotten.
 - **Rigid bodies:** `dynamic` (moved by the simulation; its transform is written each step, in its region's frame),
   `kinematic` (follows its transform and pushes what is in the way) or `still`. Mass (0: from the volume),
   damping, gravity factor, continuous collision for fast bodies, `center_of_mass_offset` (low and back keeps a boat

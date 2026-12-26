@@ -55,6 +55,12 @@ namespace forward_plus {
     std::darray<forward_plus::shadow_view> plan_shadows(std::span<forward_plus::shadow_caster> casters,
         mut std::darray<forward_plus::gpu_light>& lights, forward_plus::shadow_camera& camera);
 
+    // Whether the farthest cascade among `views` (this frame's, the eye at `eye` in the world) can be the one drawn some
+    // frames ago (`kept`): then its view is put in its place, seen from the eye as it is now. What stands so far away
+    // moves less than the cascade's texels in that time. Otherwise the planned one is kept for the next frames: it is to be
+    // drawn. It is drawn anew when the camera turned or went too far for it, or the sun did
+    bool keep_far_cascade(mut std::option<forward_plus::kept_cascade>& kept, std::span<mut forward_plus::shadow_view> views, std::math::vec3<f64> eye);
+
     // Who looks through `view`, for the materials' vertex() (the contract's vertex_data.viewer): a lamp where it is (w 1), or
     // the direction to the sun (w 0)
     std::math::vec4 viewer_of(forward_plus::shadow_view& view);

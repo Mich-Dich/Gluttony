@@ -1,0 +1,140 @@
+// graph_tidy: puts the nodes of a project's procedural graphs (.gpgraph, .gterrain) in order: a sequence at the start that
+// sends the step line to each thing the graph makes, every thing in the box of its comment, its steps from left to right,
+// values under the step that uses them, what is made from others to their right (std::graph::tidy; the graph window's Tidy
+// up does the same to the open graph). A graph is only written when it still makes the same as before.
+//
+//     graph_tidy <content folder> [<path in it> ...] [--skip <path>] [--check]
+//
+//     <path in it>  only the graphs whose paths start so ("life/", "world/life/pine.gpgraph")
+//     --skip PATH   not the graphs whose paths start so
+//     --check       only say what would happen
+//
+// Built with `edaxc build graph_tidy` in core (build/graph_tidy/debug/graph_tidy).
+import std;
+import procmesh::graph;
+import procmesh::nodes;
+import procmesh::recipe;
+import procmesh::output;
+import procmesh::library;
+import script::script;
+
+
+
+// Two texts' numbers go into one
+u64 mixed(u64 a, u64 b) { return cast::truncate<u64>(cast<u128>(a ^ b) * 1099511628211u128) ^ (a >> 29); }
+
+
+// What the graph of `doc` makes as a number: its points' places, its polygons and their corners (a tiled one: its first
+// tile, coarsely); why it makes nothing
+std::result<u64, std::string> made_by(std::graph::document& doc, std::str path, GLT::procmesh::generator_registry& registry, std::filesystem::path root) {
+
+    GLT::procmesh::graph_asset asset = match (GLT::procmesh::asset_of(doc)) {
+        std::ok(a) => move a,
+        std::error(p) => return std::error(std::format(f"line {p.line}: {p.message.as_str()}")),
+    };
+    GLT::procmesh::graph_program program = GLT::procmesh::program_in(asset, path, registry, std::none, move root)?;
+    mut GLT::procmesh::graph_cache cache = GLT::procmesh::graph_cache{};
+    mut GLT::procmesh::context ctx = GLT::procmesh::context::make(asset.seed);
+    ctx.for_entity = true;      // (what it places is placed, not made: those graphs are looked at themselves)
+    if (asset.tiles is std::some(tiles)) {
+        mut GLT::procmesh::tile_place first = tiles.first_tile();
+        first.detail = 8;
+        ctx.tile = std::some(first);
+    }
+    GLT::procmesh::graph_result r = GLT::procmesh::evaluate_graph(program, std::darray<GLT::script::field_value>{}.as_span(), 0, mut cache, mut ctx);
+    if (!r.problem.is_empty()) { return std::error(r.problem.clone()); }
+    if (r.made is std::some(g)) {
+        mut u64 sum = mixed(14695981039346656037, cast<u64>(g.point_count()));
+        for (std::math::vec3 p : g.positions) { sum = mixed(sum, cast<u64>(std::bit_cast<u32>(p.x)) ^ (cast<u64>(std::bit_cast<u32>(p.y)) << 20) ^ (cast<u64>(std::bit_cast<u32>(p.z)) << 32)); }
+        for (u32 p : 0..g.primitive_count()) { for (u32 k : 0..g.size_of(p)) { sum = mixed(sum, cast<u64>(g.point_of(p, k)) + cast<u64>(p) * 31); } }
+        return std::ok(sum);
+    }
+    return std::error(std::string::from("it makes nothing"));
+}
+
+
+i32 main(std::span<std::str> args) {
+
+    mut std::darray<std::str> plain = default;
+    mut std::darray<std::str> skipped = default;
+    mut bool check_only = false;
+    mut usize at = 1;
+    while (at < args.length()) {
+        if (args[at] == "--check") { check_only = true; }
+        else if (args[at] == "--skip" && at + 1 < args.length()) {
+            at += 1;
+            skipped.push(args[at]);
+        } else { plain.push(args[at]); }
+        at += 1;
+    }
+    if (plain.is_empty()) {
+        std::println("usage: graph_tidy <content folder> [<path in it> ...] [--skip <path>] [--check]");
+        return 2;
+    }
+    std::filesystem::path root = std::filesystem::path::from(plain[0]);
+    mut GLT::procmesh::generator_registry registry = GLT::procmesh::generator_registry::make();
+    GLT::procmesh::register_builtin_nodes(mut registry);
+    std::darray<std::filesystem::walk_entry<std::filesystem::path>> entries = match (std::filesystem::walk_all(root.clone(),
+        std::filesystem::walk_options{ .include_directories = false })) {
+        std::ok(found) => move found,
+        std::error(_) => {
+            std::println(f"graph_tidy: can't read {plain[0]}");
+            return 1;
+        },
+    };
+    mut std::darray<std::string> paths = default;
+    for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) {
+        std::str full = e.path.as_str();
+        if (!full.ends_with(".gpgraph") && !full.ends_with(".gterrain")) { continue; }
+        std::string path = std::string::from(full.slice(root.as_str().length() + (if (root.as_str().ends_with("/")) { 0 } else { 1 }), full.length()));
+        if (plain.length() > 1 && !plain.as_span().slice(1, plain.length()).any([&path](std::str& p) { return path.as_str().starts_with(p); })) { continue; }
+        if (skipped.any([&path](std::str& p) { return path.as_str().starts_with(p); })) { continue; }
+        paths.push(move path);
+    }
+    paths.sort();
+    mut usize written = 0;
+    mut usize left_out = 0;
+    for (std::string& path : paths) {
+        std::string text = std::filesystem::read_text(root / path.as_str()).value_or(std::string{});
+        std::graph::document read = match (std::graph::read_document(text.as_str())) {
+            std::ok(d) => move d,
+            std::error(p) => {
+                std::println(f"{path.as_str()}: line {p.line}: {p.message.as_str()}");
+                left_out += 1;
+                continue;
+            },
+        };
+        std::graph::library lib = GLT::procmesh::graph_library(registry, if (path.as_str().ends_with(".gterrain")) { "gterrain" } else { "gpgraph" });
+        mut std::graph::document doc = read.clone();
+        std::graph::tidy(mut doc, lib, std::graph::tidy_look{});
+        std::result<u64, std::string> before = made_by(read, path.as_str(), registry, root.clone());
+        std::result<u64, std::string> after = made_by(doc, path.as_str(), registry, root.clone());
+        std::string why = match (before) {
+            std::ok(a) => match (after) {
+                std::ok(b) => if (a == b) { std::string{} } else { std::string::from("it would make something else") },
+                std::error(e) => std::format(f"it wouldn't build any more: {e.as_str()}"),
+            },
+            // (one that takes parameters it can't do without builds neither before nor after)
+            std::error(e) => match (after) {
+                std::ok(_) => std::string::from("it builds only when it is in order"),
+                std::error(f) => if (e == f) { std::string{} } else { std::format(f"{e.as_str()}, then {f.as_str()}") },
+            },
+        };
+        if (!why.is_empty()) {
+            std::println(f"{path.as_str()}: left as it is: {why.as_str()}");
+            left_out += 1;
+            continue;
+        }
+        std::println(f"{path.as_str()}: {read.nodes.length()} nodes, {doc.nodes.length()} in order");
+        if (!check_only) {
+            if (std::filesystem::write_text(root / path.as_str(), std::graph::write_document(doc).as_str()).is_error()) {
+                std::println(f"{path.as_str()}: can't be written");
+                left_out += 1;
+                continue;
+            }
+        }
+        written += 1;
+    }
+    std::println(f"{written} graphs {if (check_only) { "can be put" } else { "put" }} in order, {left_out} left as they are");
+    return if (left_out > 0) { 1 } else { 0 };
+}

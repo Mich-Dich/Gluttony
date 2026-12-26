@@ -817,6 +817,7 @@ namespace GLT::editor {
         bool                                        show_queries = true;
         u64                                         preview_result = 0;     // the result the preview's world shows
         bool                                        show_wire = true;
+        bool                                        wire_chosen = false;    // switched by hand: until then a dense mesh shows without its edges, which would cover it
         bool                                        show_colliders = true;  // the View draws the collider pieces
         bool                                        material_everywhere = false;    // the View draws every part with the mesh's default material (a look at it; not saved)
         std::darray<std::string>                    material_names = default;       // the materials the library has: what the View's picker offers
@@ -1229,6 +1230,7 @@ namespace GLT::editor {
         std::string                                 file = default;
         std::string                                 path = default;
         bool                                        is_space = false;       // a .gblendspace: its space is the graph's only one
+        bool                                        only_look = false;      // a .ganim or .gskel, shown by a graph that isn't saved
         GLT::animation::animation_graph_file        graph = default;
         std::darray<GLT::editor::animation_place>   way = default;          // the last one is shown
         GLT::editor::document_names                 names = default;

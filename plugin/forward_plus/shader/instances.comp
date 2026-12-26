@@ -7,8 +7,9 @@
 // twice (draw_in_phase): first for what was seen last frame, then, against the depth pyramid, for the rest.
 // The shadow views' culling (depth SHADOW_CULLING) is one dispatch for all of them: workgroup row y is shadow view y
 // (the frame's shadow list), whose commands go to phase `pc.phase + y`. It tests the view's frustum without its near
-// plane, picks levels as the camera does (the frame keeps the camera's position and projection), draws cluster records
-// from their level 0 and leaves out what casts no shadow; it counts nothing.
+// plane, picks levels as the camera does (the frame keeps the camera's position and projection), in a sun's cascade no
+// finer than its texels, draws cluster records from their level 0 and leaves out what casts no shadow and what is
+// smaller than a texel; it counts nothing.
 
 layout(local_size_x = 64) in;
 
@@ -37,10 +38,21 @@ void main() {
             if (!in_frustum_far(pc.frame.shadows.items[gl_WorkGroupID.y].view_projection, c, rad)) {
                 return;
             }
+            // a sun's cascade shows what stands in it as big everywhere: what covers less than a texel leaves no shadow
+            // the filter would show, and no level needs to be finer than the cascade's texels
+            float texel = pc.frame.shadows.items[gl_WorkGroupID.y].texel;
+            bool cascade = pc.frame.shadows.items[gl_WorkGroupID.y].position.w < 0.5 && texel > 0.0;
+            if (cascade && rad * 2.0 < texel * 1.25) {
+                return;
+            }
             if ((r.mode & RECORD_CLUSTERS) == 0u) {
                 float size = projected_size(c, rad);
                 if (size < r.cull_size) {
                     return;
+                }
+                if (cascade) {
+                    // (the levels' sizes are for a picture about a thousand pixels high)
+                    size = min(size, rad * 2.0 / (texel * 1000.0));
                 }
                 for (uint i = 1u; i < min(r.level_count, 8u); i++) {
                     if (size <= r.screen_size[i >> 2u][i & 3u]) {

@@ -88,7 +88,8 @@ namespace GLT::editor {
             return GLT::editor::asset_kind::image;
         }
         if (ext == "ogg" || ext == "wav" || ext == "mp3" || ext == "flac") { return GLT::editor::asset_kind::audio; }
-        if (ext == "ed" || ext == "edh") { return GLT::editor::asset_kind::code; }
+        if (ext == "ganimgraph" || ext == "gblendspace" || ext == "gbonemap" || ext == "ganim" || ext == "gskel") { return GLT::editor::asset_kind::animation; }
+        if (ext == "ed" || ext == "edh" || ext == "gscript") { return GLT::editor::asset_kind::code; }
         if (ext == "glsl" || ext == "vert" || ext == "frag" || ext == "comp" || ext == "slang" || ext == "spv") {
             return GLT::editor::asset_kind::shader;
         }
@@ -115,7 +116,20 @@ namespace GLT::editor {
             GLT::editor::asset_kind::config => "Settings files",
             GLT::editor::asset_kind::other => "Other files",
             GLT::editor::asset_kind::prefab => "Prefabs",
+            GLT::editor::asset_kind::animation => "Animations",
         };
+    }
+
+
+    std::static_str type_of_file(std::str extension) {
+
+        std::array<(std::static_str, std::static_str), 23> known = [("ganimgraph", "Animation graph"), ("gblendspace", "Blend space"), ("gbonemap", "Bone map"),
+            ("ganim", "Clips: animations of a skeleton"), ("gskel", "Skeleton"), ("gscript", "Script graph"), ("gpgraph", "Mesh graph"), ("gpmesh", "Procedural mesh"),
+            ("gterrain", "Terrain graph"), ("gmesh", "Mesh"), ("gprefab", "Prefab"), ("gmat", "Material"), ("gminst", "Material instance"), ("gtex", "Texture"),
+            ("genum", "Enum"), ("gaction", "Input action"), ("gmapping", "Input mapping"), ("world", "World"), ("region", "Region of a world"), ("ed", "Script"),
+            ("edh", "Script header"), ("gwidget", "Widget"), ("gdesign", "Design")];
+        for ((std::static_str ext, std::static_str name) : known) { if (extension == ext) { return name; } }
+        return "";
     }
 
 
@@ -145,6 +159,7 @@ namespace GLT::editor {
             GLT::editor::asset_kind::config => std::ui::icon::settings,
             GLT::editor::asset_kind::other => std::ui::icon::file,
             GLT::editor::asset_kind::prefab => std::ui::icon::layers,
+            GLT::editor::asset_kind::animation => std::ui::icon::play,
         };
     }
 
@@ -165,6 +180,7 @@ namespace GLT::editor {
             GLT::editor::asset_kind::config => std::ui::color::hex(0x9AA3AD),
             GLT::editor::asset_kind::other => std::ui::color::hex(0x9AA3AD),
             GLT::editor::asset_kind::prefab => std::ui::color::hex(0x7FD4A8),
+            GLT::editor::asset_kind::animation => std::ui::color::hex(0xFF9E73),
         };
     }
 

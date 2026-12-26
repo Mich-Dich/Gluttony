@@ -129,6 +129,17 @@ namespace GLT::procmesh {
     }
 
 
+    struct cone_node {
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut std::modeling::geometry g = std::modeling::cone(radius, top, height, segments.max(3), rows.max(1), cap);
+            if (standing) { for (mut std::math::vec3& p : g.positions.as_mut_span()) { p.y += height * 0.5; } }
+            return g;
+        }
+    }
+
+
     struct circle_node {
 
         std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return std::modeling::circle(radius, segments.max(3)); }
@@ -1069,6 +1080,26 @@ namespace GLT::procmesh {
     }
 
 
+    struct sdf_ellipsoid_node {
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            std::modeling::sdf f = std::modeling::sdf_ellipsoid(center, radii);
+            return std::modeling::sdf_geometry(f);
+        }
+    }
+
+
+    struct sdf_cone_node {
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            std::modeling::sdf f = std::modeling::sdf_cone(from, to, radius, radius_to);
+            return std::modeling::sdf_geometry(f);
+        }
+    }
+
+
     struct sdf_capsule_node {
 
         std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
@@ -1099,6 +1130,33 @@ namespace GLT::procmesh {
     }
 
 
+    struct sdf_limb_node {
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            std::modeling::sdf f = std::modeling::sdf_limb(points.as_span(), sizes.as_span(), up);
+            return std::modeling::sdf_geometry(f);
+        }
+    }
+
+
+    struct sdf_mirror_node {
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            std::modeling::sdf inner = match (std::modeling::sdf_of(field)) {
+                std::some(x) => x.clone(),
+                std::none => {
+                    ctx.fail("sdf_mirror: its input isn't a distance field");
+                    return std::modeling::geometry{};
+                },
+            };
+            std::modeling::sdf f = std::modeling::sdf_mirrored(inner, cast<u32>(cast<u8>(axis)));
+            return std::modeling::sdf_geometry(f);
+        }
+    }
+
+
     struct sdf_combine_node {
 
         std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
@@ -1110,14 +1168,14 @@ namespace GLT::procmesh {
                     return std::modeling::geometry{};
                 },
             };
-            std::modeling::sdf fb = match (std::modeling::sdf_of(b)) {
-                std::some(x) => x.clone(),
-                std::none => {
+            mut std::modeling::sdf f = move fa;
+            for (std::modeling::geometry& other : b) {
+                if (std::modeling::sdf_of(other) is std::some(fb)) { f = std::modeling::sdf_combine(f, fb, operation, smooth); }
+                else {
                     ctx.fail("sdf_combine: input b isn't a distance field");
                     return std::modeling::geometry{};
-                },
-            };
-            std::modeling::sdf f = std::modeling::sdf_combine(fa, fb, operation, smooth);
+                }
+            }
             return std::modeling::sdf_geometry(f);
         }
     }
@@ -1584,6 +1642,7 @@ namespace GLT::procmesh {
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::grid_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::tile_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::tube_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::cone_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::circle_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sphere_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::line_node>());
@@ -1655,8 +1714,12 @@ namespace GLT::procmesh {
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_sphere_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_box_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_capsule_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_cone_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_ellipsoid_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_torus_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_cylinder_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_limb_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_mirror_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_combine_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_transform_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::sdf_noise_node>());

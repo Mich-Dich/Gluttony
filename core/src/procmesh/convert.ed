@@ -14,10 +14,10 @@ namespace GLT::procmesh {
     // CONSTANTS =======================================================================================================
 
     // Names a variable of the converted code doesn't take: words of the language and functions of GLT::procmesh
-    private compile_time std::array<std::static_str, 76> reserved_names = ["if", "else", "for", "while", "match", "return", "break",
+    private compile_time std::array<std::static_str, 77> reserved_names = ["if", "else", "for", "while", "match", "return", "break",
         "continue", "mut", "move", "this", "true", "false", "default", "struct", "class", "enum", "namespace", "import", "in",
         "auto", "static", "private", "public", "template", "type", "view", "unsafe", "ctx", "g", "std", "game", "loop",
-        "compile_time", "run_time", "check", "override", "interface", "box", "grid", "tube", "circle", "line", "sphere",
+        "compile_time", "run_time", "check", "override", "interface", "box", "grid", "tube", "cone", "circle", "line", "sphere",
         "polygon", "sweep", "loft", "revolve", "transform", "merge", "extrude", "inset", "reverse", "mirror", "fuse",
         "triangulate", "normals", "bevel", "subdivide", "ramp", "ramp_color", "uv_box", "uv_planar", "uv_cylinder",
         "polyline", "arc", "rectangle", "spline", "resample", "face", "copy_to_points", "array_along", "run_node",
@@ -435,10 +435,14 @@ namespace GLT::procmesh {
             if (args.length() != 1 || args[0].parts.length() <= part) { return std::error(std::format(f"{name}(vector)")); }
             return std::ok(GLT::procmesh::number_code(args[0].parts[part].as_str()));
         }
-        if (name == "dot" || name == "cross" || name == "normalize" || name == "distance" || name == "rotate_y") {
-            usize takes = if (name == "normalize") { 1 } else { 2 };
+        if (name == "dot" || name == "cross" || name == "normalize" || name == "distance" || name == "rotate_y" || name == "noise") {
+            usize takes = if (name == "normalize" || name == "noise") { 1 } else { 2 };
             if (args.length() != takes) { return std::error(std::format(f"{name}() takes {takes} values")); }
             std::span<std::string> a = args[0].parts.as_span();
+            if (name == "noise") {
+                if (a.length() != 3) { return std::error(std::string::from("noise(vector of 3)")); }
+                return std::ok(GLT::procmesh::number_code(std::format(f"std::math::noise::perlin(std::math::vec3<f64>::make({a[0].as_str()}, {a[1].as_str()}, {a[2].as_str()}))").as_str()));
+            }
             if (name == "normalize") {
                 mut std::string sum = default;
                 for (usize i : 0..a.length()) {
@@ -481,7 +485,7 @@ namespace GLT::procmesh {
             || name == "values") {
             return std::error(std::format(f"{name}() works on lists and maps, which aren't written as Edax yet"));
         }
-        usize wanted = if (name == "min" || name == "max" || name == "pow") { 2 } else if (name == "clamp" || name == "lerp") { 3 } else { 1 };
+        usize wanted = if (name == "min" || name == "max" || name == "pow") { 2 } else if (name == "clamp" || name == "lerp" || name == "smoothstep") { 3 } else { 1 };
         if (args.length() != wanted) { return std::error(std::format(f"{name}() takes {wanted} values")); }
         mut usize width = 1;
         for (GLT::procmesh::code_value& a : args) {
@@ -503,6 +507,7 @@ namespace GLT::procmesh {
                 else if (name == "pow") { std::format(f"std::math::pow({a0}, {x[1].as_str()})") }
                 else if (name == "clamp") { std::format(f"({a0}).max({x[1].as_str()}).min({x[2].as_str()})") }
                 else if (name == "lerp") { std::format(f"({a0} + ({x[1].as_str()} - {a0}) * {x[2].as_str()})") }
+                else if (name == "smoothstep") { std::format(f"std::math::smoothstep({a0}, {x[1].as_str()}, {x[2].as_str()})") }
                 else { return std::error(std::format(f"there is no function {name}()")); };
             out.parts.push(move r);
         }

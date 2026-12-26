@@ -302,6 +302,40 @@ namespace forward_plus {
         }));
     }
 
+    // The pipelines `placements` need and nobody has made yet, all at once: a world's first frame asks for dozens, and
+    // together, on several threads, they take a fraction of the time
+    private std::result<void, std::string> make_missing(vk::device<GLT::platform::vulkan>& g, mut forward_plus::render_state& s,
+        mut forward_plus::draw_context& ctx, std::span<forward_plus::placement> placements) {
+
+        std::trace::zone traced = std::trace::begin("forward+ new pipelines");
+        mut std::hash_map<u64, bool> looked_at = default;
+        mut std::hash_map<u64, bool> asked = default;
+        mut std::darray<forward_plus::pipelines_wanted> wanted = default;
+        for (forward_plus::placement& p : placements) {
+            mut usize key = 0;
+            mut u32 attributes = 0;
+            mut bool drawable = false;
+            if (s.meshes.get(p.entity) is std::some(mesh)) {
+                key = mesh.key;
+                attributes = mesh.attributes;
+                drawable = mesh.count > 0;
+            }
+            if (!drawable) { continue; }
+            for (std::shared_ptr<GLT::render::material_instance>& material : *p.materials) {
+                u64 look = std::stable_hash::step((*material).shader_key(), (cast<u64>(key) << 32) ^ cast<u64>(attributes));
+                if (looked_at.contains(look)) { continue; }
+                looked_at.insert(look, true);
+                if (forward_plus::variant_for(g, mut s, mut ctx, *material, attributes) is std::some(variant)) {
+                    u64 id = forward_plus::pipelines_id(key, variant);
+                    if (s.pipeline_of.contains(id) || asked.contains(id)) { continue; }
+                    asked.insert(id, true);
+                    wanted.push(forward_plus::wanted_pipelines(s, key, variant, (*material).settings()));
+                }
+            }
+        }
+        return forward_plus::make_pipelines(g, mut s, wanted.as_span());
+    }
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
@@ -537,7 +571,9 @@ namespace forward_plus {
         mut std::darray<GLT::render::submesh> parts = default;
         s.skins.clear();
         s.skin_joints = 0;
-        for (forward_plus::placement& p : placements) {
+        mut bool all_there = false;             // the pipelines of the placements from here on
+        for (usize number : 0..placements.length()) {
+            forward_plus::placement& p = placements[number];
             // what the draw needs of the mesh, copied: making pipelines changes the state the mesh is in
             mut usize key = 0;
             mut u32 attributes = 0;
@@ -588,6 +624,16 @@ namespace forward_plus {
                 std::option<forward_plus::draw_item> item = match (made.get(memo)) {
                     std::some(found) => std::some(found),
                     std::none => {
+                        if (!all_there) {
+                            bool missing = match (forward_plus::variant_for(g, mut s, mut ctx, *materials[slot], attributes)) {
+                                std::some(variant) => !s.pipeline_of.contains(forward_plus::pipelines_id(key, variant)),
+                                std::none => false,
+                            };
+                            if (missing) {
+                                forward_plus::make_missing(g, mut s, mut ctx, placements.slice(number, placements.length()))?;
+                                all_there = true;
+                            }
+                        }
                         std::option<forward_plus::draw_item> fresh = forward_plus::make_draw(g, mut s, mut ctx, key, attributes, lit,
                             materials[slot].clone(), mut arena, mut uploaded)?;
                         if (fresh is std::some(f)) { made.insert(memo, f); }

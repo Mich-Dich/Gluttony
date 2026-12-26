@@ -43,6 +43,19 @@ namespace forward_plus {
     void release_dropped(mut forward_plus::render_state& s);
 
 
+    // The place of a mesh key's pipelines with a material variant in render_state.pipeline_of
+    u64 pipelines_id(usize key, usize variant);
+
+
+    // What the pipelines of a mesh key with a compiled material variant and the material's settings are to be like
+    forward_plus::pipelines_wanted wanted_pipelines(forward_plus::render_state& s, usize key, usize variant, GLT::render::material_settings settings);
+
+
+    // Makes the pipelines of all of `wanted`, on several threads (a driver takes milliseconds for each)
+    std::result<void, std::string> make_pipelines(vk::device<GLT::platform::vulkan>& g, mut forward_plus::render_state& s,
+        std::span<forward_plus::pipelines_wanted> wanted);
+
+
     // The pipelines of a mesh key (render_state.keys) with a compiled material variant (render_state.variants) and the
     // material's settings, made the first time a draw needs them: an index into render_state.pipelines
     std::result<usize, std::string> pipelines_for(vk::device<GLT::platform::vulkan>& g,

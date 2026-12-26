@@ -127,10 +127,20 @@ namespace game_loop {
                 {
                     std::trace::zone traced = std::trace::begin("events");
                     timing.enter("events and assets");
-                    GLT::application::windows().poll_events();
-                    GLT::application::events().deliver();
-                    GLT::application::handle_requests();
-                    GLT::application::run_main_thread_jobs();
+                    {
+                        std::trace::zone part = std::trace::begin("events: the window system's");
+                        GLT::application::windows().poll_events();
+                    }
+                    {
+                        std::trace::zone part = std::trace::begin("events: delivered");
+                        GLT::application::events().deliver();
+                        GLT::application::handle_requests();
+                    }
+                    {
+                        std::trace::zone part = std::trace::begin("events: work left for the main thread");
+                        GLT::application::run_main_thread_jobs();
+                    }
+                    std::trace::zone part = std::trace::begin("events: changed assets");
                     GLT::application::services().update_assets();
                     timing.leave();
                 }

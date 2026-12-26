@@ -1,5 +1,25 @@
 # Gluttony changes (2026-12-26)
 
+## Frame spikes, animation files that open, cones and limbs, graphs in order (morning)
+Nothing was committed. **Build and install edaxc first** (its standard library changed), then the engine. The first build takes longer than usual.
+
+- **Opening animation files:** graph, clips, skeleton, blend space and bone map looked the same in Content, and a double click on clips (`.ganim`) or a skeleton (`.gskel`) did nothing without a word. Each has a picture of its own now, the tooltip names the
+  type, clips and skeletons open in a window to look at, and what nothing can open says so. A file picker shows an icon that opens what is picked.
+- **Cone:** node *Cone* (with a top radius: a frustum). For soft shapes *Cone (SDF)*, *Ellipsoid (SDF)*, *Limb (SDF)* (a line of oval cross sections, one skin: bodies, legs, fins) and *Mirror (SDF)*. *Combine (SDF)* takes any number of shapes. Formulas have `noise` and `smoothstep`.
+- **Graphs in order:** *Tidy up* in every graph with steps, by the layout of Storm Keeper's boat: a line for each part, its steps from left to right, values under the step that uses them. `graph_tidy <content folder> [--skip <folder>]` (new tool in core)
+  does it for a project and writes only graphs that make the same as before.
+- **Preview of a dense mesh:** its edges stay off until asked for; they covered it.
+
+### Speed, from the trace of 03:04
+- **Turning boats:** turning the stirred water took 37 to 44 ms in single frames. Eight times as fast now (41.6 before, 5.4 ms now, for 65,536 cells on the machine here).
+- **Debug builds:** the engine's core and the plugins editor, realistic_sky, world and screens are optimized in debug builds too, as most plugins already were. To step through a file in a debugger, give it `@std::optimize{ .level = std::build::optimization::none };`.
+- **The first picture and Play** waited up to a second for pipelines made one after another. All that a frame misses are made at once on several threads.
+- **Play** made the collision shapes of all rocks and boats again (524 ms). Sessions share them now (`physics_plugin::made_shapes`).
+- **Shadows of the sun:** what is smaller than a texel of a cascade isn't drawn into it, meshes are as coarse there as its texels allow, and the farthest cascade is drawn every third frame.
+- **Trace:** *events* is split up, for the rest of its spikes.
+
+**Checked** on a software GPU: opening each kind of animation file, *Tidy up* and the previews by hand, all animals in pictures, the Vulkan validation layer with the new shadows (one message, older than these changes), Storm Keeper's code built with the new graphs, all tests. **Not checked:** the laptop, so none of its frame times.
+
 ## Animation graphs, and the search for the GPU's hang (night)
 Nothing was committed. **Build and install edaxc first** (its standard library changed), then the engine. Delete `core/test/graph_test.ed` (its tests are in `animation_graph_test.ed`, for the new graph).
 

@@ -214,6 +214,15 @@ namespace forward_plus {
     }
 
 
+    // The farthest cascade as it was drawn last: its view, where the eye was then, for how many frames it was used since
+    struct kept_cascade {
+
+        forward_plus::shadow_view                                   view = default;
+        std::math::vec3<f64>                                        eye = default;
+        u32                                                         used = 0;
+    }
+
+
     // A light as the shaders read it (shader/common.glsl, light): world space
     struct gpu_light {
 
@@ -519,6 +528,19 @@ namespace forward_plus {
         failed,
     }
 
+
+    // What the pipelines of a mesh key with a material variant are to be like (mesh_pipelines), before they are made
+    struct pipelines_wanted {
+
+        u64                                                         id = 0;                     // their place in render_state.pipeline_of
+        vk::graphics_pipeline_desc                                  forward = default;
+        std::option<vk::graphics_pipeline_desc>                     blended_depth = std::none;
+        std::option<vk::graphics_pipeline_desc>                     front = std::none;
+        std::option<vk::graphics_pipeline_desc>                     depth = std::none;
+        std::option<vk::graphics_pipeline_desc>                     wire = std::none;
+        std::option<vk::graphics_pipeline_desc>                     shadow = std::none;
+        std::option<vk::graphics_pipeline_desc>                     shadow_clipped = std::none;
+    }
 
     // The pipelines of a mesh key with a material variant: the forward pass's, the depth prepass's (opaque and
     // masked triangles) and the Wireframe view's
@@ -907,6 +929,8 @@ namespace forward_plus {
         std::option<vk::pipeline<GLT::platform::vulkan>>            particles = std::none;              // the particles after what is blended (shader/particle.vert/.frag)
         u32                                                         shadow_count = 0;                   // this frame's shadow views (each a phase of the culling)
         std::darray<forward_plus::shadow_view>                      shadows = default;                  // this frame's shadow views, then the features' scene views
+        std::option<forward_plus::kept_cascade>                     far_cascade = std::none;            // shadows: the farthest cascade as it lies in the atlas
+        bool                                                        far_cascade_kept = false;           // this frame uses it as it is
         u32                                                         atlas_count = 0;                    // how many of them are the atlas's
         std::darray<forward_plus::drawn_view>                       scene_views = default;
         GLT::render::feature_host                                   features = GLT::render::feature_host::make();   // the renderer's, while its frame is recorded

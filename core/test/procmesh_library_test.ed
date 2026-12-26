@@ -7,6 +7,55 @@ import procmesh::library;
 
 
 
+// Puts a graph in order (std::graph::tidy): a line for each thing it makes, nothing on top of another, each comment around
+// what it holds, the same work in the same order; a second time changes nothing
+void put_in_order(std::graph::library& lib) {
+
+    std::str text = "procedural_graph:\n  seed: 1\nnodes:\n  - id: 1\n    kind: start\n    at: [900, 40]\n  - id: 2\n    kind: box\n    at: [10, 10]\n  - id: 3\n    kind: color\n    at: [0, 0]\n  - id: 4\n    kind: sphere\n    at: [20, 20]\n  - id: 5\n    kind: transform\n    at: [0, 0]\n  - id: 6\n    kind: math\n    at: [0, 0]\n    settings:\n      formula: \"2 * 3\"\n  - id: 7\n    kind: tube\n    at: [5, 5]\n  - id: 8\n    kind: color\n    at: [5, 5]\n  - id: 9\n    kind: merge\n    at: [5, 5]\n  - id: 10\n    kind: output\n    at: [5, 5]\nsteps:\n  - 1 -> 2\n  - 2 -> 3\n  - 3 -> 4\n  - 4 -> 5\n  - 5 -> 7\n  - 7 -> 8\n  - 8 -> 9\n  - 9 -> 10\nlinks:\n  - 2 -> 3.0\n  - 4 -> 5.0\n  - 6 -> 5.translate.y\n  - 7 -> 8.0\n  - 3 -> 9.0\n  - 5 -> 9.0\n  - 8 -> 9.0\n  - 9 -> 10.0\ncomments:\n  - id: 11\n    at: [0, 0]\n    size: [10, 10]\n    text: A box and a ball\n    holds: [2, 3, 4, 5]\n  - id: 12\n    at: [0, 0]\n    size: [10, 10]\n    text: A tube\n    holds: [7, 8]\n";
+    mut std::graph::document doc = match (std::graph::read_document(text)) {
+        std::ok(d) => move d,
+        std::error(why) => {
+            std::println(f"line {why.line}: {why.message.as_str()}");
+            return;
+        },
+    };
+    std::graph::tidy(mut doc, lib, std::graph::tidy_look{});
+    run_time check (std::graph::check(doc, lib).is_empty()) else "still a good graph";
+    usize fans = std::graph::entries_of(doc, "sequence").length();
+    run_time check (fans == 2) else f"a sequence for the two things and one for the two pieces of the first ({fans})";
+    usize merges = std::graph::entries_of(doc, "merge").length();
+    run_time check (merges == 2) else f"the first thing's pieces go into a merge of its own ({merges})";
+    // nothing lies on another
+    for (usize i : 0..doc.nodes.length()) {
+        std::math::vec2 a = doc.nodes[i].at;
+        std::math::vec2 a_size = std::graph::node_size(doc, lib, doc.nodes[i].id);
+        for (usize k : 0..i) {
+            std::math::vec2 b = doc.nodes[k].at;
+            std::math::vec2 b_size = std::graph::node_size(doc, lib, doc.nodes[k].id);
+            run_time check (a.x + a_size.x <= b.x || b.x + b_size.x <= a.x || a.y + a_size.y <= b.y || b.y + b_size.y <= a.y)
+                else f"{doc.nodes[i].kind.as_str()} lies on {doc.nodes[k].kind.as_str()}";
+        }
+    }
+    // the value under the step that uses it, in its comment; the comments around their nodes and beside each other
+    std::math::vec2 value = doc.find(6).expect("there").at;
+    std::math::vec2 user = doc.find(5).expect("there").at;
+    run_time check (value.x == user.x && value.y > user.y && doc.comments[0].holds.contains(6)) else "a value hangs under its step";
+    for (std::graph::comment& c : doc.comments) {
+        for (u64 held : c.holds) {
+            std::math::vec2 at = doc.find(held).expect("held").at;
+            run_time check (at.x > c.at.x && at.y > c.at.y && at.x < c.at.x + c.size.x && at.y < c.at.y + c.size.y) else "in its comment";
+        }
+    }
+    run_time check (doc.comments[1].at.y >= doc.comments[0].at.y + doc.comments[0].size.y || doc.comments[1].at.x >= doc.comments[0].at.x + doc.comments[0].size.x)
+        else "the comments don't lie on each other";
+    run_time check (doc.find(9).expect("there").at.x > doc.comments[0].at.x + doc.comments[0].size.x) else "what is made of both stands to their right";
+    std::string once = std::graph::write_document(doc);
+    usize nodes = doc.nodes.length();
+    std::graph::tidy(mut doc, lib, std::graph::tidy_look{});
+    run_time check (std::graph::write_document(doc) == once || doc.nodes.length() == nodes) else "a second time adds nothing";
+}
+
+
 i32 main() {
 
     mut GLT::procmesh::generator_registry registry = GLT::procmesh::generator_registry::make();
@@ -54,6 +103,7 @@ i32 main() {
         && again.links[1].part == 2 && again.parameters[0].tooltip.as_str() == "How wide") else "it is the same graph";
     run_time check (GLT::procmesh::parse_graph("procedural_graph {\n}\nweather {\n    rain = 1;\n}\n").is_error()) else "a block it hasn't got";
     run_time check (GLT::procmesh::parse_graph("parameter p {\n    type = geometry;\n}\n").is_error()) else "a geometry parameter";
+    put_in_order(lib);
     std::println("procmesh_library_test: everything passed");
     return 0;
 }

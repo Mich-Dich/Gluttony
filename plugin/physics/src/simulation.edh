@@ -90,10 +90,34 @@ namespace physics_plugin {
 
     // CLASS DECLARATION ===============================================================================================
 
+    // The shapes of compound and height field colliders, for all sessions: a game's world starts with the shapes the
+    // editor's world already has, instead of making them again (half a second for a world full of rocks). By what they
+    // are made from (made_shapes::key_of), so a changed collider gets another one. Shapes no session asked for lately
+    // are forgotten
+    class made_shapes {
+
+        // What the shape of `c` is made from as one number: `points` is the key of its pieces or heights, `shift` how far
+        // its center of mass is moved
+        static u64 key_of(GLT::physics::collider& c, u64 points, std::math::vec3 scale, std::math::vec3 shift);
+
+        std::option<jolt::shape> find(u64 key) mut;
+
+        void keep(u64 key, jolt::shape& shape) mut;
+
+        // A session begins: shapes that none of the last `sessions_kept` asked for are forgotten
+        void next_session() mut;
+
+        usize count();
+    }
+
+
     class jolt_simulation : GLT::physics::simulation {
 
         // An empty world with the settings of `world` (GLT::physics::settings, or its defaults)
         static std::result<physics_plugin::jolt_simulation, jolt::error> make(std::ecs::world& world);
+
+        // Takes the shapes other sessions made from `shapes`, and leaves its own there (without: it makes all itself)
+        void share_shapes(std::shared_ptr<std::mutex<physics_plugin::made_shapes>> shapes) mut;
 
         void begin_pass(mut std::ecs::world& world, mut std::event::router& events, f32 seconds, bool running) mut override;
 

@@ -1932,6 +1932,7 @@ namespace forward_plus {
             s.shadows = if (s.indirect_count && shadows_on && settings.shadows) { forward_plus::plan_shadows(shadow_casters.as_span(), mut shaded, eye_camera) }
                 else { std::darray<forward_plus::shadow_view>{} };
             s.atlas_count = cast::truncate<u32>(s.shadows.length());
+            s.far_cascade_kept = forward_plus::keep_far_cascade(mut s.far_cascade, s.shadows.as_mut_span(), eye_camera.eye);
             // the scene views the render features asked for: culled and drawn as a sun's shadow view is, into images of their own
             std::span<GLT::render::scene_view> asked_views = features.views();
             for (GLT::render::scene_view& v : asked_views) {

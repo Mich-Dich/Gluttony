@@ -176,6 +176,29 @@ namespace GLT::procmesh {
     }
 
 
+    // A cone along Y with its tip up (cut off when its top has a radius)
+    @GLT::procmesh::node{ .name = "cone", .category = "Make", .description = "A cone along Y, its tip up" }
+    struct cone_node {
+
+        @GLT::procmesh::parameter{ .tooltip = "The radius of its base (m)" }
+        f32                                         radius = 0.5;
+        @GLT::procmesh::parameter{ .tooltip = "The radius at its top (m; 0: a tip)" }
+        f32                                         top = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "How tall it is along y (m)" }
+        f32                                         height = 1.0;
+        @GLT::procmesh::parameter{ .tooltip = "How many sides go around it" }
+        u32                                         segments = 24;
+        @GLT::procmesh::parameter{ .tooltip = "How many rings of faces from its base to its tip" }
+        u32                                         rows = 1;
+        @GLT::procmesh::parameter{ .tooltip = "Close its base (and its top when it is cut off)" }
+        bool                                        cap = true;
+        @GLT::procmesh::parameter{ .tooltip = "Its base stands on y = 0 (off: its middle is there, as a tube's)" }
+        bool                                        standing = false;
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
     // A filled circle in XZ facing up
     @GLT::procmesh::node{ .name = "circle", .category = "Make", .description = "A filled circle in XZ" }
     struct circle_node {
@@ -1428,6 +1451,36 @@ namespace GLT::procmesh {
     }
 
 
+    // A field of an ellipsoid: a ball with a radius of its own along each axis
+    @GLT::procmesh::node{ .name = "sdf_ellipsoid", .category = "Solids", .description = "A distance field: an ellipsoid (an egg, a body)", .gives = GLT::procmesh::value_kind::field }
+    struct sdf_ellipsoid_node {
+
+        @GLT::procmesh::parameter{ .tooltip = "Where its middle is" }
+        std::math::vec3                             center = default;
+        @GLT::procmesh::parameter{ .tooltip = "Its radius along x, y and z (m)" }
+        std::math::vec3                             radii = std::math::vec3::make(0.5, 0.35, 0.7);
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // A field of a cone with round ends from one point to another: a limb, a horn, a snout
+    @GLT::procmesh::node{ .name = "sdf_cone", .category = "Solids", .description = "A distance field: a cone with round ends (a limb, a horn)", .gives = GLT::procmesh::value_kind::field }
+    struct sdf_cone_node {
+
+        @GLT::procmesh::parameter{ .tooltip = "Where one end is" }
+        std::math::vec3                             from = default;
+        @GLT::procmesh::parameter{ .tooltip = "Where the other end is" }
+        std::math::vec3                             to = std::math::vec3::make(0.0, 1.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "How thick it is at the first end (m)" }
+        f32                                         radius = 0.25;
+        @GLT::procmesh::parameter{ .tooltip = "How thick it is at the other end (m; 0: a tip)" }
+        f32                                         radius_to = 0.05;
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
     // A field of a capsule from one point to another
     @GLT::procmesh::node{ .name = "sdf_capsule", .category = "Solids", .description = "A distance field: a capsule", .gives = GLT::procmesh::value_kind::field }
     struct sdf_capsule_node {
@@ -1475,12 +1528,43 @@ namespace GLT::procmesh {
     }
 
 
-    // Two fields combined (intersect, union or difference), blended over `smooth` metres
-    @GLT::procmesh::node{ .name = "sdf_combine", .category = "Solids", .description = "Two distance fields combined, smoothly", .gives = GLT::procmesh::value_kind::field }
+    // A limb as a field: a body, a leg, a neck, a fin (std::modeling::sdf_limb)
+    @GLT::procmesh::node{ .name = "sdf_limb", .category = "Solids", .description = "A body, a leg, a neck or a fin along a smooth curve, as a distance field", .gives = GLT::procmesh::value_kind::field }
+    struct sdf_limb_node {
+
+        @GLT::procmesh::parameter{ .tooltip = "Where it goes: a smooth curve runs through these points" }
+        std::darray<std::math::vec3>                points = std::darray<std::math::vec3>::from([std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(0.0, 0.5, 0.0), std::math::vec3::make(0.0, 1.0, 0.1)]);
+        @GLT::procmesh::parameter{ .tooltip = "How thick it is at each point: half its width, half its height (m) and how far it is turned around the curve (degrees). A fin has a small width" }
+        std::darray<std::math::vec3>                sizes = std::darray<std::math::vec3>::from([std::math::vec3::make(0.15, 0.15, 0.0), std::math::vec3::make(0.1, 0.1, 0.0), std::math::vec3::make(0.05, 0.05, 0.0)]);
+        @GLT::procmesh::parameter{ .tooltip = "The way its height goes, as far as the curve lets it" }
+        std::math::vec3                             up = std::math::vec3::make(0.0, 1.0, 0.0);
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // The axis a mirror stands across
+    enum mirror_axis : u8 { x = 0, y, z }
+
+
+    // A field and its mirror image
+    @GLT::procmesh::node{ .name = "sdf_mirror", .category = "Solids", .description = "A distance field and its mirror image: a leg made once is there twice", .gives = GLT::procmesh::value_kind::field }
+    struct sdf_mirror_node {
+
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::field, .tooltip = "The distance field to mirror: what is on the axis' positive side counts" } std::modeling::geometry field = default;
+        @GLT::procmesh::parameter{ .tooltip = "The axis across which it is mirrored" }
+        GLT::procmesh::mirror_axis                  axis = GLT::procmesh::mirror_axis::x;
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // A field and others combined with it one after the other (intersect, union or difference), blended over `smooth` metres
+    @GLT::procmesh::node{ .name = "sdf_combine", .category = "Solids", .description = "Distance fields combined, smoothly", .gives = GLT::procmesh::value_kind::field }
     struct sdf_combine_node {
 
         @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::field, .tooltip = "The first distance field" } std::modeling::geometry a = default;
-        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::field, .tooltip = "The second distance field" } std::modeling::geometry b = default;
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::field, .tooltip = "The fields combined with it, one after the other: link any number" } std::darray<std::modeling::geometry> b = default;
         @GLT::procmesh::parameter{ .tooltip = "Union: both together; difference: a without b; intersection: only where both are" }
         std::modeling::boolean_op                   operation = std::modeling::boolean_op::union;
         @GLT::procmesh::parameter{ .tooltip = "How far the joint is blended (m; 0: a sharp joint)" }
