@@ -1,0 +1,38 @@
+// Lightning in the clouds and the rain before the camera: what cloud_settle.comp kept with the light of this frame's flashes on it. On
+// its own, so that the picture the next frames go on from knows nothing of a flash that is over
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(target);
+    if (at.x >= size.x || at.y >= size.y) {
+        return;
+    }
+    vec4 clouds = texelFetch(picture, at, 0);
+    vec2 where = texelFetch(places, at, 0).rg * 1000.0;
+    vec3 light = vec3(0.0);
+    if (clouds.a < 0.999) {
+        vec2 uv = (vec2(at) + 0.5) / vec2(size);
+        vec4 ahead = frame.inverse_view_projection * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+        vec3 d = normalize(ahead.xyz / ahead.w);
+        // folds of the cloud that take less light are thicker before the flash too
+        float fold = dot(clouds.rgb, vec3(0.3, 0.5, 0.2)) / max(1.0 - clouds.a, 0.05);
+        float around = dot(textureLod(picture, uv, 0.0).rgb + textureLod(picture, uv + vec2(0.03, 0.0), 0.0).rgb + textureLod(picture, uv - vec2(0.03, 0.0), 0.0).rgb
+            + textureLod(picture, uv + vec2(0.0, 0.05), 0.0).rgb, vec3(0.3, 0.5, 0.2)) * 0.25 / max(1.0 - clouds.a, 0.05);
+        float folds = clamp(fold / max(around, 1e-4), 0.4, 1.8);
+        for (int i = 0; i < 3; i++) {
+            vec4 flash = params.flashes[i];
+            if (flash.w <= 0.0) {
+                continue;
+            }
+            // the nearest place of the view's part in the cloud to the flash
+            float begins = min(where.x, length(flash.xyz));
+            float along = clamp(dot(flash.xyz, d), begins, max(begins, min(where.y * 1.3 - 0.3 * where.x, 80000.0)));
+            float away = length(d * along - flash.xyz);
+            light += vec3(0.72, 0.82, 1.0) * flash.w * (1.0 * exp(-away / 800.0) + 0.22 / (1.0 + away * away / 6.0e6)) * folds;
+        }
+        light *= (1.0 - clouds.a) * exp(-params.flash_air.x * min(where.x, 8000.0));
+    }
+    imageStore(target, at, vec4(clouds.rgb + light, clouds.a));
+}

@@ -1,0 +1,300 @@
+import std;
+import animation::skeleton;
+import render::mesh;
+
+
+
+// IMPLEMENTATION ======================================================================================================
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The attributes of a geometry that say what its points follow
+    private struct bind_attributes {
+
+        std::modeling::handle                       a = default;
+        std::modeling::handle                       b = default;
+        std::modeling::handle                       share = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The three attributes, added where they aren't there yet
+    private GLT::procmesh::bind_attributes bind_on(mut std::modeling::geometry& g) {
+
+        std::array<f32, 1> none = [0.0];
+        return GLT::procmesh::bind_attributes{ .a = g.add_text_attribute(std::modeling::owner::point, GLT::procmesh::bind_a_name, ""),
+            .b = g.add_text_attribute(std::modeling::owner::point, GLT::procmesh::bind_b_name, ""),
+            .share = g.add_attribute(std::modeling::owner::point, GLT::procmesh::bind_share_name, 1, none.as_span()) };
+    }
+
+
+    // Whether point `p` is a bone, or a socket: they follow nothing
+    private bool is_place(std::modeling::geometry& g, std::modeling::handle bones, std::modeling::handle sockets, u32 p) {
+
+        return (bones.valid() && !g.get_text(bones, p).is_empty()) || (sockets.valid() && !g.get_text(sockets, p).is_empty());
+    }
+
+
+    // A frame at `at` with z along `ahead`, y as near to `up` as that leaves it
+    private std::math::mat4x3 frame_of(std::math::vec3 at, std::math::vec3 ahead, std::math::vec3 up) {
+
+        mut std::math::vec3 z = std::math::normalize_or_zero(ahead);
+        if (std::math::length(z) < 0.5) { z = std::math::vec3::make(0.0, 0.0, 1.0); }
+        mut std::math::vec3 x = std::math::normalize_or_zero(std::math::cross(up, z));
+        if (std::math::length(x) < 0.5) {
+            x = std::math::normalize_or_zero(std::math::cross(std::math::vec3::make(0.0, 0.0, 1.0), z));
+            if (std::math::length(x) < 0.5) { x = std::math::vec3::make(1.0, 0.0, 0.0); }
+        }
+        return std::math::mat4x3::from_columns(x, std::math::cross(z, x), z, at);
+    }
+
+
+    // Where along `line` (0 at its start, 1 at its end; before and after it on the ends' own directions) `at` is
+    private f32 share_along(std::span<std::math::vec3> line, f32 whole, std::math::vec3 at) {
+
+        mut f32 best = 1.0e30;
+        mut f32 found = 0.0;
+        mut f32 before = 0.0;
+        for (usize i : 0..line.length() - 1) {
+            std::math::vec3 way = line[i + 1] - line[i];
+            f32 long = std::math::length(way);
+            if (long < 1.0e-9) { continue; }
+            mut f32 t = std::math::dot(at - line[i], way) / (long * long);
+            if (i > 0) { t = t.max(0.0); }
+            if (i + 2 < line.length()) { t = t.min(1.0); }
+            std::math::vec3 away = at - (line[i] + way * t.clamp(0.0, 1.0));
+            f32 far = std::math::dot(away, away);
+            if (far < best) {
+                best = far;
+                found = (before + long * t) / whole;
+            }
+            before += long;
+        }
+        return found;
+    }
+
+
+    // The place on `line` at `share` of its length
+    private std::math::vec3 place_on(std::span<std::math::vec3> line, f32 whole, f32 share) {
+
+        mut f32 left = share * whole;
+        for (usize i : 0..line.length() - 1) {
+            f32 long = std::math::length(line[i + 1] - line[i]);
+            if (left <= long && long > 1.0e-9) { return line[i] + (line[i + 1] - line[i]) * (left / long); }
+            left -= long;
+        }
+        return line[line.length() - 1];
+    }
+
+
+    private std::option<u16> joint_of(std::hash_map<std::string, u16>& joints, std::str name) {
+
+        if (joints.get(std::string::from(name)) is std::some(found)) { return std::some(found); }
+        return std::none;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void add_bone(mut std::modeling::geometry& g, std::str name, std::str parent, std::math::vec3 at, std::math::vec3 ahead, std::math::vec3 up) {
+
+        std::array<f32, 3> usual_z = [0.0, 0.0, 1.0];
+        std::array<f32, 3> usual_y = [0.0, 1.0, 0.0];
+        std::modeling::handle named = g.add_text_attribute(std::modeling::owner::point, GLT::procmesh::bone_name, "");
+        std::modeling::handle above = g.add_text_attribute(std::modeling::owner::point, GLT::procmesh::bone_parent_name, "");
+        std::modeling::handle z = g.add_attribute(std::modeling::owner::point, GLT::procmesh::bone_z_name, 3, usual_z.as_span());
+        std::modeling::handle y = g.add_attribute(std::modeling::owner::point, GLT::procmesh::bone_y_name, 3, usual_y.as_span());
+        u32 p = g.add_point(at);
+        g.set_text(named, p, name);
+        g.set_text(above, p, parent);
+        g.set_vec3(z, p, ahead);
+        g.set_vec3(y, p, up);
+    }
+
+
+    std::darray<GLT::procmesh::made_bone> bones_of(std::modeling::geometry& g) {
+
+        mut std::darray<GLT::procmesh::made_bone> out = default;
+        std::modeling::handle named = g.find(std::modeling::owner::point, GLT::procmesh::bone_name);
+        if (!named.valid()) { return out; }
+        std::modeling::handle above = g.find(std::modeling::owner::point, GLT::procmesh::bone_parent_name);
+        std::modeling::handle z = g.find(std::modeling::owner::point, GLT::procmesh::bone_z_name);
+        std::modeling::handle y = g.find(std::modeling::owner::point, GLT::procmesh::bone_y_name);
+        mut std::darray<GLT::procmesh::made_bone> found = default;
+        for (u32 p : 0..g.point_count()) {
+            std::str name = g.get_text(named, p);
+            if (name.is_empty() || found.any([name](GLT::procmesh::made_bone& b) -> bool { return b.name.as_str() == name; })) { continue; }
+            found.push(GLT::procmesh::made_bone{ .name = std::string::from(name), .parent = std::string::from(if (above.valid()) { g.get_text(above, p) } else { "" }),
+                .frame = GLT::procmesh::frame_of(g.positions[cast<usize>(p)], if (z.valid()) { g.get_vec3(z, p) } else { std::math::vec3::make(0.0, 0.0, 1.0) },
+                    if (y.valid()) { g.get_vec3(y, p) } else { std::math::vec3::make(0.0, 1.0, 0.0) }) });
+        }
+        for (mut GLT::procmesh::made_bone& b : found.as_mut_span()) {
+            if (b.parent.is_empty()) { continue; }
+            b.parent = if (b.parent == b.name) { std::string{} } else { b.parent.clone() };
+        }
+        // the parents first; what is left in a circle becomes roots
+        mut bool more = true;
+        while (more) {
+            more = false;
+            for (GLT::procmesh::made_bone& b : found) {
+                if (out.any([&b](GLT::procmesh::made_bone& o) -> bool { return o.name == b.name; })) { continue; }
+                bool known = found.any([&b](GLT::procmesh::made_bone& o) -> bool { return o.name == b.parent; });
+                bool ready = !known || out.any([&b](GLT::procmesh::made_bone& o) -> bool { return o.name == b.parent; });
+                if (!ready) { continue; }
+                out.push(GLT::procmesh::made_bone{ .name = b.name.clone(), .parent = if (known) { b.parent.clone() } else { std::string{} }, .frame = b.frame });
+                more = true;
+            }
+        }
+        for (GLT::procmesh::made_bone& b : found) {
+            if (out.any([&b](GLT::procmesh::made_bone& o) -> bool { return o.name == b.name; })) { continue; }
+            out.push(GLT::procmesh::made_bone{ .name = b.name.clone(), .frame = b.frame });
+        }
+        return out;
+    }
+
+
+    void bind_points(mut std::modeling::geometry& g, std::str bone, std::str other) {
+
+        GLT::procmesh::bind_attributes to = GLT::procmesh::bind_on(mut g);
+        std::modeling::handle bones = g.find(std::modeling::owner::point, GLT::procmesh::bone_name);
+        std::modeling::handle sockets = g.find(std::modeling::owner::point, "socket");
+        for (u32 p : 0..g.point_count()) {
+            if (!g.get_text(to.a, p).is_empty() || GLT::procmesh::is_place(g, bones, sockets, p)) { continue; }
+            g.set_text(to.a, p, if (!other.is_empty() && g.positions[cast<usize>(p)].x < 0.0) { other } else { bone });
+        }
+    }
+
+
+    void lay_bones(mut std::modeling::geometry& g, std::str name, std::str parent, std::span<std::math::vec3> line, u32 count, std::math::vec3 up) {
+
+        if (line.length() < 2 || count == 0) { return; }
+        mut f32 whole = 0.0;
+        for (usize i : 0..line.length() - 1) { whole += std::math::length(line[i + 1] - line[i]); }
+        if (whole < 1.0e-9) { return; }
+        f32 many = cast::round<f32>(count);
+
+        // the surface first: the bones' own points come after
+        GLT::procmesh::bind_attributes to = GLT::procmesh::bind_on(mut g);
+        std::modeling::handle bones = g.find(std::modeling::owner::point, GLT::procmesh::bone_name);
+        std::modeling::handle sockets = g.find(std::modeling::owner::point, "socket");
+        mut std::darray<std::string> names = default;
+        for (u32 i : 0..count) { names.push(std::format(f"{name}_{i + 1}")); }
+        for (u32 p : 0..g.point_count()) {
+            if (!g.get_text(to.a, p).is_empty() || GLT::procmesh::is_place(g, bones, sockets, p)) { continue; }
+            // a bone moves what is around its middle, half of what is where the next one begins
+            f32 at = GLT::procmesh::share_along(line, whole, g.positions[cast<usize>(p)]) * many - 0.5;
+            f32 floor = at.floor();
+            f32 share = at - floor;
+            i32 first = cast::saturate<i32>(floor);
+            if (first < 0) {
+                bool only = parent.is_empty() || first < -1;
+                g.set_text(to.a, p, if (parent.is_empty()) { names[0].as_str() } else { parent });
+                if (!only) {
+                    g.set_text(to.b, p, names[0].as_str());
+                    g.set_f32(to.share, p, share);
+                }
+                continue;
+            }
+            usize a = cast::saturate<usize>(first).min(names.length() - 1);
+            g.set_text(to.a, p, names[a].as_str());
+            if (a + 1 < names.length()) {
+                g.set_text(to.b, p, names[a + 1].as_str());
+                g.set_f32(to.share, p, share);
+            }
+        }
+        for (u32 i : 0..count) {
+            std::math::vec3 at = GLT::procmesh::place_on(line, whole, cast::round<f32>(i) / many);
+            std::math::vec3 next = GLT::procmesh::place_on(line, whole, cast::round<f32>(i + 1) / many);
+            GLT::procmesh::add_bone(mut g, names[cast<usize>(i)].as_str(), if (i == 0) { parent } else { names[cast<usize>(i - 1)].as_str() }, at, next - at, up);
+        }
+    }
+
+
+    std::option<GLT::animation::skeleton_asset> skeleton_of(std::span<GLT::procmesh::made_bone> bones) {
+
+        if (bones.is_empty()) { return std::none; }
+        mut std::darray<GLT::animation::bone> out = default;
+        for (usize i : 0..bones.length()) {
+            mut i32 parent = -1;
+            for (usize k : 0..i) { if (bones[k].name == bones[i].parent) { parent = cast::saturate<i32>(k); } }
+            std::math::mat4x3 own = if (parent < 0) { bones[i].frame } else { std::math::inverse(bones[cast::saturate<usize>(parent)].frame) * bones[i].frame };
+            out.push(GLT::animation::bone{ .name = bones[i].name.clone(), .parent = parent,
+                .rest = std::math::transform{ .translation = own.c3, .rotation = std::math::normalize(std::math::quat::from_mat3(std::math::mat3::from_columns(own.c0, own.c1, own.c2))),
+                    .scale = std::math::vec3::make(1.0, 1.0, 1.0) } });
+        }
+        return match (GLT::animation::skeleton_asset::make(move out)) {
+            std::ok(s) => std::some(move s),
+            std::error(_) => std::none,
+        };
+    }
+
+
+    GLT::render::mesh_skin skin_of(std::span<GLT::procmesh::made_bone> bones) {
+
+        mut GLT::render::mesh_skin out = default;
+        for (GLT::procmesh::made_bone& b : bones) { out.joints.push(GLT::render::skin_joint{ .name = b.name.clone(), .inverse_bind = std::math::inverse(b.frame) }); }
+        return out;
+    }
+
+
+    std::darray<GLT::render::skin_vertex> weights_of(std::modeling::geometry& g, std::span<GLT::procmesh::made_bone> bones) {
+
+        mut std::hash_map<std::string, u16> joints = default;
+        for (usize i : 0..bones.length()) { joints.insert(bones[i].name.clone(), cast::saturate<u16>(i)); }
+        std::modeling::handle a = g.find(std::modeling::owner::point, GLT::procmesh::bind_a_name);
+        std::modeling::handle b = g.find(std::modeling::owner::point, GLT::procmesh::bind_b_name);
+        std::modeling::handle share = g.find(std::modeling::owner::point, GLT::procmesh::bind_share_name);
+        mut std::darray<GLT::render::skin_vertex> out = std::darray<GLT::render::skin_vertex>::with_capacity(cast<usize>(g.point_count()));
+        for (u32 p : 0..g.point_count()) {
+            std::option<u16> first = if (a.valid()) { GLT::procmesh::joint_of(joints, g.get_text(a, p)) } else { std::none };
+            std::option<u16> second = if (b.valid()) { GLT::procmesh::joint_of(joints, g.get_text(b, p)) } else { std::none };
+            mut u16 one = 0;
+            if (first is std::some(j)) { one = j; }
+            else if (second is std::some(j)) { one = j; }
+            else {
+                mut f32 best = 1.0e30;
+                for (usize i : 0..bones.length()) {
+                    std::math::vec3 away = bones[i].frame.c3 - g.positions[cast<usize>(p)];
+                    f32 far = std::math::dot(away, away);
+                    if (far < best) {
+                        best = far;
+                        one = cast::saturate<u16>(i);
+                    }
+                }
+            }
+            f32 other = if (first.is_some() && second.is_some() && share.valid()) { g.get_f32(share, p).clamp(0.0, 1.0) } else { 0.0 };
+            out.push(GLT::render::skin_vertex{ .joints = [one, second.value_or(0), 0, 0], .weights = std::math::vec4::make(1.0 - other, other, 0.0, 0.0) });
+        }
+        return out;
+    }
+
+
+    std::string skeleton_path(std::str mesh_path) {
+
+        return if (mesh_path.ends_with(".gmesh")) { std::format(f"{mesh_path.slice(0, mesh_path.length() - 6)}.gskel") } else { std::format(f"{mesh_path}.gskel") };
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

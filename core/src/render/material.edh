@@ -67,6 +67,8 @@ namespace GLT::render {
     compile_time std::static_str unlit_material = "engine:unlit";
     compile_time std::static_str glass_material = "engine:glass";
     compile_time std::static_str error_material = "engine:error";
+    // A card that shows pictures of a thing from the side it is seen from (the last level of detail of a tree)
+    compile_time std::static_str impostor_material = "engine:impostor";
     // The engine's background: a sky gradient (environment.background's default)
     compile_time std::static_str sky_material = "engine:sky";
 
@@ -306,14 +308,15 @@ namespace GLT::render {
     }
 
     // A texture asset (.gtex): 8-bit RGBA pixels; renderers get them with mips for a usage (material_library)
-    @std::asset::kind{ .name = "glt.texture", .extension = "gtex", .version = 1 }
+    @std::asset::kind{ .name = "glt.texture", .extension = "gtex", .version = 2 }
     struct texture_asset {
 
         std::image::rgba8                           image = default;
     }
 
 
-    // What a .gtex file says about its pixels (chunk "size"; the pixels are the chunk "pixels")
+    // What a .gtex file says about its pixels (chunk "size"; they are the chunk "png", a PNG of them, or "pixels" as they are
+    // in files written before version 2)
     struct texture_info {
 
         u32                                         width = 0;
@@ -342,6 +345,9 @@ namespace GLT::render {
     // imported ("material/stone.gmat", "rock.gtex"): without the leading "asset/", with the asset extension. Names with
     // a ':' and other paths stay as they are
     std::string asset_path_of(std::str old_path);
+
+    // Whether a material slot's name names a material: one with a ':' (added by code) or a .gmat or .gminst file
+    bool names_material(std::str slot);
 
     // Reads a .material file's text. The first problem stops it
     std::result<GLT::render::material_source, GLT::render::source_problem> parse_material(std::str text);
@@ -433,6 +439,10 @@ namespace GLT::render {
 
         // The material slot `slot` is drawn with
         std::str for_slot(usize slot);
+
+        // The same on a mesh: `own`, the mesh's own material for the slot (geometry_data::material_of), where neither the
+        // slot nor the entity names one
+        std::str for_slot_of(usize slot, std::str own);
     }
 
     // CLASS DECLARATION ===============================================================================================

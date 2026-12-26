@@ -1,0 +1,1789 @@
+import std;
+import app::state;
+import ui::skin;
+import ui::widgets;
+import ui::state_canvas;
+import ui::space_canvas;
+import panel::mesh;
+import engine::game::services;
+import engine::game::clock;
+import engine::render::mesh;
+import engine::render::scene;
+import engine::animation::animator;
+import engine::animation::skeleton;
+import engine::animation::clip;
+import engine::animation::pose;
+import engine::animation::graph;
+import engine::animation::player;
+import engine::animation::blend_space;
+import engine::animation::bone_map;
+import engine::animation::bake;
+
+
+
+// IMPLEMENTATION ======================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // What stands for "Any state" on the canvas of a machine
+    private compile_time u64 any_state = 18446744073709551615;
+
+    // The file the preview's entity plays: what is edited, not a file
+    private compile_time std::static_str played_file = "(edited)";
+
+    // How often the animation files are looked at for their clips, seconds
+    private compile_time f64 clips_every = 3.0;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private std::string text_of(GLT::editor::animation_document& d) {
+
+        if (d.is_space) { return if (d.graph.spaces.is_empty()) { std::string{} } else { GLT::animation::write_space(d.graph.spaces[0].space) }; }
+        return GLT::animation::write_animation_graph(d.graph);
+    }
+
+
+    // The graph a blend space's file is edited in: nothing but the space
+    private GLT::animation::animation_graph_file graph_around(GLT::animation::blend_space space) {
+
+        mut GLT::animation::animation_graph_file out = GLT::animation::animation_graph_file{};
+        out.main = out.add_part(GLT::animation::part_kind::pose);
+        out.add_space("Blend space", 1);
+        out.spaces[0].space = move space;
+        return out;
+    }
+
+
+    // Reads `text` as the document's file; why it can't
+    private std::option<std::string> read_into(mut GLT::editor::animation_document& d, std::str text) {
+
+        if (d.is_space) {
+            match (GLT::animation::read_space(text)) {
+                std::ok(space) => {
+                    u64 id = if (d.graph.spaces.is_empty()) { 0 } else { d.graph.spaces[0].id };
+                    GLT::animation::shown_body shown = d.graph.shown.clone();
+                    d.graph = GLT::editor::graph_around(move space);
+                    d.graph.shown = move shown;
+                    if (id != 0) { d.graph.spaces[0].id = id; }
+                },
+                std::error(p) => return std::some(std::format(f"line {p.line}: {p.message.as_str()}")),
+            }
+            return std::none;
+        }
+        match (GLT::animation::read_animation_graph(text)) {
+            std::ok(graph) => { d.graph = move graph; },
+            std::error(p) => return std::some(std::format(f"line {p.line}: {p.message.as_str()}")),
+        }
+        return std::none;
+    }
+
+
+    // Keeps the graph as it is for undo, before an edit; more edits of the same `what` ("" never the same) make no further
+    // step
+    private void before_edit(mut GLT::editor::animation_document& d, std::str what) {
+
+        d.version += 1;
+        if (!what.is_empty() && d.typing.as_str() == what) { return; }
+        d.typing = std::string::from(what);
+        d.undo.push(GLT::editor::text_of(d));
+        if (d.undo.length() > 200) { d.undo.remove(0); }
+        d.redo.clear();
+    }
+
+
+    // Whether a place of the way is still in the graph
+    private bool place_there(GLT::editor::animation_document& d, GLT::editor::animation_place place) {
+
+        return match (place.kind) {
+            GLT::editor::animation_place_kind::part => d.graph.part_index(place.id).is_some(),
+            GLT::editor::animation_place_kind::machine => d.graph.machine_index(place.id).is_some(),
+            GLT::editor::animation_place_kind::space => d.graph.space_index(place.id).is_some(),
+        };
+    }
+
+
+    // The shown part's document made again from the graph (after an undo, a change of the inputs)
+    private void reload_shown(mut GLT::editor::animation_document& d) {
+
+        d.library_stale = true;
+        if (d.graph.part_index(d.shown_part) is std::some(i)) { d.doc = d.graph.with_inputs(i); }
+        d.canvas.version += 1;
+    }
+
+
+    private void undo_animation(mut GLT::editor::animation_document& d, bool undo) {
+
+        std::option<std::string> taken = if (undo) { d.undo.pop() } else { d.redo.pop() };
+        std::string text = match (move taken) {
+            std::some(t) => move t,
+            std::none => return,
+        };
+        std::string now = GLT::editor::text_of(d);
+        if (GLT::editor::read_into(mut d, text.as_str()).is_some()) { return; }
+        if (undo) { d.redo.push(move now); } else { d.undo.push(move now); }
+        d.typing = std::string{};
+        d.version += 1;
+        d.members_changed = false;
+        mut usize good = 0;
+        while (good < d.way.length() && GLT::editor::place_there(d, d.way[good])) { good += 1; }
+        while (d.way.length() > good.max(1)) { d.way.pop(); }
+        GLT::editor::reload_shown(mut d);
+    }
+
+
+    // "Idle to Flee"
+    private std::string way_title(GLT::animation::state_machine& m, GLT::animation::transition& t) {
+
+        std::string from = match (m.state_index(t.from)) {
+            std::some(i) => m.states[i].name.clone(),
+            std::none => std::string::from("Any state"),
+        };
+        std::string to = match (m.state_index(t.to)) {
+            std::some(i) => m.states[i].name.clone(),
+            std::none => std::string::from("?"),
+        };
+        return std::format(f"{from.as_str()} to {to.as_str()}");
+    }
+
+
+    // What a place is called in the path
+    private std::string place_title(GLT::editor::animation_document& d, GLT::editor::animation_place place) {
+
+        match (place.kind) {
+            GLT::editor::animation_place_kind::machine => {
+                return match (d.graph.machine_index(place.id)) {
+                    std::some(i) => d.graph.machines[i].name.clone(),
+                    std::none => std::string::from("?"),
+                };
+            },
+            GLT::editor::animation_place_kind::space => {
+                return match (d.graph.space_index(place.id)) {
+                    std::some(i) => d.graph.spaces[i].name.clone(),
+                    std::none => std::string::from("?"),
+                };
+            },
+            GLT::editor::animation_place_kind::part => {
+                if (place.id == d.graph.main) { return std::string::from("Graph"); }
+                for (GLT::animation::state_machine& m : d.graph.machines) {
+                    for (GLT::animation::machine_state& s : m.states) { if (s.pose == place.id) { return s.name.clone(); } }
+                    for (GLT::animation::transition& t : m.transitions) {
+                        if (t.condition == place.id) { return std::format(f"{GLT::editor::way_title(m, t).as_str()}: condition"); }
+                        if (t.mix == place.id) { return std::format(f"{GLT::editor::way_title(m, t).as_str()}: change"); }
+                    }
+                }
+                return std::string::from("?");
+            },
+        }
+    }
+
+
+    // `$old` in an expression as `$new`
+    private std::string renamed_in(std::str text, std::str old, std::str wanted) {
+
+        std::string sign = std::format(f"${old}");
+        if (!std::string::from(text).contains(sign.as_str())) { return std::string::from(text); }
+        mut std::string out = default;
+        mut usize at = 0;
+        while (at < text.length()) {
+            std::str rest = text.slice(at, text.length());
+            std::option<usize> next = rest.find(sign.as_str());
+            usize start = match (next) {
+                std::some(i) => i,
+                std::none => {
+                    out.push_str(rest);
+                    return out;
+                },
+            };
+            usize end = start + sign.length();
+            bool whole = if (end >= rest.length()) { true } else {
+                u8 b = rest.byte(end);
+                !((b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95)
+            };
+            out.push_str(rest.slice(0, start));
+            if (whole) { out.push_str(std::format(f"${wanted}").as_str()); } else { out.push_str(sign.as_str()); }
+            at += end;
+        }
+        return out;
+    }
+
+
+    // An input or an output called otherwise, wherever the graph reads or writes it
+    private void rename_in_graph(mut GLT::animation::animation_graph_file& graph, std::str old, std::str wanted, bool input) {
+
+        std::string quoted = std::format(f"\"{old}\"");
+        for (usize p : 0..graph.parts.length()) {
+            for (usize n : 0..graph.parts[p].doc.nodes.length()) {
+                std::string kind = graph.parts[p].doc.nodes[n].kind.clone();
+                for (usize s : 0..graph.parts[p].doc.nodes[n].settings.length()) {
+                    std::graph::setting one = graph.parts[p].doc.nodes[n].settings[s].clone();
+                    bool names = (input && kind.as_str() == "get_variable" && one.name.as_str() == "variable") || (!input && kind.as_str() == "set_output" && one.name.as_str() == "output");
+                    if (names && one.text == quoted) { graph.parts[p].doc.nodes[n].settings[s].text = std::format(f"\"{wanted}\""); }
+                    else if (input && !names) { graph.parts[p].doc.nodes[n].settings[s].text = GLT::editor::renamed_in(one.text.as_str(), old, wanted); }
+                }
+            }
+        }
+        if (!input) { return; }
+        for (mut GLT::animation::state_machine& m : graph.machines.as_mut_span()) {
+            for (mut GLT::animation::transition& t : m.transitions.as_mut_span()) { t.seconds = GLT::editor::renamed_in(t.seconds.as_str(), old, wanted); }
+        }
+        for (mut GLT::animation::graph_space& s : graph.spaces.as_mut_span()) {
+            for (mut GLT::animation::space_point& p : s.space.points.as_mut_span()) { p.animation = GLT::editor::renamed_in(p.animation.as_str(), old, wanted); }
+        }
+    }
+
+
+    // The inputs and outputs as edited in their panel put into the graph, their new names everywhere
+    private void take_members(mut GLT::editor::animation_document& d) {
+
+        d.members_changed = false;
+        GLT::editor::before_edit(mut d, "");
+        if (d.members.parameters.length() == d.graph.inputs.length()) {
+            for (usize i : 0..d.graph.inputs.length()) {
+                std::string old = d.graph.inputs[i].name.clone();
+                std::string now = d.members.parameters[i].name.clone();
+                if (old == now || d.members.parameters.any([&old](std::graph::parameter& p) -> bool { return p.name == old; })) { continue; }
+                GLT::editor::rename_in_graph(mut d.graph, old.as_str(), now.as_str(), true);
+                for (mut std::graph::setting& t : d.tries.as_mut_span()) { if (t.name == old) { t.name = now.clone(); } }
+            }
+        }
+        if (d.members.variables.length() == d.graph.outputs.length()) {
+            for (usize i : 0..d.graph.outputs.length()) {
+                std::string old = d.graph.outputs[i].name.clone();
+                std::string now = d.members.variables[i].name.clone();
+                if (old == now || d.members.variables.any([&old](std::graph::variable& v) -> bool { return v.name == old; })) { continue; }
+                GLT::editor::rename_in_graph(mut d.graph, old.as_str(), now.as_str(), false);
+            }
+        }
+        d.graph.inputs = d.members.parameters.clone();
+        d.graph.outputs = d.members.variables.clone();
+        d.members_version = d.version;
+        d.tries_version += 1;
+        GLT::editor::reload_shown(mut d);
+    }
+
+
+    // What is wrong with the part `part`, the machine `machine`: the graph's own findings and the preview's
+    private std::darray<GLT::animation::graph_finding> findings_of(GLT::editor::animation_document& d, u64 part, u64 machine) {
+
+        mut std::darray<GLT::animation::graph_finding> out = default;
+        for (GLT::animation::graph_finding& f : d.findings) { if ((part != 0 && f.part == part) || (machine != 0 && f.machine == machine)) { out.push(f.clone()); } }
+        for (GLT::animation::graph_finding& f : d.play_findings) {
+            if (!((part != 0 && f.part == part) || (machine != 0 && f.machine == machine))) { continue; }
+            if (!out.any([&f](GLT::animation::graph_finding& o) -> bool { return o.node == f.node && o.message == f.message; })) { out.push(f.clone()); }
+        }
+        return out;
+    }
+
+
+    // The path on top: every place of the way as a button that leads back to it, what is wrong, undo, redo and Save
+    private void path_bar(mut std::ui::immediate::scope& w, mut GLT::editor::animation_document& d) {
+
+        mut std::option<usize> back = std::none;
+        {
+            mut std::ui::immediate::scope bar = w.row();
+            std::string file = GLT::editor::animation_label(d.path.as_str());
+            for (usize i : 0..d.way.length()) {
+                mut std::ui::immediate::scope one = bar.id(i);
+                std::string title = if (i == 0) { file.clone() } else { GLT::editor::place_title(d, d.way[i]) };
+                if (i > 0) { one.icon(std::ui::icon::chevron_right, one.painter().tokens.colors.text_muted); }
+                if (one.button(title.as_str(), if (i + 1 == d.way.length()) { std::ui::variant::secondary } else { std::ui::variant::ghost })) { back = std::some(i + 1); }
+            }
+            if (GLT::editor::animation_dirty(d)) { bar.muted(f"(changed)"); }
+            if (!d.problem.is_empty()) { bar.muted(f"{d.problem.as_str()}"); }
+            bar.spacer();
+            usize wrong = d.findings.length();
+            if (wrong > 0) {
+                bar.badge(std::ui::icon::warning, std::format(f"{wrong}").as_str(), bar.painter().tokens.colors.warning);
+                mut std::string all = default;
+                for (usize i : 0..wrong.min(12)) {
+                    GLT::animation::graph_finding& f = d.findings[i];
+                    std::string where = if (f.part != 0) { GLT::editor::place_title(d, GLT::editor::animation_place{ .kind = GLT::editor::animation_place_kind::part, .id = f.part }) }
+                        else { GLT::editor::place_title(d, GLT::editor::animation_place{ .kind = GLT::editor::animation_place_kind::machine, .id = f.machine }) };
+                    all.push_str(std::format(f"{if (i > 0) { "\n" } else { "" }}{where.as_str()}: {f.message.as_str()}").as_str());
+                }
+                bar.tooltip(all.as_str());
+            }
+            if (bar.icon_button(std::ui::icon::undo, "Undo")) { d.undo_request = true; }
+            if (bar.icon_button(std::ui::icon::redo, "Redo")) { d.redo_request = true; }
+            if (bar.button("Save")) { d.save_request = true; }
+            bar.tooltip("Writes the graph to its file (Ctrl+S); what plays it goes on with the new one");
+        }
+        if (back is std::some(depth)) { GLT::editor::animation_back(mut d, depth); }
+    }
+
+
+    // The shown part's nodes
+    private void part_canvas(mut std::ui::immediate::scope& w, mut GLT::editor::animation_document& d, u64 part, std::graph::editor::look& look, u64 look_version,
+        std::graph::editor::input input) {
+
+        usize index = match (d.graph.part_index(part)) {
+            std::some(i) => i,
+            std::none => return,
+        };
+        if (d.shown_part != part) {
+            if (d.shown_part != 0) { d.canvases.insert(d.shown_part, std::take(mut d.canvas)); }
+            d.canvas = match (d.canvases.remove(part)) {
+                std::some(known) => move known,
+                std::none => {
+                    mut std::graph::editor::canvas made = std::graph::editor::canvas{ .check = false, .bar = false };
+                    made.view.fit_next = true;
+                    move made
+                },
+            };
+            d.shown_part = part;
+            GLT::editor::reload_shown(mut d);
+        }
+        if (d.library_stale) {
+            d.library_stale = false;
+            d.library = GLT::animation::part_library(d.graph.parts[index].kind, d.graph, d.bones.as_span());
+        }
+        d.canvas.menu_extras.clear();
+        if (d.canvas.node_menu != 0) {
+            if (d.doc.find(d.canvas.node_menu) is std::some(n)) {
+                if (n.kind.as_str() == "state_machine" || n.kind.as_str() == "blend_space") { d.canvas.menu_extras.push(std::string::from("Open")); }
+            }
+        }
+        u64 version = d.canvas.version;
+        usize count = d.doc.nodes.length();
+        std::graph::editor::canvas_panel(mut w, mut d.doc, d.library, mut d.canvas, look, look_version, input);
+        mut u64 open = 0;
+        if (d.canvas.version != version) {
+            // the canvas keeps the steps of the shown part only: they become steps of the whole file
+            if (d.canvas.undo.is_empty()) { d.version += 1; }
+            else {
+                d.typing = std::string{};
+                GLT::editor::before_edit(mut d, "");
+                d.canvas.undo.clear();
+            }
+            d.graph.parts[index].doc = d.doc.clone();
+            d.graph.parts[index].doc.parameters.clear();
+            d.graph.parts[index].doc.variables.clear();
+            if (d.doc.nodes.length() != count && d.graph.adopt(part)) { GLT::editor::reload_shown(mut d); }
+        }
+        // what is wrong here, for the Details
+        d.canvas.findings.clear();
+        for (GLT::animation::graph_finding& f : GLT::editor::findings_of(d, part, 0)) { d.canvas.findings.push(std::graph::finding{ .node = f.node, .message = f.message.clone() }); }
+        d.canvas.findings_for = d.canvas.version;
+        d.canvas.body_notes.clear();
+        for (std::graph::finding& f : d.canvas.findings) {
+            if (f.node == 0) { continue; }
+            mut std::darray<std::string> lines = default;
+            if (d.canvas.body_notes.get(f.node) is std::some(known)) { lines = known.clone(); }
+            lines.push(f.message.clone());
+            d.canvas.body_notes.insert(f.node, move lines);
+        }
+
+        // a double click on a state machine or a blend space goes into it (on a blend space's title: its fields are below)
+        if (w.ctx.in.mouse_pressed && d.canvas.view.area.contains(w.ctx.in.cursor) && d.canvas.menu_at.is_none() && d.canvas.node_menu == 0) {
+            mut u64 under = 0;
+            for (std::ui::nodes::node_place& n : d.canvas.view.boxes) {
+                if (!n.bounds.contains(w.ctx.in.cursor)) { continue; }
+                under = 0;
+                if (d.doc.find(n.id) is std::some(node)) {
+                    bool title = w.ctx.in.cursor.y < n.bounds.y + 32.0 * d.canvas.view.zoom;
+                    if (node.kind.as_str() == "state_machine" || (node.kind.as_str() == "blend_space" && title)) { under = n.id; }
+                }
+            }
+            if (under != 0 && under == d.pressed_node && input.clock - d.pressed_at < 0.4) {
+                open = under;
+                d.pressed_node = 0;
+            } else {
+                d.pressed_node = under;
+                d.pressed_at = input.clock;
+            }
+        }
+        if (std::take(mut d.canvas.menu_extra_chosen) is std::some(chosen)) { open = chosen.0; }
+        if (open != 0) { GLT::editor::open_node(mut d, open); }
+    }
+
+
+    // Goes into the state machine or the blend space a node of the shown part stands for
+    private void open_node(mut GLT::editor::animation_document& d, u64 node) {
+
+        std::string kind = match (d.doc.find(node)) {
+            std::some(n) => n.kind.clone(),
+            std::none => return,
+        };
+        bool machine = kind.as_str() == "state_machine";
+        std::string text = d.doc.setting(node, if (machine) { "machine" } else { "own" }).value_or(std::string{});
+        u64 id = text.as_str().trim().parse<u64>().value_or(0);
+        GLT::editor::animation_place place = GLT::editor::animation_place{ .kind = if (machine) { GLT::editor::animation_place_kind::machine } else { GLT::editor::animation_place_kind::space }, .id = id };
+        if (GLT::editor::place_there(d, place)) { GLT::editor::animation_go(mut d, place); }
+    }
+
+
+    // The icon of a change's look
+    private std::ui::icon look_icon(GLT::animation::change_look look) {
+
+        return match (look) {
+            GLT::animation::change_look::crossfade => std::ui::icon::layers,
+            GLT::animation::change_look::smooth => std::ui::icon::chart,
+            GLT::animation::change_look::frozen => std::ui::icon::pause,
+            GLT::animation::change_look::cut => std::ui::icon::bolt,
+            GLT::animation::change_look::graph => std::ui::icon::layout,
+        };
+    }
+
+
+    // Goes into the condition of transition `id` of machine `m`
+    private void open_condition(mut GLT::editor::animation_document& d, usize m, u64 id) {
+
+        usize t = match (d.graph.machines[m].transition_index(id)) {
+            std::some(i) => i,
+            std::none => return,
+        };
+        if (d.graph.part_index(d.graph.machines[m].transitions[t].condition).is_none()) {
+            GLT::editor::before_edit(mut d, "");
+            u64 made = d.graph.add_part(GLT::animation::part_kind::condition);
+            d.graph.machines[m].transitions[t].condition = made;
+        }
+        GLT::editor::animation_go(mut d, GLT::editor::animation_place{ .kind = GLT::editor::animation_place_kind::part, .id = d.graph.machines[m].transitions[t].condition });
+    }
+
+
+    private void open_mix(mut GLT::editor::animation_document& d, usize m, u64 id) {
+
+        usize t = match (d.graph.machines[m].transition_index(id)) {
+            std::some(i) => i,
+            std::none => return,
+        };
+        if (d.graph.part_index(d.graph.machines[m].transitions[t].mix).is_none()) {
+            GLT::editor::before_edit(mut d, "");
+            u64 made = d.graph.add_part(GLT::animation::part_kind::mix);
+            d.graph.machines[m].transitions[t].mix = made;
+        }
+        GLT::editor::animation_go(mut d, GLT::editor::animation_place{ .kind = GLT::editor::animation_place_kind::part, .id = d.graph.machines[m].transitions[t].mix });
+    }
+
+
+    // Goes into the pose graph of state `id` of machine `m`
+    private void open_state(mut GLT::editor::animation_document& d, usize m, u64 id) {
+
+        usize s = match (d.graph.machines[m].state_index(id)) {
+            std::some(i) => i,
+            std::none => return,
+        };
+        if (d.graph.part_index(d.graph.machines[m].states[s].pose).is_none()) {
+            GLT::editor::before_edit(mut d, "");
+            u64 made = d.graph.add_part(GLT::animation::part_kind::pose);
+            d.graph.machines[m].states[s].pose = made;
+        }
+        GLT::editor::animation_go(mut d, GLT::editor::animation_place{ .kind = GLT::editor::animation_place_kind::part, .id = d.graph.machines[m].states[s].pose });
+    }
+
+
+    // The states picked, or the transition, taken out of machine `m`
+    private void remove_picked(mut GLT::editor::animation_document& d, usize m, mut GLT::editor::state_view& view) {
+
+        std::darray<u64> gone = view.picked.clone();
+        bool states = gone.any([](u64& id) -> bool { return id != GLT::editor::any_state; });
+        if (!states && view.picked_way == 0) { return; }
+        GLT::editor::before_edit(mut d, "");
+        for (u64 id : gone) {
+            if (id == GLT::editor::any_state) { continue; }
+            d.graph.machines[m].states.retain([id](GLT::animation::machine_state& s) -> bool { return s.id != id; });
+            d.graph.machines[m].transitions.retain([id](GLT::animation::transition& t) -> bool { return t.from != id && t.to != id; });
+        }
+        u64 entry = d.graph.machines[m].entry;
+        if (d.graph.machines[m].state_index(entry).is_none()) { d.graph.machines[m].entry = if (d.graph.machines[m].states.is_empty()) { 0 } else { d.graph.machines[m].states[0].id }; }
+        u64 way = view.picked_way;
+        if (way != 0) { d.graph.machines[m].transitions.retain([way](GLT::animation::transition& t) -> bool { return t.id != way; }); }
+        view.picked.clear();
+        view.picked_way = 0;
+    }
+
+
+    // Copies of the picked states beside them, with the transitions between them
+    private void duplicate_picked(mut GLT::editor::animation_document& d, usize m, mut GLT::editor::state_view& view) {
+
+        std::darray<u64> from = view.picked.clone();
+        if (!from.any([](u64& id) -> bool { return id != GLT::editor::any_state; })) { return; }
+        GLT::editor::before_edit(mut d, "");
+        u64 machine = d.graph.machines[m].id;
+        mut std::hash_map<u64, u64> made = default;
+        view.picked.clear();
+        for (u64 id : from) {
+            GLT::animation::machine_state s = match (d.graph.machines[m].state_index(id)) {
+                std::some(i) => d.graph.machines[m].states[i].clone(),
+                std::none => continue,
+            };
+            u64 copy = d.graph.add_state(machine, s.name.as_str(), std::math::vec2::make(s.at.x + 40.0, s.at.y + 100.0));
+            u64 pose = d.graph.copy_part(s.pose);
+            if (d.graph.machines[m].state_index(copy) is std::some(i)) {
+                d.graph.machines[m].states[i].pose = pose;
+                d.graph.machines[m].states[i].on_enter = s.on_enter.clone();
+                d.graph.machines[m].states[i].on_leave = s.on_leave.clone();
+            }
+            made.insert(id, copy);
+            view.picked.push(copy);
+        }
+        std::darray<GLT::animation::transition> ways = d.graph.machines[m].transitions.clone();
+        for (GLT::animation::transition& t : ways) {
+            u64 a = made.get(t.from).value_or(0);
+            u64 b = made.get(t.to).value_or(0);
+            if (a == 0 || b == 0) { continue; }
+            u64 id = d.graph.add_transition(machine, a, b);
+            u64 condition = d.graph.copy_part(t.condition);
+            u64 mix = d.graph.copy_part(t.mix);
+            if (d.graph.machines[m].transition_index(id) is std::some(i)) {
+                mut GLT::animation::transition copy = t.clone();
+                copy.id = id;
+                copy.from = a;
+                copy.to = b;
+                copy.condition = condition;
+                copy.mix = mix;
+                d.graph.machines[m].transitions[i] = move copy;
+            }
+        }
+    }
+
+
+    // A state machine's canvas and its menu
+    private void machine_canvas(mut std::ui::immediate::scope& w, mut GLT::editor::animation_document& d, u64 machine, std::ui::styled::tokens& t, f64 clock, bool delete_key) {
+
+        usize m = match (d.graph.machine_index(machine)) {
+            std::some(i) => i,
+            std::none => return,
+        };
+        // where the preview is in it
+        mut u64 now = 0;
+        mut u64 under_way = 0;
+        mut f32 share = 1.0;
+        for ((u64, u64, u64, f32) one : d.states) {
+            if (one.0 != machine) { continue; }
+            now = one.1;
+            under_way = one.2;
+            share = one.3;
+        }
+        std::darray<GLT::animation::graph_finding> wrong = GLT::editor::findings_of(d, 0, machine);
+        mut std::darray<GLT::editor::state_box> boxes = default;
+        mut std::darray<GLT::editor::state_way> ways = default;
+        {
+            GLT::animation::state_machine& shown = d.graph.machines[m];
+            mut u64 before = 0;
+            if (under_way != 0) { if (shown.transition_index(under_way) is std::some(i)) { before = shown.transitions[i].from; } }
+            boxes.push(GLT::editor::state_box{ .id = GLT::editor::any_state, .title = std::string::from("Any state"),
+                .at = std::ui::vec2{ .x = shown.any_at.x, .y = shown.any_at.y }, .source_only = true });
+            for (GLT::animation::machine_state& s : shown.states) {
+                u64 part = s.pose;
+                bool bad = wrong.any([&s](GLT::animation::graph_finding& f) -> bool { return f.node == s.id; }) || d.findings.any([part](GLT::animation::graph_finding& f) -> bool { return f.part == part; });
+                boxes.push(GLT::editor::state_box{ .id = s.id, .title = s.name.clone(), .note = GLT::editor::state_note(d, part), .at = std::ui::vec2{ .x = s.at.x, .y = s.at.y },
+                    .start = s.id == shown.entry, .lit = if (s.id == now) { if (under_way != 0) { share.max(0.25) } else { 1.0 } } else if (s.id == before && under_way != 0) { 1.0 - share } else { 0.0 },
+                    .wrong = bad });
+            }
+            for (usize i : 0..shown.transitions.length()) {
+                GLT::animation::transition& way = shown.transitions[i];
+                // several ways out of a state are tried in their order
+                mut u32 nth = 1;
+                mut u32 all = 0;
+                for (usize k : 0..shown.transitions.length()) {
+                    if (shown.transitions[k].from != way.from) { continue; }
+                    all += 1;
+                    if (k < i) { nth += 1; }
+                }
+                u64 condition = way.condition;
+                std::string takes = if (way.look == GLT::animation::change_look::cut) { std::string::from("at once") } else { std::format(f"{std::meta::name_of(way.look)}, {way.seconds.as_str()} s") };
+                ways.push(GLT::editor::state_way{ .id = way.id, .from = if (way.from == 0) { GLT::editor::any_state } else { way.from }, .to = way.to,
+                    .mark = GLT::editor::look_icon(way.look), .number = if (all > 1) { std::format(f"{nth}") } else { std::string{} },
+                    .hint = std::format(f"{GLT::editor::way_title(shown, way).as_str()}: {takes.as_str()} · double click: its condition"),
+                    .share = if (way.id == under_way) { share } else { -1.0 }, .wrong = d.findings.any([condition](GLT::animation::graph_finding& f) -> bool { return f.part == condition; }) });
+            }
+        }
+        mut GLT::editor::state_view view = match (d.machine_views.remove(machine)) {
+            std::some(v) => move v,
+            std::none => GLT::editor::state_view{},
+        };
+        GLT::editor::state_edits edits = GLT::editor::state_canvas(mut w, std::hash_combine(std::hash("animation machine"), machine), t, boxes.as_span(), ways.as_span(), mut view, clock, delete_key);
+
+        if (edits.move_started) { GLT::editor::before_edit(mut d, ""); }
+        for ((u64, std::ui::vec2) one : edits.moved) {
+            d.version += 1;
+            if (one.0 == GLT::editor::any_state) { d.graph.machines[m].any_at = std::math::vec2::make(one.1.x, one.1.y); }
+            else if (d.graph.machines[m].state_index(one.0) is std::some(i)) { d.graph.machines[m].states[i].at = std::math::vec2::make(one.1.x, one.1.y); }
+        }
+        if (edits.linked is std::some(link)) {
+            GLT::editor::before_edit(mut d, "");
+            u64 made = d.graph.add_transition(machine, if (link.0 == GLT::editor::any_state) { 0 } else { link.0 }, link.1);
+            view.picked.clear();
+            view.picked_way = made;
+        }
+        if (edits.linked_to_nothing is std::some(link)) {
+            GLT::editor::before_edit(mut d, "");
+            u64 state = d.graph.add_state(machine, "State", std::math::vec2::make(link.1.x, link.1.y));
+            d.graph.add_transition(machine, if (link.0 == GLT::editor::any_state) { 0 } else { link.0 }, state);
+            view.picked.clear();
+            view.picked.push(state);
+            view.picked_way = 0;
+        }
+        if (edits.remove) { GLT::editor::remove_picked(mut d, m, mut view); }
+
+        // the menu
+        if (edits.menu_at is std::some(at)) {
+            d.menu_at = std::some(at);
+            d.menu_screen = w.ctx.in.cursor;
+            d.menu_flip = true;
+            d.menu_state = edits.menu_state;
+            d.menu_way = edits.menu_way;
+        }
+        mut std::option<u64> open_state = edits.opened;
+        mut std::option<u64> open_way = edits.opened_way;
+        mut std::option<u64> open_mixed = std::none;
+        if (d.menu_at is std::some(at)) {
+            bool flip = std::take(mut d.menu_flip);
+            f32 wide = (230.0 * t.density).round();
+            mut std::ui::immediate::scope menu = w.popup_at("animation machine menu", std::ui::rect{ .x = d.menu_screen.x, .y = d.menu_screen.y, .width = wide, .height = 1.0 }, wide, flip);
+            mut bool chosen = false;
+            if (d.menu_way != 0) {
+                if (menu.menu_item(std::ui::icon::code, "Open the condition", "double-click")) {
+                    open_way = std::some(d.menu_way);
+                    chosen = true;
+                }
+                if (menu.menu_item(std::ui::icon::layout, "Open its own pose graph", "")) {
+                    open_mixed = std::some(d.menu_way);
+                    chosen = true;
+                }
+                if (menu.menu_item(std::ui::icon::trash, "Remove the transition", "Delete")) {
+                    GLT::editor::remove_picked(mut d, m, mut view);
+                    chosen = true;
+                }
+            } else if (d.menu_state != 0) {
+                bool any = d.menu_state == GLT::editor::any_state;
+                if (!any && menu.menu_item(std::ui::icon::layout, "Open its pose graph", "double-click")) {
+                    open_state = std::some(d.menu_state);
+                    chosen = true;
+                }
+                if (!any && menu.menu_item(std::ui::icon::play, "Start here", "")) {
+                    GLT::editor::before_edit(mut d, "");
+                    d.graph.machines[m].entry = d.menu_state;
+                    chosen = true;
+                }
+                if (!any && menu.menu_item(std::ui::icon::copy, "Duplicate", "Ctrl+D")) {
+                    GLT::editor::duplicate_picked(mut d, m, mut view);
+                    chosen = true;
+                }
+                if (!any && menu.menu_item(std::ui::icon::trash, "Remove", "Delete")) {
+                    GLT::editor::remove_picked(mut d, m, mut view);
+                    chosen = true;
+                }
+                if (any) { menu.muted(f"Pull a transition from its ring: it may be taken from every state"); }
+            } else {
+                if (menu.menu_item(std::ui::icon::plus, "Add a state", "")) {
+                    GLT::editor::before_edit(mut d, "");
+                    u64 state = d.graph.add_state(machine, "State", std::math::vec2::make((at.x / 20.0).round() * 20.0, (at.y / 20.0).round() * 20.0));
+                    view.picked.clear();
+                    view.picked.push(state);
+                    view.picked_way = 0;
+                    chosen = true;
+                }
+                if (menu.menu_item(std::ui::icon::maximize, "Show all", "")) {
+                    view.fit_next = true;
+                    chosen = true;
+                }
+            }
+            if (chosen) { menu.close_popup(); }
+            if (chosen || (!flip && !menu.open())) { d.menu_at = std::none; }
+        }
+        d.machine_views.insert(machine, move view);
+        if (open_state is std::some(id)) { if (id != GLT::editor::any_state) { GLT::editor::open_state(mut d, m, id); } }
+        if (open_way is std::some(id)) { GLT::editor::open_condition(mut d, m, id); }
+        if (open_mixed is std::some(id)) {
+            if (d.graph.machines[m].transition_index(id) is std::some(i)) {
+                if (d.graph.machines[m].transitions[i].look != GLT::animation::change_look::graph) {
+                    GLT::editor::before_edit(mut d, "");
+                    d.graph.machines[m].transitions[i].look = GLT::animation::change_look::graph;
+                }
+            }
+            GLT::editor::open_mix(mut d, m, id);
+        }
+    }
+
+
+    // What a state plays, in a few words: its only animation, blend space or machine
+    private std::string state_note(GLT::editor::animation_document& d, u64 part) {
+
+        usize at = match (d.graph.part_index(part)) {
+            std::some(i) => i,
+            std::none => return std::string{},
+        };
+        std::graph::document& doc = d.graph.parts[at].doc;
+        mut std::string out = default;
+        mut usize sources = 0;
+        for (std::graph::node& n : doc.nodes) {
+            std::str kind = n.kind.as_str();
+            if (kind == "animation") {
+                sources += 1;
+                std::string text = doc.setting(n.id, "animation").value_or(std::string{});
+                if (!text.is_empty()) { out = GLT::editor::animation_label(std::text::unquoted(text.as_str()).as_str()); }
+            } else if (kind == "blend_space" || kind == "state_machine") {
+                sources += 1;
+                u64 id = doc.setting(n.id, if (kind == "blend_space") { "own" } else { "machine" }).value_or(std::string{}).as_str().trim().parse<u64>().value_or(0);
+                if (kind == "blend_space") { if (d.graph.space_index(id) is std::some(i)) { out = d.graph.spaces[i].name.clone(); } }
+                else if (d.graph.machine_index(id) is std::some(i)) { out = d.graph.machines[i].name.clone(); }
+            }
+        }
+        return if (sources > 1) { std::format(f"{sources} animations") } else { move out };
+    }
+
+
+    // A blend space's canvas
+    private void space_panel(mut std::ui::immediate::scope& w, mut GLT::editor::animation_document& d, u64 space, std::ui::styled::tokens& t, f64 clock, bool delete_key) {
+
+        usize s = match (d.graph.space_index(space)) {
+            std::some(i) => i,
+            std::none => return,
+        };
+        mut GLT::editor::space_view view = match (d.space_views.remove(space)) {
+            std::some(v) => move v,
+            std::none => GLT::editor::space_view{},
+        };
+        GLT::editor::space_edits edits = GLT::editor::space_canvas(mut w, std::hash_combine(std::hash("animation space"), space), t, d.graph.spaces[s].space, mut view, clock, delete_key);
+        if (edits.move_started) { GLT::editor::before_edit(mut d, ""); }
+        if (edits.moved is std::some(one)) {
+            d.version += 1;
+            d.graph.spaces[s].space.points[one.0].at = one.1;
+        }
+        if (edits.add is std::some(at)) {
+            GLT::editor::before_edit(mut d, "");
+            d.graph.spaces[s].space.points.push(GLT::animation::space_point{ .at = at });
+            view.picked = std::some(d.graph.spaces[s].space.points.length() - 1);
+        }
+        if (edits.remove) {
+            if (view.picked is std::some(i)) {
+                GLT::editor::before_edit(mut d, "");
+                d.graph.spaces[s].space.points.remove(i);
+                view.picked = std::none;
+            }
+        }
+        d.space_views.insert(space, move view);
+    }
+
+
+    // A row of the details: a name, then a field of the width left; whether the text changed
+    private bool text_row(mut std::ui::immediate::scope& w, f32 name_width, std::str name, std::str tooltip, std::str empty, mut std::string& value) {
+
+        mut std::ui::immediate::scope one = w.id(cast::truncate<usize>(std::hash(name)));
+        mut std::ui::immediate::scope row = one.row();
+        row.width(std::ui::px(name_width)).text(f"{name}");
+        row.tooltip(tooltip);
+        row.placeholder(empty);
+        return row.width(std::ui::fill(1.0)).input_text("", mut value);
+    }
+
+
+    // The details of state `i` of machine `m`
+    private void state_details(mut std::ui::immediate::scope& w, mut GLT::editor::animation_document& d, usize m, usize i, f32 name_width) {
+
+        mut GLT::animation::machine_state s = d.graph.machines[m].states[i].clone();
+        w.heading("State");
+        if (GLT::editor::text_row(mut w, name_width, "Name", "What it is called in the path and for the script", "", mut s.name)) {
+            GLT::editor::before_edit(mut d, std::format(f"state name {s.id}").as_str());
+            d.graph.machines[m].states[i].name = s.name.clone();
+        }
+        if (GLT::editor::text_row(mut w, name_width, "On enter", "An event the graph sends when the state is entered", "no event", mut s.on_enter)) {
+            GLT::editor::before_edit(mut d, std::format(f"state enter {s.id}").as_str());
+            d.graph.machines[m].states[i].on_enter = s.on_enter.clone();
+        }
+        if (GLT::editor::text_row(mut w, name_width, "On leave", "An event the graph sends when the state is left", "no event", mut s.on_leave)) {
+            GLT::editor::before_edit(mut d, std::format(f"state leave {s.id}").as_str());
+            d.graph.machines[m].states[i].on_leave = s.on_leave.clone();
+        }
+        std::ui::styled::gap(mut w, 4.0);
+        {
+            mut std::ui::immediate::scope row = w.row();
+            if (row.button("Open its pose graph")) {
+                GLT::editor::open_state(mut d, m, s.id);
+                return;
+            }
+            if (d.graph.machines[m].entry == s.id) { row.muted(f"The machine starts here"); }
+            else if (row.button("Start here")) {
+                GLT::editor::before_edit(mut d, "");
+                d.graph.machines[m].entry = s.id;
+            }
+        }
+        std::ui::styled::gap(mut w, 6.0);
+        w.heading("Transitions");
+        w.muted(f"Tried in this order; the first whose condition is true is taken");
+        GLT::editor::way_list(mut w, mut d, m, s.id);
+    }
+
+
+    // The transitions out of state `from` (0: any state) of machine `m`, in their order, each a button that picks it
+    private void way_list(mut std::ui::immediate::scope& w, mut GLT::editor::animation_document& d, usize m, u64 from) {
+
+        mut std::option<(usize, usize)> swap = std::none;
+        mut std::option<u64> pick = std::none;
+        mut std::option<usize> before = std::none;
+        mut usize count = 0;
+        for (usize i : 0..d.graph.machines[m].transitions.length()) {
+            if (d.graph.machines[m].transitions[i].from != from) { continue; }
+            count += 1;
+            mut std::ui::immediate::scope one = w.id(i);
+            mut std::ui::immediate::scope row = one.row();
+            std::string title = GLT::editor::way_title(d.graph.machines[m], d.graph.machines[m].transitions[i]);
+            if (before is std::some(earlier)) { if (row.icon_button(std::ui::icon::chevron_up, "Tried earlier")) { swap = std::some((earlier, i)); } }
+            if (row.width(std::ui::fill(1.0)).button(title.as_str(), std::ui::variant::ghost)) { pick = std::some(d.graph.machines[m].transitions[i].id); }
+            before = std::some(i);
+        }
+        if (count == 0) { w.muted(f"None yet: drag from the ring around the state to another state"); }
+        if (swap is std::some(two)) {
+            GLT::editor::before_edit(mut d, "");
+            GLT::animation::transition kept = d.graph.machines[m].transitions[two.0].clone();
+            d.graph.machines[m].transitions[two.0] = d.graph.machines[m].transitions[two.1].clone();
+            d.graph.machines[m].transitions[two.1] = kept.clone();
+        }
+        if (pick is std::some(id)) {
+            if (d.machine_views.get_mut(d.graph.machines[m].id) is std::some(view)) {
+                view.picked.clear();
+                view.picked_way = id;
+            }
+        }
+    }
+
+
+    // The details of transition `i` of machine `m`
+    private void way_details(mut std::ui::immediate::scope& w, mut GLT::editor::animation_document& d, usize m, usize i, f32 name_width) {
+
+        mut GLT::animation::transition t = d.graph.machines[m].transitions[i].clone();
+        w.heading(GLT::editor::way_title(d.graph.machines[m], t).as_str());
+        std::string what = std::format(f"transition {t.id}");
+        if (w.button("Open the condition")) {
+            GLT::editor::open_condition(mut d, m, t.id);
+            return;
+        }
+        w.tooltip("The graph that says when it may be taken (a double click on its button)");
+        std::ui::styled::gap(mut w, 4.0);
+        mut bool changed = false;
+        mut std::string kind = default;
+        {
+            mut std::ui::immediate::scope row = w.row();
+            row.width(std::ui::px(name_width)).text(f"Change");
+            row.tooltip("crossfade: both states go on, the new one more and more. smooth: only the new state plays, the motion before runs out into it. frozen: over the pose the old state stopped in. cut: at once. graph: a pose graph of its own gets both poses");
+            if (row.width(std::ui::fill(1.0)).choice("", mut t.look)) { changed = true; }
+        }
+        if (t.look != GLT::animation::change_look::cut) {
+            if (GLT::editor::text_row(mut w, name_width, "Seconds", "How long the change takes: a number, or an expression of the inputs", "0.2", mut t.seconds)) {
+                changed = true;
+                kind = std::string::from("seconds");
+            }
+        }
+        if (t.look == GLT::animation::change_look::crossfade || t.look == GLT::animation::change_look::frozen || t.look == GLT::animation::change_look::graph) {
+            mut std::ui::immediate::scope row = w.row();
+            row.width(std::ui::px(name_width)).text(f"Curve");
+            row.tooltip("How the new state's share grows over the change");
+            if (row.width(std::ui::fill(1.0)).choice("", mut t.curve)) { changed = true; }
+        }
+        if (w.toggle("Only at the animation's end", mut t.when_done)) { changed = true; }
+        w.tooltip("It waits until the animation of the state it leaves is at its end (less the change's time); the condition may then say nothing at all");
+        if (w.toggle("Keep the phase", mut t.keep_phase)) { changed = true; }
+        w.tooltip("The new state's animations start where the old one's are in their cycle: a walk goes on as a run with the same foot");
+        {
+            mut std::ui::immediate::scope row = w.row();
+            row.width(std::ui::px(name_width)).text(f"Interrupted");
+            row.tooltip("While the change is under way: by no other transition, by one that is tried earlier, or by any");
+            if (row.width(std::ui::fill(1.0)).choice("", mut t.interrupted)) { changed = true; }
+        }
+        if (GLT::editor::text_row(mut w, name_width, "Event", "Sent to the script when it is taken", "no event", mut t.event)) {
+            changed = true;
+            kind = std::string::from("event");
+        }
+        if (changed) {
+            GLT::editor::before_edit(mut d, if (kind.is_empty()) { std::string{} } else { std::format(f"{what.as_str()} {kind.as_str()}") }.as_str());
+            d.graph.machines[m].transitions[i] = t.clone();
+        }
+        std::ui::styled::gap(mut w, 4.0);
+        if (t.look == GLT::animation::change_look::graph) {
+            if (w.button("Open its own pose graph")) {
+                GLT::editor::open_mix(mut d, m, t.id);
+                return;
+            }
+            w.tooltip("Gets the poses of both states and how far the change is");
+        }
+        if (w.button("Remove the transition")) {
+            GLT::editor::before_edit(mut d, "");
+            d.graph.machines[m].transitions.remove(i);
+        }
+    }
+
+
+    private void machine_details(mut std::ui::immediate::scope& w, mut GLT::editor::animation_document& d, u64 machine, f32 name_width) {
+
+        usize m = match (d.graph.machine_index(machine)) {
+            std::some(i) => i,
+            std::none => return,
+        };
+        (std::darray<u64> picked, u64 way) = match (d.machine_views.get(machine)) {
+            std::some(v) => (v.picked.clone(), v.picked_way),
+            std::none => (std::darray<u64>{}, 0),
+        };
+        if (d.graph.machines[m].transition_index(way) is std::some(i)) {
+            GLT::editor::way_details(mut w, mut d, m, i, name_width);
+            return;
+        }
+        if (picked.length() == 1) {
+            if (picked[0] == GLT::editor::any_state) {
+                w.heading("Any state");
+                w.muted(f"Its transitions may be taken from every state (but the one they lead to)");
+                GLT::editor::way_list(mut w, mut d, m, 0);
+                return;
+            }
+            if (d.graph.machines[m].state_index(picked[0]) is std::some(i)) {
+                GLT::editor::state_details(mut w, mut d, m, i, name_width);
+                return;
+            }
+        }
+        w.heading("State machine");
+        mut std::string name = d.graph.machines[m].name.clone();
+        if (GLT::editor::text_row(mut w, name_width, "Name", "What its node and the path call it", "", mut name)) {
+            GLT::editor::before_edit(mut d, std::format(f"machine name {machine}").as_str());
+            d.graph.machines[m].name = move name;
+            d.library_stale = true;
+        }
+        std::ui::styled::gap(mut w, 4.0);
+        w.muted(f"Drag from the ring around a state to another one for a transition (let go on nothing: a new state). Double-click a state for its pose graph, a transition's button for its condition. Right click for more.");
+        std::darray<GLT::animation::graph_finding> wrong = GLT::editor::findings_of(d, 0, machine);
+        if (!wrong.is_empty()) {
+            std::ui::styled::gap(mut w, 6.0);
+            w.heading("Problems");
+            for (GLT::animation::graph_finding& f : wrong) { w.text(f"{f.message.as_str()}"); }
+        }
+    }
+
+
+    // An animation picked: the files and their clips, and the graph's inputs that hold one
+    private bool animation_field(mut std::ui::immediate::scope& row, GLT::animation::animation_graph_file& graph, mut std::string& value, mut std::ui::files::folder_view& view) {
+
+        mut std::darray<std::ui::files::choice> offered = default;
+        for (std::graph::parameter& p : graph.inputs) {
+            if (p.value_type.as_str() == GLT::animation::animation_type) { offered.push(std::ui::files::choice{ .value = std::format(f"${p.name.as_str()}"), .label = std::format(f"input {p.name.as_str()}") }); }
+        }
+        for (std::ui::files::choice& c : std::ui::files::choices(mut view, "ganim")) { offered.push(c.clone()); }
+        return std::ui::files::pick(mut row, "", mut value, offered.as_span(), "None", mut view, "ganim").changed;
+    }
+
+
+    private void space_details(mut std::ui::immediate::scope& w, mut GLT::editor::animation_document& d, u64 space, mut std::ui::files::folder_view& view, f32 dense) {
+
+        usize at = match (d.graph.space_index(space)) {
+            std::some(i) => i,
+            std::none => return,
+        };
+        f32 name_width = (90.0 * dense).round();
+        mut GLT::animation::blend_space s = d.graph.spaces[at].space.clone();
+        mut std::option<usize> picked = match (d.space_views.get(space)) {
+            std::some(v) => v.picked,
+            std::none => std::none,
+        };
+        mut std::option<std::string> edited = std::none;        // what was edited, for undo
+        w.heading("Blend space");
+        if (!d.is_space) {
+            mut std::string name = d.graph.spaces[at].name.clone();
+            if (GLT::editor::text_row(mut w, name_width, "Name", "What its node and the path call it", "", mut name)) {
+                GLT::editor::before_edit(mut d, std::format(f"space name {space}").as_str());
+                d.graph.spaces[at].name = move name;
+                d.library_stale = true;
+            }
+        }
+        {
+            mut std::ui::immediate::scope row = w.row();
+            row.width(std::ui::px(name_width)).text(f"Axes");
+            row.tooltip("One: a line. Two: a plane. Three: a cube");
+            mut usize count = s.axes.length().clamp(1, 3) - 1;
+            std::array<std::str, 3> words = ["1D: a line", "2D: a plane", "3D: a cube"];
+            if (row.width(std::ui::fill(1.0)).combo("", mut count, words.as_span())) {
+                while (s.axes.length() > count + 1) { s.axes.pop(); }
+                std::darray<GLT::animation::space_axis> usual = GLT::animation::blend_space::of(3).axes.clone();
+                while (s.axes.length() < count + 1) { s.axes.push(usual[s.axes.length()].clone()); }
+                edited = std::some(std::string{});
+            }
+        }
+        if (w.toggle("Looping", mut s.looping)) { edited = std::some(std::string{}); }
+        w.tooltip("Its animations start again at their end; they share one phase, so they keep step");
+        for (usize i : 0..s.axes.length()) {
+            mut std::ui::immediate::scope one = w.id(100 + i);
+            std::ui::styled::gap(mut one, 6.0);
+            one.muted(f"{if (i == 0) { "Across" } else if (i == 1) { "Up" } else { "Deep" }}");
+            if (GLT::editor::text_row(mut one, name_width, "Means", "What the position along this axis is: speed, turn, slope", std::format(f"axis {i + 1}").as_str(), mut s.axes[i].name)) { edited = std::some(std::format(f"axis {i} name")); }
+            mut std::ui::immediate::scope row = one.row();
+            f32 each = ((row.available_width() - 16.0) / 3.0).max(40.0);
+            if (row.width(std::ui::px(each)).drag("from", mut s.axes[i].min, 0.05)) { edited = std::some(std::format(f"axis {i} min")); }
+            if (row.width(std::ui::px(each)).drag("to", mut s.axes[i].max, 0.05)) { edited = std::some(std::format(f"axis {i} max")); }
+            if (row.width(std::ui::px(each)).drag("smooth", mut s.axes[i].smooth, 0.01)) { edited = std::some(std::format(f"axis {i} smooth")); }
+            row.tooltip("Seconds the position takes to follow what it is given (0: at once)");
+        }
+        std::ui::styled::gap(mut w, 8.0);
+        w.heading("Animations");
+        mut std::option<usize> gone = std::none;
+        for (usize i : 0..s.points.length()) {
+            mut std::ui::immediate::scope one = w.id(200 + i);
+            {
+                mut std::ui::immediate::scope row = one.row();
+                mut bool on = picked.is_some() && picked.value_or(0) == i;
+                if (row.icon_toggle(std::ui::icon::cursor, mut on, "Pick it on the canvas")) { picked = if (on) { std::some(i) } else { std::none }; }
+                {
+                    mut std::ui::immediate::scope field = row.width(std::ui::px((row.available_width() - 40.0 * dense).max(60.0)));
+                    if (GLT::editor::animation_field(mut field, d.graph, mut s.points[i].animation, mut view)) { edited = std::some(std::string{}); }
+                }
+                if (row.icon_button(std::ui::icon::trash, "Take it out")) { gone = std::some(i); }
+            }
+            mut std::ui::immediate::scope row = one.row();
+            f32 each = ((row.available_width() - 8.0 * cast::round<f32>(s.axes.length() + 1)) / cast::round<f32>(s.axes.length() + 1)).max(36.0);
+            if (row.width(std::ui::px(each)).drag(if (s.axes[0].name.is_empty()) { "x" } else { s.axes[0].name.as_str() }, mut s.points[i].at.x, 0.05)) { edited = std::some(std::format(f"point {i} x")); }
+            if (s.axes.length() > 1) {
+                if (row.width(std::ui::px(each)).drag(if (s.axes[1].name.is_empty()) { "y" } else { s.axes[1].name.as_str() }, mut s.points[i].at.y, 0.05)) { edited = std::some(std::format(f"point {i} y")); }
+            }
+            if (s.axes.length() > 2) {
+                if (row.width(std::ui::px(each)).drag(if (s.axes[2].name.is_empty()) { "z" } else { s.axes[2].name.as_str() }, mut s.points[i].at.z, 0.05)) { edited = std::some(std::format(f"point {i} z")); }
+            }
+            if (row.width(std::ui::px(each)).drag("speed", mut s.points[i].speed, 0.01)) { edited = std::some(std::format(f"point {i} speed")); }
+            row.tooltip("How fast it plays against the others");
+        }
+        if (gone is std::some(i)) {
+            s.points.remove(i);
+            picked = std::none;
+            edited = std::some(std::string{});
+        }
+        if (w.button("Add an animation")) {
+            // in the middle of the widest gap of a line, else in the middle
+            std::math::vec3 middle = std::math::vec3::make((s.axes[0].min + s.axes[0].max) * 0.5, if (s.axes.length() > 1) { (s.axes[1].min + s.axes[1].max) * 0.5 } else { 0.0 },
+                if (s.axes.length() > 2) { (s.axes[2].min + s.axes[2].max) * 0.5 } else { 0.0 });
+            s.points.push(GLT::animation::space_point{ .at = middle });
+            picked = std::some(s.points.length() - 1);
+            edited = std::some(std::string{});
+        }
+        if (edited is std::some(what)) {
+            GLT::editor::before_edit(mut d, if (what.is_empty()) { std::string{} } else { std::format(f"space {space} {what.as_str()}") }.as_str());
+            d.graph.spaces[at].space = move s;
+        }
+        if (d.space_views.get_mut(space) is std::some(v)) { v.picked = picked; }
+    }
+
+
+    // What the preview shows the graph on: a mesh, a skeleton, a bone map
+    private void body_section(mut std::ui::immediate::scope& on, mut GLT::editor::animation_document& d, mut std::ui::files::folder_view& files, f32 k) {
+
+        mut GLT::animation::shown_body body = d.graph.shown.clone();
+        f32 name_width = (76.0 * k).round();
+        mut bool changed = false;
+        std::array<std::str, 3> names = ["Mesh", "Skeleton", "Bone map"];
+        std::array<std::str, 3> kinds = ["gmesh", "gskel", "gbonemap"];
+        std::array<std::str, 3> notes = ["The mesh the preview shows (empty: the one beside the skeleton)", "The skeleton it plays on (empty: the one its animations were made for)",
+            "How animations made for another skeleton are put on this one"];
+        std::array<std::str, 3> guessed = [d.body.mesh.as_str(), d.body.skeleton.as_str(), ""];
+        for (usize i : 0..3) {
+            mut std::ui::immediate::scope one = on.id(i);
+            mut std::ui::immediate::scope row = one.row();
+            row.width(std::ui::px(name_width)).text(f"{names[i]}");
+            row.tooltip(notes[i]);
+            std::darray<std::ui::files::choice> offered = std::ui::files::choices(mut files, kinds[i]);
+            mut std::string value = if (i == 0) { body.mesh.clone() } else if (i == 1) { body.skeleton.clone() } else { body.bone_map.clone() };
+            std::string none = if (guessed[i].is_empty()) { std::string::from("None") } else { std::format(f"({GLT::editor::animation_label(guessed[i]).as_str()})") };
+            if (std::ui::files::pick(mut row, "", mut value, offered.as_span(), none.as_str(), mut files, kinds[i]).changed) {
+                changed = true;
+                if (i == 0) { body.mesh = move value; } else if (i == 1) { body.skeleton = move value; } else { body.bone_map = move value; }
+            }
+        }
+        if (changed) {
+            GLT::editor::before_edit(mut d, "");
+            d.graph.shown = move body;
+        }
+    }
+
+
+    // Bake: the clip, its file and its length
+    private void bake_section(mut std::ui::immediate::scope& bake, mut GLT::editor::animation_document& d, f32 k) {
+
+        f32 bake_width = (96.0 * k).round();
+        bake.muted(f"Writes what the preview plays, with the values tried, down as a clip");
+        GLT::editor::text_row(mut bake, bake_width, "Clip", "The clip's name in its file (one of that name is replaced)", "move", mut d.bake.clip);
+        GLT::editor::text_row(mut bake, bake_width, "File", "The animation file it goes into, beside its other clips (.ganim)", GLT::editor::bake_path(d).as_str(), mut d.bake_file);
+        {
+            mut std::ui::immediate::scope row = bake.row();
+            f32 each = ((row.available_width() - 8.0) * 0.5).max(50.0);
+            if (row.width(std::ui::px(each)).drag("Length", mut d.bake.seconds, 0.01)) { d.bake.seconds = d.bake.seconds.clamp(0.02, 600.0); }
+            row.tooltip("How long the clip is, in seconds: for a loop as long as one beat, or a whole number of them");
+            if (row.width(std::ui::px(each)).drag("From", mut d.bake.before, 0.01)) { d.bake.before = d.bake.before.clamp(0.0, 600.0); }
+            row.tooltip("Seconds the graph plays before the clip begins");
+        }
+        bake.toggle("Looping", mut d.bake.looping);
+        bake.tooltip("Its last frame is its first");
+        mut std::ui::immediate::scope row = bake.row();
+        row.spacer();
+        if (row.button("Bake")) { d.bake_request = true; }
+    }
+
+
+    // The file Bake writes to while none is typed: the skeleton's name
+    private std::string bake_path(GLT::editor::animation_document& d) {
+
+        std::str skeleton = d.body.skeleton.as_str();
+        return if (skeleton.ends_with(".gskel")) { std::format(f"{skeleton.slice(0, skeleton.length() - 6)}.ganim") } else { std::string{} };
+    }
+
+
+    // Writes what the preview plays down as a clip; what came of it
+    private std::result<std::string, std::string> bake_preview(mut GLT::editor::animation_document& d, mut GLT::game::services& services, std::thread_pool& workers) {
+
+        mut std::string path = std::string::from(d.bake_file.as_str().trim());
+        if (path.is_empty()) { path = GLT::editor::bake_path(d); }
+        if (path.is_empty()) { return std::error(std::string::from("there is no skeleton to bake it for")); }
+        if (!path.as_str().ends_with(".ganim")) { path.push_str(".ganim"); }
+        mut GLT::animation::bake_settings settings = d.bake.clone();
+        if (settings.clip.as_str().trim().is_empty()) { settings.clip = std::string::from("move"); }
+        settings.skeleton = d.body.skeleton.clone();
+        settings.bone_map = d.body.bone_map.clone();
+        settings.inputs = d.tries.clone();
+        GLT::editor::animation_place place = d.way[d.way.length() - 1];
+        if (place.kind == GLT::editor::animation_place_kind::space) {
+            if (d.space_views.get(place.id) is std::some(v)) {
+                settings.inputs.push(std::graph::setting{ .name = std::string::from("at_x"), .text = std::format(f"{v.probe.x}") });
+                settings.inputs.push(std::graph::setting{ .name = std::string::from("at_y"), .text = std::format(f"{v.probe.y}") });
+                settings.inputs.push(std::graph::setting{ .name = std::string::from("at_z"), .text = std::format(f"{v.probe.z}") });
+            }
+        }
+        GLT::animation::animation_graph_file graph = GLT::editor::graph_to_play(d);
+        GLT::animation::animation_clip clip = GLT::animation::bake_clip(mut services.assets, workers, graph, settings)?;
+        usize tracks = clip.tracks.length();
+        GLT::animation::write_clip(mut services.assets, path.as_str(), settings.skeleton.as_str(), move clip)?;
+        return std::ok(std::format(f"Baked {settings.clip.as_str()} into {path.as_str()} ({settings.seconds:.2} s, {tracks} bones)"));
+    }
+
+
+    // What the preview plays: only the shown part or blend space, or the whole graph
+    private GLT::animation::animation_graph_file graph_to_play(GLT::editor::animation_document& d) {
+
+        GLT::editor::animation_place place = d.way[d.way.length() - 1];
+        if (place.kind == GLT::editor::animation_place_kind::space) { return d.graph.only_space(place.id); }
+        if (d.only_shown && place.kind == GLT::editor::animation_place_kind::part) {
+            if (d.graph.part_index(place.id) is std::some(i)) { if (d.graph.parts[i].kind == GLT::animation::part_kind::pose) { return d.graph.only_part(place.id); } }
+        }
+        return d.graph.clone();
+    }
+
+
+    // The first animation the graph names: in an input, a node or a blend space
+    private std::option<std::string> first_animation(GLT::editor::animation_document& d) {
+
+        for (std::graph::setting& t : d.tries) { if (t.text.contains(".ganim")) { return std::some(std::text::unquoted(t.text.as_str())); } }
+        for (std::graph::parameter& p : d.graph.inputs) { if (p.text.contains(".ganim")) { return std::some(std::text::unquoted(p.text.as_str())); } }
+        for (GLT::animation::graph_space& s : d.graph.spaces) { for (GLT::animation::space_point& p : s.space.points) { if (p.animation.contains(".ganim")) { return std::some(p.animation.clone()); } } }
+        for (GLT::animation::graph_part& part : d.graph.parts) {
+            for (std::graph::node& n : part.doc.nodes) { for (std::graph::setting& s : n.settings) { if (s.text.contains(".ganim")) { return std::some(std::text::unquoted(s.text.as_str())); } } }
+        }
+        return std::none;
+    }
+
+
+    // What the graph is shown on: what it says, and for what it doesn't say the skeleton its animations were made for with
+    // the mesh of the same name
+    private GLT::animation::shown_body body_of(GLT::editor::animation_document& d, mut GLT::game::services& services) {
+
+        mut GLT::animation::shown_body out = d.graph.shown.clone();
+        if (out.skeleton.is_empty()) {
+            if (!out.mesh.is_empty()) {
+                std::string beside = std::format(f"{out.mesh.as_str().slice(0, out.mesh.length() - 6)}.gskel");
+                if (std::filesystem::exists(services.assets.root() / beside.as_str())) { out.skeleton = move beside; }
+            }
+        }
+        if (out.skeleton.is_empty()) {
+            if (GLT::editor::first_animation(d) is std::some(text)) {
+                std::string file = match (text.as_str().find("#")) {
+                    std::some(i) => std::string::from(text.as_str().slice(0, i)),
+                    std::none => text.clone(),
+                };
+                if (services.assets.load<GLT::animation::animation_asset>(file.as_str()) is std::ok(clip)) {
+                    if (services.assets.get(clip) is std::some(a)) { out.skeleton = a.skeleton.clone(); }
+                }
+                if (out.skeleton.is_empty()) {
+                    if (file.as_str().find(".ganim") is std::some(i)) {
+                        std::string beside = std::format(f"{file.as_str().slice(0, i)}.gskel");
+                        if (std::filesystem::exists(services.assets.root() / beside.as_str())) { out.skeleton = move beside; }
+                    }
+                }
+            }
+        }
+        if (out.mesh.is_empty() && out.skeleton.as_str().ends_with(".gskel")) {
+            std::string beside = std::format(f"{out.skeleton.as_str().slice(0, out.skeleton.length() - 6)}.gmesh");
+            if (std::filesystem::exists(services.assets.root() / beside.as_str())) { out.mesh = move beside; }
+        }
+        return out;
+    }
+
+
+    // A value as a script would read it
+    private std::string shown_value(std::graph::value& v, std::str value_type) {
+
+        if (value_type == "bool") { return std::string::from(if (v.numbers[0] != 0.0) { "true" } else { "false" }); }
+        mut std::string out = default;
+        for (usize i : 0..cast<usize>(v.width)) { out.push_str(std::format(f"{if (i > 0) { ", " } else { "" }}{v.numbers[i]:.2}").as_str()); }
+        return out;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    bool opens_in_animation_editor(std::str path) {
+
+        return path.ends_with(std::format(f".{GLT::animation::graph_extension}").as_str()) || path.ends_with(std::format(f".{GLT::animation::space_extension}").as_str());
+    }
+
+
+    void open_animation(mut GLT::editor::state& st, std::str file, std::str path) {
+
+        for (usize i : 0..st.animations.open.length()) {
+            if (st.animations.open[i].path.as_str() == path) {
+                st.animations.open[i].show_request = true;
+                st.animations.active = i;
+                return;
+            }
+        }
+        mut GLT::editor::animation_document d = GLT::editor::animation_document{ .file = std::string::from(file), .path = std::string::from(path),
+            .is_space = path.ends_with(std::format(f".{GLT::animation::space_extension}").as_str()) };
+        match (std::filesystem::read_text(std::filesystem::path::from(file))) {
+            std::ok(text) => {
+                if (GLT::editor::read_into(mut d, text.as_str()) is std::some(why)) {
+                    GLT::editor::notify(mut st, std::format(f"{path} can't be read: {why.as_str()}").as_str(), true);
+                    return;
+                }
+            },
+            // a new file
+            std::error(_) => {
+                d.graph = if (d.is_space) { GLT::editor::graph_around(GLT::animation::blend_space::of(1)) } else { GLT::animation::animation_graph_file::fresh() };
+                d.problem = std::string::from("the file isn't there yet: saving writes it");
+            },
+        }
+        d.way.push(if (d.is_space) { GLT::editor::animation_place{ .kind = GLT::editor::animation_place_kind::space, .id = d.graph.spaces[0].id } }
+            else { GLT::editor::animation_place{ .kind = GLT::editor::animation_place_kind::part, .id = d.graph.main } });
+        d.saved_version = d.version;
+        d.preview.show_ground = false;
+        st.animations.open.push(move d);
+        st.animations.active = st.animations.open.length() - 1;
+    }
+
+
+    bool animation_dirty(GLT::editor::animation_document& d) { return d.version != d.saved_version; }
+
+
+    bool save_animation(mut GLT::editor::state& st, usize at) {
+
+        if (at >= st.animations.open.length()) { return false; }
+        if (st.animations.open[at].members_changed) { GLT::editor::take_members(mut st.animations.open[at]); }
+        std::string path = st.animations.open[at].path.clone();
+        mut bool written = false;
+        {
+            // parts nothing leads to any more stay in the editor (what was cut can be pasted), not in the file
+            mut GLT::editor::animation_document& d = st.animations.open[at];
+            std::string text = if (d.is_space) { GLT::editor::text_of(d) } else {
+                mut GLT::animation::animation_graph_file clean = d.graph.clone();
+                clean.sweep();
+                GLT::animation::write_animation_graph(clean)
+            };
+            written = std::filesystem::write_text(std::filesystem::path::from(d.file.as_str()), text.as_str()).is_ok();
+            if (written) { d.saved_version = d.version; }
+            d.problem = std::string::from(if (written) { "" } else { "it can't be written" });
+        }
+        GLT::editor::notify(mut st, if (written) { std::format(f"Saved {path.as_str()}") } else { std::format(f"{path.as_str()} can't be written") }.as_str(), !written);
+        return written;
+    }
+
+
+    void animation_requests(mut GLT::editor::animation_document& d) {
+
+        if (std::take(mut d.undo_request)) { GLT::editor::undo_animation(mut d, true); }
+        if (std::take(mut d.redo_request)) { GLT::editor::undo_animation(mut d, false); }
+        if (d.findings_for != d.version && d.canvas.typing.as_str() != "move") {
+            d.findings_for = d.version;
+            d.findings = GLT::animation::check_graph(d.graph);
+            if (d.is_space) { d.findings.clear(); }
+        }
+    }
+
+
+    void animation_go(mut GLT::editor::animation_document& d, GLT::editor::animation_place place) {
+
+        d.menu_at = std::none;
+        d.way.push(place);
+    }
+
+
+    void animation_back(mut GLT::editor::animation_document& d, usize depth) {
+
+        d.menu_at = std::none;
+        while (d.way.length() > depth.max(1)) { d.way.pop(); }
+    }
+
+
+    void animation_canvas(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.animations.active;
+        if (at >= st.animations.open.length()) { return; }
+        std::ui::styled::tokens t = st.tokens;
+        f64 clock = st.clock;
+        bool delete_key = st.input.delete_key;
+        std::graph::editor::input input = std::graph::editor::input{ .cursor = st.input.cursor, .comment_key = st.input.comment_key, .clock = st.clock,
+            .density = st.tokens.density, .delete_key = st.input.delete_key };
+        std::graph::editor::look look = st.procmesh.look.clone();
+        u64 look_version = st.procmesh.look_version;
+        mut GLT::editor::animation_document& d = st.animations.open[at];
+        GLT::editor::path_bar(mut w, mut d);
+        GLT::editor::animation_place place = d.way[d.way.length() - 1];
+        match (place.kind) {
+            GLT::editor::animation_place_kind::part => GLT::editor::part_canvas(mut w, mut d, place.id, look, look_version, input),
+            GLT::editor::animation_place_kind::machine => GLT::editor::machine_canvas(mut w, mut d, place.id, t, clock, delete_key),
+            GLT::editor::animation_place_kind::space => GLT::editor::space_panel(mut w, mut d, place.id, t, clock, delete_key),
+        }
+    }
+
+
+    void preview_picture(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::editor::mesh_preview& view, u64 id, std::str note) {
+
+        std::ui::styled::tokens t = st.tokens;
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = w.available_height().max(120.0) });
+        view.drawn = true;
+        view.wanted = std::windowing::size{ .width = cast::truncate<u32>((r.width * st.scene.pixel_scale).round().max(1.0)),
+            .height = cast::truncate<u32>((r.height * st.scene.pixel_scale).round().max(1.0)) };
+        std::ui::immediate::response over = w.interact(id, r);
+        if (over.state.pressed) {
+            if (view.dragging) {
+                view.yaw -= (over.cursor.x - view.drag_at.x) * 0.008;
+                view.pitch = (view.pitch + (over.cursor.y - view.drag_at.y) * 0.008).clamp(-1.5, 1.5);
+            }
+            view.dragging = true;
+            view.drag_at = over.cursor;
+        } else { view.dragging = false; }
+        if (over.state.hovered && w.ctx.in.scroll != 0.0) { view.distance = (view.distance * 0.88f32.pow(w.ctx.in.scroll)).clamp(0.2, 60.0); }
+        mut std::ui::painter p = w.painter();
+        f32 radius = (6.0 * t.density).round();
+        if (view.texture is std::some(texture)) {
+            p.list.image(texture, r, std::ui::rect{ .width = 1.0, .height = 1.0 }, std::ui::color::white(), radius);
+        } else {
+            std::ui::styled::box(mut p, r, t.sunken, radius);
+            std::ui::styled::backdrop(mut p, r);
+        }
+        std::str words = if (st.scene.renderer.is_empty() || st.scene.texture.is_none()) { "The preview needs the renderer drawing the View" }
+            else if (view.texture.is_none()) { "Starting the preview…" } else { note };
+        if (!words.is_empty()) {
+            f32 wide = p.measure(words, GLT::editor::ui_text(13.0, t.muted)).x;
+            p.text(std::ui::vec2{ .x = r.x + ((r.width - wide) * 0.5).max(8.0), .y = r.y + r.height * 0.5 - 8.0 }, words, GLT::editor::ui_text(13.0, t.muted));
+        }
+    }
+
+
+    void animation_preview(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.animations.active;
+        if (at >= st.animations.open.length()) { return; }
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        mut std::ui::files::folder_view files = std::take(mut st.content.view);
+        mut GLT::editor::mesh_preview view = std::take(mut st.animations.open[at].preview);
+        std::string note = st.animations.open[at].preview_note.clone();
+        {
+            mut GLT::editor::animation_document& d = st.animations.open[at];
+            {
+                mut std::ui::immediate::scope bar = w.row();
+                if (bar.icon_button(if (d.playing) { std::ui::icon::pause } else { std::ui::icon::play }, if (d.playing) { "Pause" } else { "Play" })) { d.playing = !d.playing; }
+                if (bar.icon_button(std::ui::icon::refresh, "Start again from the first state")) { d.restart = true; }
+                f32 high = (26.0 * k).round();
+                std::ui::rect bones = bar.allocate(std::ui::vec2{ .x = (64.0 * k).round(), .y = high });
+                if (GLT::editor::chip(mut bar, t, bones, "Bones", d.show_bones, std::hash("animation bones"))) { d.show_bones = !d.show_bones; }
+                std::ui::rect ground = bar.allocate(std::ui::vec2{ .x = (68.0 * k).round(), .y = high });
+                if (GLT::editor::chip(mut bar, t, ground, "Ground", view.show_ground, std::hash("animation ground"))) { view.show_ground = !view.show_ground; }
+                if (d.way[d.way.length() - 1].kind != GLT::editor::animation_place_kind::space) {
+                    std::ui::rect only = bar.allocate(std::ui::vec2{ .x = (84.0 * k).round(), .y = high });
+                    if (GLT::editor::chip(mut bar, t, only, "Only this", d.only_shown, std::hash("animation only"))) { d.only_shown = !d.only_shown; }
+                    bar.tooltip("Plays only the state whose graph is shown, not the whole graph");
+                }
+                bar.spacer();
+                if (bar.icon_button(std::ui::icon::maximize, "The whole of it in sight")) {
+                    view.distance = 2.6;
+                    view.yaw = 0.6;
+                    view.pitch = 0.35;
+                }
+            }
+            {
+                mut std::ui::immediate::scope on = w.section("Shown on", false);
+                if (on.open()) { GLT::editor::body_section(mut on, mut d, mut files, k); }
+            }
+            {
+                mut std::ui::immediate::scope bake = w.section("Bake to an animation", false);
+                if (bake.open()) { GLT::editor::bake_section(mut bake, mut d, k); }
+            }
+        }
+        std::ui::styled::gap(mut w, 4.0);
+        GLT::editor::preview_picture(mut w, mut st, mut view, std::hash("animation preview"), note.as_str());
+        st.animations.open[at].preview = move view;
+        st.content.view = move files;
+    }
+
+
+    void animation_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.animations.active;
+        if (at >= st.animations.open.length()) { return; }
+        f32 dense = st.tokens.density;
+        f32 name_width = (110.0 * dense).round();
+        mut std::ui::files::folder_view view = std::take(mut st.content.view);
+        {
+            mut GLT::editor::animation_document& d = st.animations.open[at];
+            GLT::editor::animation_place place = d.way[d.way.length() - 1];
+            match (place.kind) {
+                GLT::editor::animation_place_kind::machine => GLT::editor::machine_details(mut w, mut d, place.id, name_width),
+                GLT::editor::animation_place_kind::space => GLT::editor::space_details(mut w, mut d, place.id, mut view, dense),
+                GLT::editor::animation_place_kind::part => {
+                    if (d.shown_part == place.id) {
+                        u64 picked = d.canvas.picked;
+                        std::string kind = match (d.doc.find(picked)) {
+                            std::some(n) => n.kind.clone(),
+                            std::none => std::string{},
+                        };
+                        if (kind.as_str() == "state_machine" || kind.as_str() == "blend_space") {
+                            if (w.button(if (kind.as_str() == "state_machine") { "Open the state machine" } else { "Open the blend space" })) { GLT::editor::open_node(mut d, picked); }
+                        }
+                        std::darray<std::graph::parameter> none = default;
+                        if (picked == 0 && place.id == d.graph.main) {
+                            // the graph's own settings
+                            w.heading("Animation graph");
+                            mut std::string root = d.graph.root_bone.clone();
+                            if (GLT::editor::text_row(mut w, name_width, "Root bone", "The bone whose way over the ground may move the entity (Root motion on its component)", "none", mut root)) {
+                                GLT::editor::before_edit(mut d, "root bone");
+                                d.graph.root_bone = move root;
+                            }
+                        }
+                        u64 version = d.canvas.version;
+                        std::graph::editor::details_panel(mut w, mut d.doc, d.library, mut d.canvas, none.as_span(), mut view, dense);
+                        if (d.canvas.version != version) {
+                            if (d.canvas.undo.is_empty()) { d.version += 1; }
+                            else {
+                                d.typing = std::string{};
+                                GLT::editor::before_edit(mut d, "");
+                                d.canvas.undo.clear();
+                            }
+                            if (d.graph.part_index(place.id) is std::some(i)) {
+                                d.graph.parts[i].doc = d.doc.clone();
+                                d.graph.parts[i].doc.parameters.clear();
+                                d.graph.parts[i].doc.variables.clear();
+                            }
+                        }
+                    }
+                },
+            }
+        }
+        st.content.view = move view;
+    }
+
+
+    void animation_inputs(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.animations.active;
+        if (at >= st.animations.open.length()) { return; }
+        f32 dense = st.tokens.density;
+        std::ui::styled::tokens t = st.tokens;
+        f64 clock = st.clock;
+        mut std::ui::files::folder_view view = std::take(mut st.content.view);
+        {
+            mut GLT::editor::animation_document& d = st.animations.open[at];
+            if (!d.members_changed && d.members_version != d.version) {
+                usize main = d.graph.part_index(d.graph.main).value_or(0);
+                std::graph::document whole = d.graph.with_inputs(main);
+                d.members = std::graph::document{ .parameters = whole.parameters.clone(), .variables = whole.variables.clone() };
+                d.members_version = d.version;
+            }
+            if (!d.is_space) {
+                mut std::ui::immediate::scope bar = w.row();
+                f32 high = (26.0 * dense).round();
+                std::ui::rect values = bar.allocate(std::ui::vec2{ .x = (110.0 * dense).round(), .y = high });
+                if (GLT::editor::chip(mut bar, t, values, "Try values", d.show_values, std::hash("animation values"))) { d.show_values = true; }
+                bar.tooltip("Values the preview plays with; the graph stays as it is");
+                std::ui::rect edit = bar.allocate(std::ui::vec2{ .x = (150.0 * dense).round(), .y = high });
+                if (GLT::editor::chip(mut bar, t, edit, "Inputs and outputs", !d.show_values, std::hash("animation members"))) { d.show_values = false; }
+                bar.tooltip("What a script gives the graph and reads back");
+            }
+            std::ui::styled::gap(mut w, 4.0);
+            if (d.members_library.is_none()) {
+                d.members_library = std::some(GLT::animation::part_library(GLT::animation::part_kind::pose, GLT::animation::animation_graph_file{}, std::darray<std::string>{}.as_span()));
+            }
+            std::graph::library lib = std::take(mut d.members_library).expect("made");
+            if (d.show_values || d.is_space) { GLT::editor::values_panel(mut w, mut d, lib, mut view, dense, clock); }
+            else {
+                if (std::graph::editor::members_panel(mut w, mut d.members, lib, mut d.members_canvas, mut view, dense)) { d.members_changed = true; }
+                d.members_canvas.undo.clear();
+                // an animation's or a blend space's type brings its file picker
+                for (mut std::graph::parameter& p : d.members.parameters.as_mut_span()) {
+                    p.assets = std::string::from(if (p.value_type.as_str() == GLT::animation::animation_type) { "ganim" } else if (p.value_type.as_str() == GLT::animation::space_type) { "gblendspace" } else { "" });
+                }
+                // in the graph once the typing or dragging is done
+                if (d.members_changed && w.ctx.editing == 0 && !w.ctx.in.mouse_down) { GLT::editor::take_members(mut d); }
+            }
+            d.members_library = std::some(move lib);
+        }
+        st.content.view = move view;
+    }
+
+
+    // The values the preview plays with, what the outputs hold and the last events
+    private void values_panel(mut std::ui::immediate::scope& w, mut GLT::editor::animation_document& d, std::graph::library& lib, mut std::ui::files::folder_view& view, f32 dense, f64 clock) {
+
+        f32 name_width = (120.0 * dense).round();
+        GLT::editor::animation_place place = d.way[d.way.length() - 1];
+        if (place.kind == GLT::editor::animation_place_kind::space) { w.muted(f"Drag the cross on the canvas to try a position."); }
+        else if (d.members.parameters.is_empty()) { w.muted(f"The graph has no inputs yet: add some under Inputs and outputs."); }
+        for (usize i : 0..d.members.parameters.length()) {
+            std::graph::parameter p = d.members.parameters[i].clone();
+            mut std::ui::immediate::scope one = w.id(i);
+            mut std::ui::immediate::scope row = one.row();
+            row.width(std::ui::px(name_width)).text(f"{std::ui::label_of(p.name.as_str()).as_str()}");
+            row.tooltip(if (p.tooltip.is_empty()) { std::format(f"{p.name.as_str()}: {p.value_type.as_str()}") } else { std::format(f"{p.tooltip.as_str()} ({p.name.as_str()}: {p.value_type.as_str()})") }.as_str());
+            if (p.value_type.as_str() == GLT::animation::trigger_type) {
+                if (row.button("Fire")) { d.fired.push(p.name.clone()); }
+                continue;
+            }
+            mut std::string now = default;
+            for (std::graph::setting& s : d.tries) { if (s.name == p.name) { now = s.text.clone(); } }
+            if (!now.is_empty() && row.icon_button(std::ui::icon::undo, "Back to the graph's own value")) {
+                d.tries.retain([&p](std::graph::setting& s) -> bool { return s.name != p.name; });
+                d.tries_version += 1;
+                continue;
+            }
+            // a number between bounds: a slider
+            if (p.value_type.as_str() == "f32" && p.min < p.max) {
+                mut f32 value = std::text::unquoted(if (now.is_empty()) { p.text.as_str() } else { now.as_str() }).as_str().trim().parse<f32>().value_or(0.0);
+                if (row.width(std::ui::fill(1.0)).number("", mut value, p.min, p.max)) {
+                    d.tries.retain([&p](std::graph::setting& s) -> bool { return s.name != p.name; });
+                    d.tries.push(std::graph::setting{ .name = p.name.clone(), .text = std::graph::number_text(cast<f64>(value)) });
+                    d.tries_version += 1;
+                }
+                continue;
+            }
+            std::graph::setting_spec spec = std::graph::setting_of_parameter(p);
+            mut bool expression = false;
+            // (a picker shows what is written, so the graph's own animation is given to it as such)
+            std::string shown = if (now.is_empty() && !spec.assets.is_empty()) { p.text.clone() } else { now.clone() };
+            if (std::graph::editor::value_field(mut row, lib, spec, shown.as_str(), mut view, mut expression, true) is std::some(text)) {
+                d.tries.retain([&p](std::graph::setting& s) -> bool { return s.name != p.name; });
+                d.tries.push(std::graph::setting{ .name = p.name.clone(), .text = text.clone() });
+                d.tries_version += 1;
+            }
+        }
+        if (!d.outputs.is_empty()) {
+            std::ui::styled::gap(mut w, 8.0);
+            w.heading("Outputs");
+            for ((std::string, std::string)& one : d.outputs) {
+                mut std::ui::immediate::scope row = w.row();
+                row.width(std::ui::px(name_width)).text(f"{std::ui::label_of(one.0.as_str()).as_str()}");
+                row.text(f"{one.1.as_str()}");
+            }
+        }
+        if (!d.events.is_empty()) {
+            std::ui::styled::gap(mut w, 8.0);
+            w.heading("Events");
+            for (usize i : 0..d.events.length()) {
+                (std::string, f64)& one = d.events[d.events.length() - 1 - i];
+                w.text(f"{one.0.as_str()}   {(clock - one.1).max(0.0):.1} s ago");
+            }
+        }
+    }
+
+
+    void read_clip_names(mut GLT::editor::state& st, mut GLT::game::services& services) {
+
+        if (st.clock - st.animations.clips_looked < GLT::editor::clips_every) { return; }
+        st.animations.clips_looked = st.clock;
+        std::filesystem::path root = services.assets.root().clone();
+        u64 kind = std::asset::key_of<GLT::animation::animation_asset>();
+        mut std::darray<std::string> paths = default;
+        for (std::asset::entry& e : services.assets.catalog()) { if (e.kind == kind) { paths.push(e.path.clone()); } }
+        for (std::string& path : paths) {
+            i64 written = match (std::filesystem::info(root.clone() / path.as_str())) {
+                std::ok(i) => cast::saturate<i64>(i.modified.unix_nanoseconds()),
+                std::error(_) => 0,
+            };
+            if (st.animations.clips_read.get(path).value_or(0) == written) { continue; }
+            st.animations.clips_read.insert(path.clone(), written);
+            if (services.assets.load<GLT::animation::animation_asset>(path.as_str()) is std::ok(r)) {
+                mut std::darray<std::string> clips = default;
+                if (services.assets.get(r) is std::some(a)) { for (GLT::animation::animation_clip& c : a.clips) { clips.push(c.name.clone()); } }
+                st.content.view.parts.insert(path.clone(), move clips);
+            }
+        }
+    }
+
+
+    void update_animation_world(mut std::ecs::world& world, mut GLT::editor::state& st, usize at, mut GLT::game::services& services, std::thread_pool& workers) {
+
+        if (at >= st.animations.open.length()) { return; }
+        f64 clock = st.clock;
+        mut GLT::editor::animation_document& d = st.animations.open[at];
+        if (!world.alive(d.preview.camera)) {
+            GLT::editor::make_preview_world(mut world, mut d.preview);
+            d.played_version = 0;
+            d.played_place = std::string{};
+            d.body_version = 0;
+            d.bounds_for = std::string{};
+        }
+        if (world.has_resource<GLT::game::session_clock>()) {
+            mut GLT::game::session_clock& time = world.resource_mut<GLT::game::session_clock>();
+            time.simulating = true;
+            time.paused = !d.playing;
+        }
+        std::ecs::entity e = d.preview.mesh;
+
+        // the body
+        if (d.body_version != d.version + d.tries_version) {
+            d.body_version = d.version + d.tries_version;
+            GLT::animation::shown_body wanted = GLT::editor::body_of(d, mut services);
+            bool same = wanted.mesh == d.body.mesh && wanted.skeleton == d.body.skeleton && wanted.bone_map == d.body.bone_map;
+            if (!same || !world.has<GLT::animation::skeleton>(e)) {
+                if (wanted.mesh.is_empty()) { if (world.has<GLT::render::mesh>(e)) { world.remove<GLT::render::mesh>(e); } }
+                else { world.add(e, GLT::render::mesh::at(wanted.mesh.as_str())); }
+                if (wanted.skeleton.is_empty()) { if (world.has<GLT::animation::skeleton>(e)) { world.remove<GLT::animation::skeleton>(e); } }
+                else { world.add(e, GLT::animation::skeleton::at(wanted.skeleton.as_str())); }
+                d.body = move wanted;
+                d.played_version = 0;
+            }
+        }
+        d.preview_note = std::string::from(if (d.body.skeleton.is_empty()) { "Nothing to show it on yet: give it an animation, or a skeleton under Shown on" } else { "" });
+
+        // the graph
+        GLT::editor::animation_place place = d.way[d.way.length() - 1];
+        bool space = place.kind == GLT::editor::animation_place_kind::space;
+        std::string shown = if (space || d.only_shown) { std::format(f"{cast<u8>(place.kind)} {place.id}") } else { std::string::from("whole") };
+        if (d.played_version != d.version || !(d.played_place == shown)) {
+            bool other = !(d.played_place == shown);
+            d.played_version = d.version;
+            d.played_place = move shown;
+            GLT::animation::show_graph(mut world, GLT::editor::played_file, std::some(GLT::editor::graph_to_play(d)));
+            if (other || !world.has<GLT::animation::animation_graph>(e) || !(world.get<GLT::animation::animation_graph>(e).bone_map == d.body.bone_map)) {
+                world.add(e, GLT::animation::animation_graph{ .graph = std::string::from(GLT::editor::played_file), .bone_map = d.body.bone_map.clone() });
+                d.tries_given = 0;
+            }
+        }
+        if (std::take(mut d.restart)) {
+            if (world.has<GLT::animation::graph_player>(e)) { world.remove<GLT::animation::graph_player>(e); }
+            world.add(e, GLT::animation::animation_graph{ .graph = std::string::from(GLT::editor::played_file), .bone_map = d.body.bone_map.clone() });
+            d.tries_given = 0;
+            d.events.clear();
+        }
+        if (d.tries_given != d.tries_version) {
+            // a value taken back to the graph's own is given as such
+            mut std::darray<std::graph::setting> given = default;
+            for (std::graph::parameter& p : d.graph.inputs) {
+                if (p.value_type.as_str() == GLT::animation::trigger_type) { continue; }
+                mut std::string text = p.text.clone();
+                for (std::graph::setting& s : d.tries) { if (s.name == p.name) { text = s.text.clone(); } }
+                given.push(std::graph::setting{ .name = p.name.clone(), .text = move text });
+            }
+            world.get_mut<GLT::animation::animation_graph>(e).inputs = move given;
+            d.tries_given = d.tries_version;
+        }
+        if (space) {
+            std::math::vec3 probe = match (d.space_views.get(place.id)) {
+                std::some(v) => v.probe,
+                std::none => std::math::vec3{},
+            };
+            GLT::animation::set_input(mut world, e, "at_x", std::graph::value::number(cast<f64>(probe.x)));
+            GLT::animation::set_input(mut world, e, "at_y", std::graph::value::number(cast<f64>(probe.y)));
+            GLT::animation::set_input(mut world, e, "at_z", std::graph::value::number(cast<f64>(probe.z)));
+        }
+        for (std::string& name : std::take(mut d.fired)) { GLT::animation::fire_input(mut world, e, name.as_str()); }
+
+        if (std::take(mut d.bake_request)) { d.bake_answer = std::some(GLT::editor::bake_preview(mut d, mut services, workers)); }
+
+        // what it does
+        d.states = GLT::animation::states_of(world, e);
+        d.outputs.clear();
+        for (std::graph::variable& v : d.graph.outputs) {
+            if (GLT::animation::output_of(world, e, v.name.as_str()) is std::some(held)) { d.outputs.push((v.name.clone(), GLT::editor::shown_value(held, v.value_type.as_str()))); }
+        }
+        if (d.playing) {
+            for ((std::string, f32)& one : GLT::animation::events_passed(world, e)) { d.events.push((one.0.clone(), clock)); }
+            while (d.events.length() > 6) { d.events.remove(0); }
+        }
+        d.play_findings = GLT::animation::problems_of(world, e);
+
+        // its bones, for the settings that name one
+        mut std::darray<std::string> bones = default;
+        if (world.has<GLT::animation::skeleton_pose>(e)) {
+            if (world.get<GLT::animation::skeleton_pose>(e).skeleton is std::some(s)) { for (GLT::animation::bone& b : (*s).bones) { bones.push(b.name.clone()); } }
+        }
+        if (bones.length() != d.bones.length() || !bones.all([&d](std::string& b) -> bool { return d.bones.contains(b); })) {
+            d.bones = move bones;
+            d.library_stale = true;
+        }
+        if (world.has<GLT::animation::skeleton>(e)) {
+            bool drawn = d.show_bones || d.body.mesh.is_empty();
+            if (world.get<GLT::animation::skeleton>(e).show_bones != drawn) { world.get_mut<GLT::animation::skeleton>(e).show_bones = drawn; }
+        }
+        GLT::animation::shown_body shown_on = d.body.clone();
+        GLT::editor::keep_body_in_sight(mut world, mut services, shown_on, mut d.preview, mut d.bounds_for);
+        std::option<std::result<std::string, std::string>> answer = std::take(mut d.bake_answer);
+        if (answer is std::some(what)) {
+            match (what) {
+                std::ok(text) => {
+                    st.animations.clips_looked = -10.0;
+                    GLT::editor::notify(mut st, text.as_str(), false);
+                },
+                std::error(why) => GLT::editor::notify(mut st, std::format(f"Not baked: {why.as_str()}").as_str(), true),
+            }
+        }
+    }
+
+
+    std::option<GLT::render::mesh_bounds> body_bounds(std::ecs::world& world, mut GLT::game::services& services, GLT::animation::shown_body& body, std::ecs::entity e) {
+
+        if (!body.mesh.is_empty()) {
+            if (services.assets.load<GLT::render::mesh_asset>(body.mesh.as_str()) is std::ok(r)) { if (services.assets.get(r) is std::some(m)) { return std::some(m.bounds); } }
+        }
+        if (!world.has<GLT::animation::skeleton_pose>(e)) { return std::none; }
+        std::shared_ptr<GLT::animation::skeleton_asset> skeleton = match (world.get<GLT::animation::skeleton_pose>(e).skeleton) {
+            std::some(s) => s.clone(),
+            std::none => return std::none,
+        };
+        mut std::darray<std::math::mat4x3> placed = default;
+        GLT::animation::model_space(*skeleton, GLT::animation::rest_pose(*skeleton), mut placed);
+        if (placed.is_empty()) { return std::none; }
+        mut std::math::aabb<f32> box = std::math::aabb<f32>{ .min = placed[0].c3, .max = placed[0].c3 };
+        for (std::math::mat4x3& m : placed) { box = std::math::aabb<f32>{ .min = std::math::min(box.min, m.c3), .max = std::math::max(box.max, m.c3) }; }
+        return std::some(GLT::render::mesh_bounds{ .sphere = std::math::sphere<f32>::make(box.center(), std::math::length(box.extents()).max(0.05)), .box = box });
+    }
+
+
+    void keep_body_in_sight(mut std::ecs::world& world, mut GLT::game::services& services, GLT::animation::shown_body& body, mut GLT::editor::mesh_preview& preview,
+        mut std::string& bounds_for) {
+
+        std::string wanted = std::format(f"{body.mesh.as_str()}|{body.skeleton.as_str()}");
+        mut GLT::render::mesh_bounds bounds = preview.placed;
+        if (!(wanted == bounds_for)) {
+            std::math::vec3 middle = std::math::vec3::make(0.0, 0.5, 0.0);
+            bounds = GLT::render::mesh_bounds{ .sphere = std::math::sphere<f32>::make(middle, 1.0), .box = std::math::aabb<f32>::from_center_extents(middle, std::math::vec3::make(0.5, 0.5, 0.5)) };
+            if (GLT::editor::body_bounds(world, mut services, body, preview.mesh) is std::some(found)) {
+                bounds = found;
+                bounds_for = move wanted;
+            }
+        }
+        GLT::editor::place_preview(mut world, mut preview, bounds);
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

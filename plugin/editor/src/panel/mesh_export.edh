@@ -1,0 +1,41 @@
+import std;
+import app::state;
+import engine::game::services;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The export window of a procedural mesh: it written out as a normal static mesh asset (procmesh::export). The mesh is
+// built once on a thread of its own to show what comes out: its levels of detail with their triangles and from how far
+// away each is seen, which can be changed there, the billboards' atlas, the collider pieces. Export builds every variant
+// (a seed each) and writes the files, one a frame. It is drawn over the editor and takes the mouse until it is closed
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Opens the window for the open procedural mesh `at` (as it is in its window, saved or not)
+    void start_mesh_export(mut GLT::editor::state& st, mut GLT::game::services& services, usize at);
+
+
+    // The window over the editor's frame of `size`, while st.procmesh.exporting is there; Escape or Cancel closes it
+    void mesh_export_window(mut std::ui::immediate::frame& f, mut GLT::editor::state& st, mut GLT::game::services& services, std::ui::vec2 size);
+
+
+    // Waits for its thread (the editor stops, or the game code is about to be unloaded)
+    void stop_mesh_export(mut GLT::editor::state& st);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

@@ -55,6 +55,10 @@ namespace forward_plus {
     std::darray<forward_plus::shadow_view> plan_shadows(std::span<forward_plus::shadow_caster> casters,
         mut std::darray<forward_plus::gpu_light>& lights, forward_plus::shadow_camera& camera);
 
+    // Who looks through `view`, for the materials' vertex() (the contract's vertex_data.viewer): a lamp where it is (w 1), or
+    // the direction to the sun (w 0)
+    std::math::vec4 viewer_of(forward_plus::shadow_view& view);
+
     // An up vector that isn't parallel to `direction`
     std::math::vec3 up_for(std::math::vec3 direction);
 

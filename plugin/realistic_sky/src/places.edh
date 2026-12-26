@@ -1,0 +1,35 @@
+import std;
+import engine::world::area;
+import weather;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Weather by place: gathers a world's sky::weather_area components into the sky's field of areas (GLT::area), sets their
+// wind, and draws their edges in the Scene
+
+namespace sky {
+
+    // TYPES ===========================================================================================================
+
+    // A world's weather areas
+    struct weather_places {
+
+        GLT::area::field                            areas = default;        // (their values: sky::as_values)
+        std::darray<(std::ecs::entity, sky::weather_preset)> presets = default;     // as they were in the last pass
+    }
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // `p` as the world's components say now, `seconds` after the last pass; `edited`: changes take a
+    // second at most. `still`: the weather is paused, a change is there at once
+    void follow_areas(mut std::ecs::world& world, mut sky::weather_places& p, f32 seconds, bool edited, bool still);
+
+    // Takes the areas' wind from the world (it lost its sky)
+    void leave_areas(mut std::ecs::world& world);
+
+    // The debug layer "sky areas": the edges of the areas that show them, in an editor's world (`edited`)
+    void draw_edges(mut std::ecs::world& world, bool edited);
+
+}

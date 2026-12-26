@@ -8,11 +8,14 @@ import engine::script::script;
 import engine::procmesh::recipe;
 import engine::procmesh::types;
 import engine::procmesh::output;
+import engine::procmesh::rig;
+import engine::animation::skeleton;
 import engine::procmesh::collider;
 import engine::physics::body;
 import engine::procmesh::component;
 import engine::procmesh::world;
 import engine::procmesh::graph;
+import engine::procmesh::levels;
 import engine::procmesh::nodes;
 import engine::procmesh::convert;
 import engine::procmesh::library;
@@ -20,6 +23,7 @@ import app::state;
 import ui::skin;
 import ui::widgets;
 import panel::mesh;
+import panel::mesh_export;
 
 
 
@@ -1492,11 +1496,34 @@ namespace GLT::editor {
     }
 
 
-    // The procedural mesh assets of the content folder (content-relative, sorted), the graph's own left out
-    private std::darray<std::string> recipe_files_of(GLT::editor::procmesh_document& d) {
+    // How many of the variants a mesh with a # in its name stands for are among `files` (its # as 1, 2, … without a gap)
+    private u32 variants_among(std::span<std::string> files, std::str numbered) {
+
+        mut u32 count = 0;
+        while (count < 64) {
+            std::string next = GLT::procmesh::variant_mesh(numbered, cast<u64>(count) + 1);
+            if (!files.any([&next](std::string& f) { return f == next; })) { break; }
+            count += 1;
+        }
+        return count;
+    }
+
+
+    // The procedural mesh assets of the content folder (content-relative, sorted), the graph's own left out; with `meshes`
+    // its static meshes too, several exported as variants (oak_1, oak_2) also as the one name for them all (oak_#)
+    private std::darray<std::string> recipe_files_of(GLT::editor::procmesh_document& d, bool meshes) {
 
         mut std::darray<std::string> out = GLT::editor::content_files_of(d, ".gpgraph", ".gpmesh");
         for (std::string& terrain : GLT::editor::content_files_of(d, ".gterrain", ".gterrain")) { out.push(terrain.clone()); }
+        if (meshes) {
+            std::darray<std::string> all = GLT::editor::content_files_of(d, ".gmesh", ".gmesh");
+            for (std::string& mesh : all) {
+                out.push(mesh.clone());
+                if (!mesh.ends_with("_1.gmesh")) { continue; }
+                std::string numbered = std::format(f"{mesh.as_str().slice(0, mesh.length() - 7)}#.gmesh");
+                if (GLT::editor::variants_among(all.as_span(), numbered.as_str()) > 1) { out.push(move numbered); }
+            }
+        }
         out.sort();
         return out;
     }
@@ -1700,8 +1727,7 @@ namespace GLT::editor {
                         std::ok(m) => { out.mesh = std::some(move m); },
                         std::error(why) => { out.mesh_problem = why.clone(); },
                     }
-                    f32 radius = std::math::length(g.bounds().extents()).max(0.001);
-                    out.edges = std::some(GLT::editor::procmesh_edges(GLT::procmesh::without_colliders(g), radius * 0.0015));
+                    out.edges = std::some(GLT::editor::level_edges(g, 0));
                     out.colliders = GLT::editor::collider_lines(g);
                     out.made = std::ok(move g);
                 },
@@ -2199,6 +2225,7 @@ namespace GLT::editor {
         if (category == "Change") { return 0x8a6fbf; }
         if (category == "Join") { return 0xb88a4f; }
         if (category == "Solids") { return 0x9a7a5a; }
+        if (category == "Bones") { return 0xb0a070; }
         if (category == "Copy") { return 0x4fa5a5; }
         if (category == "Attributes") { return 0xa85f7f; }
         if (category == "Groups") { return 0x80804f; }
@@ -3052,7 +3079,7 @@ namespace GLT::editor {
         // a setting naming a procedural mesh asset (an include's, an instance node's): picked from the content's
         bool names_recipes = including || table.parameter_names.any([](GLT::procmesh::names_of& n) { return n == GLT::procmesh::names_of::recipe; });
         if (names_recipes && d.recipe_files_for != id) {
-            d.recipe_files = GLT::editor::recipe_files_of(d);
+            d.recipe_files = GLT::editor::recipe_files_of(d, !including);
             d.recipe_files_for = id;
         }
         bool switching = kind.as_str() == GLT::procmesh::switch_node;
@@ -3252,7 +3279,7 @@ namespace GLT::editor {
                     mut std::string picked = now.clone();
                     mut std::ui::immediate::scope field = row.width(std::ui::px(columns.field));
                     if (std::ui::files::pick(mut field, "", mut picked, offered.as_span(), "(none)", mut st.content.view,
-                        "gpmesh gpgraph gterrain").changed) {
+                        if (including) { "gpmesh gpgraph gterrain" } else { "gmesh gpmesh gpgraph" }).changed) {
                         chosen = 0;
                         for (usize f : 0..d.recipe_files.length()) { if (d.recipe_files[f].as_str() == picked.as_str()) { chosen = f + 1; } }
                     }
@@ -3261,6 +3288,11 @@ namespace GLT::editor {
                     GLT::editor::graph_step(mut d, "");
                     std::string picked = if (chosen == 0) { std::string{} } else { std::format(f"\"{d.recipe_files[chosen - 1].as_str()}\"") };
                     d.graph.set_setting(id, p.name.as_str(), picked.as_str());
+                    // the name of several variants: as many as there are
+                    if (!including && picked.contains("#")) {
+                        u32 variants = GLT::editor::variants_among(d.recipe_files.as_span(), d.recipe_files[chosen - 1].as_str());
+                        d.graph.set_setting(id, "variants", std::format(f"{variants}").as_str());
+                    }
                     // named after the asset while it has no label of its own
                     if (chosen > 0 && d.graph.nodes[index].label.is_empty()) {
                         std::str file = d.recipe_files[chosen - 1].as_str();
@@ -3275,7 +3307,7 @@ namespace GLT::editor {
                     GLT::editor::graph_changed(mut d);
                 }
                 if (row.icon_button(std::ui::icon::refresh, "Look for procedural meshes in the content again")) {
-                    d.recipe_files = GLT::editor::recipe_files_of(d);
+                    d.recipe_files = GLT::editor::recipe_files_of(d, !including);
                 }
                 continue;
             }
@@ -3506,8 +3538,7 @@ namespace GLT::editor {
                         std::ok(m) => { out.mesh = std::some(move m); },
                         std::error(why) => { out.mesh_problem = why.clone(); },
                     }
-                    f32 radius = std::math::length(g.bounds().extents()).max(0.001);
-                    out.edges = std::some(GLT::editor::procmesh_edges(GLT::procmesh::without_colliders(g), radius * 0.0015));
+                    out.edges = std::some(GLT::editor::level_edges(g, 0));
                     out.colliders = GLT::editor::collider_lines(g);
                 },
                 std::error(_) => {},
@@ -3574,12 +3605,8 @@ namespace GLT::editor {
                     d.seconds = r.seconds;
                     d.steps = r.steps;
                     d.marks = std::take(mut r.marks);
-                    mut u64 triangles = 0;
-                    for (u32 p : 0..g.primitive_count()) {
-                        u32 n = g.size_of(p);
-                        if (g.is_closed(p) && n >= 3 && !std::modeling::is_collider(g, p)) { triangles += cast<u64>(n - 2); }
-                    }
-                    d.triangles = triangles;
+                    d.triangles = GLT::editor::level_triangles(g, 0);
+                    d.edges_level = 0;
                     d.result = std::some(move g);
                     d.mesh = std::take(mut r.mesh);
                     d.edges = std::take(mut r.edges);
@@ -3668,6 +3695,27 @@ namespace GLT::editor {
     }
 
 
+    // The triangles of level of detail `level` of `g` (its polygons as fans, colliders left out)
+    private u64 level_triangles(std::modeling::geometry& g, u32 level) {
+
+        std::modeling::geometry own = GLT::procmesh::level_alone(g, level);
+        mut u64 triangles = 0;
+        for (u32 p : 0..own.primitive_count()) {
+            u32 n = own.size_of(p);
+            if (own.is_closed(p) && n >= 3 && !std::modeling::is_collider(own, p)) { triangles += cast<u64>(n - 2); }
+        }
+        return triangles;
+    }
+
+
+    // The edges of level of detail `level` of `g`, just above its faces
+    private std::shared_ptr<GLT::render::geometry_data> level_edges(std::modeling::geometry& g, u32 level) {
+
+        f32 radius = std::math::length(g.bounds().extents()).max(0.001);
+        return GLT::editor::procmesh_edges(GLT::procmesh::without_colliders(GLT::procmesh::level_alone(g, level)), radius * 0.0015);
+    }
+
+
     // The recipe's own mesh (its values as saved) and the variants the entities use written as baked .gmesh files
     private void bake_procmesh(mut GLT::editor::state& st, mut GLT::game::services& services, usize at) {
 
@@ -3696,6 +3744,11 @@ namespace GLT::editor {
                     std::ok(_) => { baked += 1; },
                     std::error(why) => { problem = move why; },
                 }
+                std::option<GLT::animation::skeleton_asset> skeleton = match (st.procmesh.open[at].result) {
+                    std::some(g) => GLT::procmesh::skeleton_of(GLT::procmesh::bones_of(g).as_span()),
+                    std::none => std::none,
+                };
+                if (GLT::procmesh::write_skeleton(mut services.assets, own.as_str(), skeleton) is std::error(why)) { problem = why.clone(); }
             },
             std::none => {},
         }
@@ -4021,6 +4074,7 @@ namespace GLT::editor {
             }
             if (std::take(mut st.procmesh.open[i].save_request)) { GLT::editor::save_procmesh(mut st, i); }
             if (std::take(mut st.procmesh.open[i].bake_request)) { GLT::editor::bake_procmesh(mut st, mut services, i); }
+            if (std::take(mut st.procmesh.open[i].export_request)) { GLT::editor::start_mesh_export(mut st, mut services, i); }
             if (std::take(mut st.procmesh.open[i].convert_request)) { GLT::editor::convert_procmesh(mut st, mut services, i); }
         }
     }
@@ -4199,6 +4253,23 @@ namespace GLT::editor {
             }
             if (absent > 0) { wanted_w += GLT::editor::bar_text_width(mut bar, t, absent_line.as_str()) + bar_gap; }
             if (d.looks) { wanted_w += (78.0 * k).round() + bar_gap; }
+            // its levels of detail, one by one or by its size as the world shows them
+            usize levels = match (d.mesh) {
+                std::some(m) => (*m.data).get_detail().levels.length(),
+                std::none => 0,
+            };
+            mut std::darray<std::string> level_names = default;
+            if (levels > 0) {
+                wanted_w += (138.0 * k).round();
+                level_names.push(std::string::from("Level by size"));
+                for (usize i : 0..levels + 1) { level_names.push(std::format(f"Level {i}")); }
+            }
+            mut std::darray<std::str> level_labels = default;
+            for (std::string& label : level_names) { level_labels.push(label.as_str()); }
+            mut usize level_at = match (d.level_shown) {
+                std::some(l) => if (levels == 0) { 0 } else { (cast<usize>(l) + 1).min(levels + 1) },
+                std::none => 0,
+            };
             bool folded = wanted_w > bar.available_width();
 
             if (!folded) {
@@ -4225,6 +4296,7 @@ namespace GLT::editor {
                         d.show_colliders = !d.show_colliders;
                     }
                 }
+                if (!level_labels.is_empty()) { bar.width(std::ui::px((130.0 * k).round())).combo("", mut level_at, level_labels.as_span()); }
                 if (d.is_graph) {
                     mut std::darray<std::str> material_labels = default;
                     for (std::string& label : offered) { material_labels.push(label.as_str()); }
@@ -4263,6 +4335,15 @@ namespace GLT::editor {
                             mut bool picked = i == chosen;
                             mut std::ui::immediate::scope one = menu.id(i);
                             if (one.menu_check(names[i], mut picked) && picked) { d.preview.view_mode = i; }
+                        }
+                    }
+                    if (!level_labels.is_empty()) {
+                        menu.muted(f"Level of detail");
+                        mut std::ui::immediate::scope row = menu.row();
+                        for (usize i : 0..level_labels.length()) {
+                            std::string label = if (i == 0) { std::string::from("By size") } else { std::format(f"{i - 1}") };
+                            std::ui::rect one = row.allocate(std::ui::vec2{ .x = (if (i == 0) { 68.0 } else { 30.0 } * k).round(), .y = chip_height });
+                            if (GLT::editor::chip(mut row, t, one, label.as_str(), i == level_at, std::hash(label.as_str()) ^ std::hash("procmesh level"))) { level_at = i; }
                         }
                     }
                     menu.muted(f"Show");
@@ -4308,6 +4389,17 @@ namespace GLT::editor {
                         menu.muted(f"Not in the material library ({absent}): drawn with the default");
                         for (std::string& absent_name : d.materials_missing) { menu.text(f"{absent_name.as_str()}"); }
                     }
+                }
+            }
+            d.level_shown = if (level_at == 0) { std::none } else { std::some(cast::truncate<u32>(level_at - 1)) };
+            // the edges and the count are those of what is shown
+            u32 level_seen = d.level_shown.value_or(0);
+            if (d.edges_level != level_seen) {
+                d.edges_level = level_seen;
+                if (d.result is std::some(g)) {
+                    d.triangles = GLT::editor::level_triangles(g, level_seen);
+                    d.edges = std::some(GLT::editor::level_edges(g, level_seen));
+                    d.preview_result = 0;
                 }
             }
             if (d.is_graph && material_at != material_before) {
@@ -4498,6 +4590,10 @@ namespace GLT::editor {
             mut std::ui::immediate::scope bar = w.row();
             bar.width(std::ui::px((190.0 * t.density).round())).segmented("", mut st.procmesh.open[at].code_file);
             bar.spacer();
+            if (GLT::editor::button(mut bar, t, std::ui::icon::cube, "Export", false, std::hash("procmesh export"))) {
+                st.procmesh.open[at].export_request = true;
+            }
+            bar.tooltip("Writes it as a normal static mesh asset, with its levels of detail and its collider pieces: what the world should be made of");
             if (GLT::editor::button(mut bar, t, std::ui::icon::cube, "Bake", false, std::hash("procmesh bake"))) {
                 st.procmesh.open[at].bake_request = true;
             }
@@ -4676,6 +4772,10 @@ namespace GLT::editor {
             if (!note.is_empty()) { bar.muted(f"{note.as_str()}"); }
             if (GLT::editor::button(mut bar, t, std::ui::icon::code, "To Edax", false, std::hash("procmesh graph to edax"))) { d.convert_request = true; }
             bar.tooltip("Writes the graph as an Edax recipe: code/src/mesh/<name>.edh/.ed and <name>.gpmesh next to the graph, opened then (the graph stays as it is)");
+            if (!d.is_terrain) {
+                if (GLT::editor::button(mut bar, t, std::ui::icon::cube, "Export", false, std::hash("procmesh export"))) { d.export_request = true; }
+                bar.tooltip("Writes it as a normal static mesh asset, with its levels of detail, its billboards' atlas and its collider pieces: what the world should be made of");
+            }
             if (GLT::editor::button(mut bar, t, std::ui::icon::cube, "Bake", false, std::hash("procmesh bake"))) { d.bake_request = true; }
             bar.tooltip("Writes this mesh, and every variant the entities use, as .gmesh files next to the recipe (entities that build baked take them)");
             if (bar.icon_button(std::ui::icon::undo, "Undo the last edit of the graph")) { d.undo_request = true; }
@@ -4885,6 +4985,15 @@ namespace GLT::editor {
     void procmesh_materials(mut GLT::editor::state& st, mut GLT::render::material_library& library) {
 
         if (st.procmesh.open.is_empty()) { return; }
+        // the pictures of the results' billboards: the materials their cards name
+        for (mut GLT::editor::procmesh_document& d : st.procmesh.open.as_mut_span()) {
+            if (d.pictures_given == d.result_number) { continue; }
+            d.pictures_given = d.result_number;
+            if (d.result is std::some(g)) {
+                std::darray<std::shared_ptr<std::modeling::picture>> seen = std::modeling::pictures_shown(g);
+                GLT::procmesh::add_pictures(mut library, seen.as_span());
+            }
+        }
         mut std::darray<std::string> library_names = default;
         for (GLT::render::material_entry& entry : library.entries()) { library_names.push(entry.name.clone()); }
         {

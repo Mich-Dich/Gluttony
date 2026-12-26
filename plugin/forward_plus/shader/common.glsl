@@ -111,6 +111,10 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer fr
     vec4 shade_across;          // where a point is in that shade's texture (it repeats): u, v
     vec4 shade_down;
     wind_field wind;            // the world's wind (the contract's wind_at)
+    wet_world wet;              // what rain leaves on surfaces (the contract's make_wet)
+    vec4 beams;                 // of the shade on the first directional light: how much of its pattern shows in the haze, the
+                                // light it lets through on average
+    vec4 viewer;                // who looks (the contract's vertex_data.viewer): the camera, a shadow view's light
 };
 
 // The traced texels of a fragment at `at` (gl_FragCoord.xy), `distance` from the camera: `count` of them (1 when every
@@ -148,8 +152,8 @@ void traced_texels(frame_data f, vec2 at, float distance, float slope, out uint 
 // 0: no surface). `at` is gl_FragCoord.xy, `distance` the fragment's and `slope` its change over a pixel (fwidth): only
 // texels whose traced surface is that far are the fragment's (a surface in front of it, glass or water, has its own;
 // traced at a share of the resolution, the texels around the fragment are weighed by how near they are). False
-// without one
-bool traced_at(frame_data f, vec2 at, float distance, float slope, out vec3 sun, out vec3 reflection, out bool reflects) {
+// without one. `thick`: how much farther off a surface may be and still be the fragment's (surface_output.thickness)
+bool traced_at(frame_data f, vec2 at, float distance, float slope, float thick, out vec3 sun, out vec3 reflection, out bool reflects) {
     sun = vec3(1.0);
     reflection = vec3(0.0);
     reflects = false;
@@ -161,6 +165,7 @@ bool traced_at(frame_data f, vec2 at, float distance, float slope, out vec3 sun,
     int count;
     float slack;
     traced_texels(f, at, distance, slope, places, weights, count, slack);
+    slack += thick;
     vec3 sun_sum = vec3(0.0);
     vec3 reflection_sum = vec3(0.0);
     float found = 0.0;
@@ -325,6 +330,11 @@ float water_depth(frame_data f, vec3 p) {
     return water_depth_from(f, p, water_surface_near(f, p));
 }
 
+// How far in front of the camera (m along its view) what has the depth `depth` in the picture is, for any projection
+float depth_ahead(frame_data f, float depth) {
+    return -(f.projection[3][2] - depth * f.projection[3][3]) / (depth * f.projection[2][3] - f.projection[2][2]);
+}
+
 // How far along `dir` (from the camera) the ray meets the surface: from where it meets the level, moved to the waves
 // in two steps
 float water_crossing(frame_data f, vec3 dir) {
@@ -380,6 +390,43 @@ float sun_through_shade(frame_data f, vec3 p) {
     return mix(1.0, textureLod(sun_shade, at, 0.0).r, under);
 }
 
+// The beams between clouds: `color` at the pixel `at`, `p` relative to the camera (`far` away: the sky), brighter where the haze before
+// it is in the light and darker where it is in the clouds' shade. The haze itself (fog_amount) knows only its average
+vec3 beams_before(frame_data f, vec3 color, vec2 at, vec3 p) {
+    if (f.beams.x <= 0.0 || f.air.y < 0.5 || f.sun.z < 0.0) {
+        return color;
+    }
+    light sun = f.lights.items[uint(f.sun.z)];
+    vec3 to_sun = -sun.direction_kind.xyz;
+    float away = length(p);
+    vec3 d = p / max(away, 1e-3);
+    // (up to the clouds' base: over it nothing is under their shade)
+    away = min(away, 8000.0);
+    if (d.y > 0.0) {
+        away = min(away, max(f.air.z, 0.0) / d.y);
+    }
+    float density = max(f.fog_color.w, 1.2e-5);
+    float whole = 1.0 - exp(-density * away);
+    float c = dot(d, to_sun);
+    const float G = 0.72;
+    float onwards = (1.0 - G * G) / (4.0 * PI * pow(1.0 + G * G - 2.0 * G * c, 1.5)) + 0.02;
+    // (thin haze, or a view across the light: they couldn't be seen)
+    float strength = (onwards * whole - 0.008) * f.beams.x * 0.8;
+    if (strength <= 0.0) {
+        return color;
+    }
+    // (places along the view as the haze's light comes from them, others for each pixel)
+    float dither = fract(52.9829189 * fract(dot(floor(at), vec2(0.06711056, 0.00583715))));
+    const int STEPS = 9;
+    float lit = 0.0;
+    for (int i = 0; i < STEPS; i++) {
+        float t = -log(1.0 - whole * (float(i) + dither) / float(STEPS)) / density;
+        lit += sun_through_shade(f, d * t) / float(STEPS);
+    }
+    vec3 more = sun.color_intensity.rgb * (strength * (lit - f.beams.y));
+    return max(color + more, color * 0.55);
+}
+
 // `color`, `away` meters from the camera at the pixel `at` (gl_FragCoord.xy), with what a render feature lays over the picture
 // (clouds): all of what lies before it, a part when it is inside
 vec3 air_before(frame_data f, vec3 color, vec2 at, float away) {
@@ -415,6 +462,11 @@ vec3 deep_water(frame_data f) {
     }
 #endif
     return f.water_scatter.rgb;
+}
+
+// Whether so much water takes all light there is: less than a thousandth gets through, of any colour
+bool hidden_by_water(frame_data f, float path) {
+    return path * min(min(f.water_absorption.r, f.water_absorption.g), f.water_absorption.b) > 7.0;
 }
 
 // `color` seen through `path` meters of water: absorbed (red first), and the water's own colour where it is thick

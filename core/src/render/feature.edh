@@ -152,6 +152,36 @@ namespace GLT::render {
         std::math::vec4                             down = default;
         f32                                         full = 0.0;             // m over the camera
         f32                                         none = 1.0;
+        // the light it lets through on average (0 to 1), and how much of its pattern shows in the haze: beams where the light gets
+        // through and dark ones where it doesn't, on average as bright as without (0: none; a renderer whose haze is lit by its
+        // lights shows them anyway)
+        f32                                         usual = 1.0;
+        f32                                         beams = 0.0;
+    }
+
+
+    // How wet the rain made what it gets to (frame_builder::wet_surfaces): a renderer makes every opaque surface wet with it after
+    // its material (the contract's make_wet). `near` and `far` name two published textures with how far something solid is from
+    // where the rain comes (scene views around the camera), `place` says where in them a point relative to the camera is
+    struct surface_wetness {
+
+        std::static_str                             near = "";
+        std::static_str                             far = "";
+        std::array<std::math::vec4, 6>              place = default;        // of each: u, v and the meters along the rain, as dot(place, (p, 1))
+        f32                                         film = 0.0;             // how wet, 0 to 1
+        f32                                         puddles = 0.0;          // how full puddles are, 0 to 1
+        f32                                         rain = 0.0;             // how hard it rains now, 0 to 1
+    }
+
+
+    // The same as the shaders read it (the contract's wet_world, 128 bytes)
+    @std::layout{ .no_implicit_padding = true }
+    @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
+    struct wet_world {
+
+        std::math::vec4                             amount = default;
+        std::array<std::math::vec4, 6>              place = default;
+        std::array<u32, 4>                          images = default;       // near, far, the sampler
     }
 
 
@@ -198,6 +228,9 @@ namespace GLT::render {
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
+
+    // `w` for the shaders, its textures at `near` and `far` of the renderer's table, read with `sampler`
+    GLT::render::wet_world wet_world_of(GLT::render::surface_wetness& w, u32 near, u32 far, u32 sampler);
 
     // `value`'s bytes, for a pass's parameters
     template<type T>
@@ -261,10 +294,14 @@ namespace GLT::render {
         // Shades the first directional light with `what`, everywhere it shines (one a frame: the last)
         void shade_sun(GLT::render::sun_shade what) mut;
 
+        // Makes the world's surfaces wet (one a frame: the last)
+        void wet_surfaces(GLT::render::surface_wetness what) mut;
+
         // For the host: whether the renderer lays things over, and what was asked for
         void set_lays_over(bool yes) mut;
         std::option<GLT::render::laid_over> over_scene();
         std::option<GLT::render::sun_shade> shaded_sun();
+        std::option<GLT::render::surface_wetness> wetness();
 
         // For the host: which feature declares now, and the textures (feature's name / its own name) there are from the
         // frames before; then what was declared

@@ -32,6 +32,9 @@ namespace GLT::editor {
 
     // FUNCTION DECLARATION ============================================================================================
 
+    // Whether the GPU the windows are drawn with stopped working: nothing can be drawn any more
+    bool device_lost(GLT::editor::gpu_parts& g);
+
     // Draws the frame into the main window. With `screenshot` (a file), what it showed goes into that PNG too; true
     // then
     bool present(mut GLT::editor::gpu_parts& g, mut GLT::platform::window_system& windows,

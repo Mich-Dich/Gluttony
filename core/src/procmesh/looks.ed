@@ -1,0 +1,174 @@
+import std;
+import render::material;
+
+
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // When the file `path` was written (0: there is none)
+    private i64 written_at(std::filesystem::path& path) {
+
+        return match (std::filesystem::info(path)) {
+            std::ok(about) => about.modified.unix_nanoseconds(),
+            std::error(_) => 0,
+        };
+    }
+
+
+    // Takes a parameter's value into `look`, by its name
+    private void take_value(mut std::modeling::look& look, mut std::string& image, std::str name, GLT::render::parameter_value& value) {
+
+        match (value) {
+            GLT::render::parameter_value::vector(v) => {
+                if (name == "base_color" || name == "color" || name == "tint") { look.color = v; }
+                if (name == "uv_scale") { look.uv_scale = std::math::vec2::make(v.x, v.y); }
+                if (name == "uv_offset") { look.uv_offset = std::math::vec2::make(v.x, v.y); }
+            },
+            GLT::render::parameter_value::boolean(b) => { if (name == "use_vertex_color") { look.own_colors = b; } },
+            GLT::render::parameter_value::texture(t) => { if (name == "base_color_map" || name == "color_map") { image = t.clone(); } },
+            _ => {},
+        }
+    }
+
+
+    // The look of the material `name`, its files read through `assets`
+    private std::modeling::look read_look(mut std::asset::registry& assets, std::str name) {
+
+        mut std::modeling::look out = std::modeling::look{ .material = std::string::from(name) };
+        mut std::string image = default;
+        // from the instance up to its material: what a child says counts
+        mut std::darray<GLT::render::instance_source> line = default;
+        mut GLT::render::material_settings settings = GLT::render::material_settings{};
+        mut std::string at = std::string::from(name);
+        while (at.ends_with(".gminst") && line.length() < GLT::render::max_instance_depth) {
+            match (assets.load<GLT::render::instance_source>(at.as_str())) {
+                std::ok(r) => match (assets.get(r)) {
+                    std::some(source) => {
+                        line.push(source.clone());
+                        at = source.parent.clone();
+                    },
+                    std::none => break,
+                },
+                std::error(_) => break,
+            }
+        }
+        if (at.ends_with(".gmat")) {
+            match (assets.load<GLT::render::material_source>(at.as_str())) {
+                std::ok(r) => match (assets.get(r)) {
+                    std::some(source) => {
+                        settings = source.settings;
+                        for (GLT::render::parameter& p : source.parameters) { GLT::procmesh::take_value(mut out, mut image, p.name.as_str(), p.value); }
+                    },
+                    std::none => {},
+                },
+                std::error(_) => {},
+            }
+        }
+        for (usize i : 0..line.length()) {
+            GLT::render::instance_source& source = line[line.length() - 1 - i];
+            for (GLT::render::parameter_override& o : source.overrides) { GLT::procmesh::take_value(mut out, mut image, o.name.as_str(), o.value); }
+            settings.blend = source.settings.blend.value_or(settings.blend);
+            settings.two_sided = source.settings.two_sided.value_or(settings.two_sided);
+            settings.alpha_cutoff = source.settings.alpha_cutoff.value_or(settings.alpha_cutoff);
+        }
+        out.two_sided = settings.two_sided;
+        out.cutoff = if (settings.blend == GLT::render::blend_mode::masked) { settings.alpha_cutoff } else { 0.0 };
+        if (image.ends_with(".gtex")) {
+            match (assets.load<GLT::render::texture_asset>(image.as_str())) {
+                std::ok(r) => match (assets.get(r)) {
+                    std::some(t) => { out.image = std::some(std::shared_ptr<std::image::rgba8>::make(t.image.clone())); },
+                    std::none => {},
+                },
+                std::error(_) => {},
+            }
+        }
+        return out;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::darray<std::modeling::look> looks_of(std::filesystem::path& content, std::shared_ptr<GLT::procmesh::known_looks>& known_so_far,
+        std::modeling::geometry& g) {
+
+        mut std::darray<std::string> names = default;
+        std::modeling::handle material = g.find(std::modeling::owner::primitive, std::modeling::material_name);
+        if (material.valid()) {
+            for (u32 p : 0..g.primitive_count()) {
+                std::str name = g.get_text(material, p);
+                if (!names.any([&name](std::string& had) { return had.as_str() == name; })) { names.push(std::string::from(name)); }
+            }
+        }
+        mut std::darray<std::modeling::look> out = default;
+        mut std::option<std::asset::registry> assets = std::none;       // (made when a file has to be read)
+        for (std::string& name : names) {
+            if (content.as_str().is_empty() || !(name.ends_with(".gminst") || name.ends_with(".gmat"))) {
+                out.push(std::modeling::look{ .material = name.clone() });
+                continue;
+            }
+            std::filesystem::path file = content / name.as_str();
+            std::string key = std::string::from(file.as_str());
+            i64 written = GLT::procmesh::written_at(file);
+            mut std::option<std::modeling::look> known = std::none;
+            {
+                auto held = (*known_so_far).by_file.lock();
+                if ((*held).get(key) is std::some(had) && had.written == written) { known = std::some(had.look.clone()); }
+            }
+            std::modeling::look look = match (move known) {
+                std::some(l) => move l,
+                std::none => {
+                    if (assets.is_none()) {
+                        match (std::asset::registry::make(content.clone(), false)) {
+                            std::ok(r) => {
+                                mut std::asset::registry own = move r;
+                                GLT::render::register_materials(mut own);
+                                assets = std::some(move own);
+                            },
+                            std::error(_) => {},
+                        }
+                    }
+                    std::modeling::look read = match (mut assets) {
+                        std::some(r) => GLT::procmesh::read_look(mut r, name.as_str()),
+                        std::none => std::modeling::look{ .material = name.clone() },
+                    };
+                    mut auto held = (*known_so_far).by_file.lock();
+                    (*held).insert(key.clone(), GLT::procmesh::known_look{ .look = read.clone(), .written = written });
+                    move read
+                },
+            };
+            out.push(move look);
+        }
+        return out;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct known_looks {
+
+        static std::shared_ptr<GLT::procmesh::known_looks> make() {
+
+            return std::shared_ptr<GLT::procmesh::known_looks>::make(GLT::procmesh::known_looks{
+                .by_file = std::mutex<std::hash_map<std::string, GLT::procmesh::known_look>>::make(std::hash_map<std::string, GLT::procmesh::known_look>::with_capacity(16)) });
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

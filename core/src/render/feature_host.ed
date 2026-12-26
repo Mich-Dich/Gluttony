@@ -511,6 +511,7 @@ namespace GLT::render {
             late_waits = false;
             laid = std::none;
             shade = std::none;
+            wet = std::none;
             if (live.is_empty()) { return std::ok(); }
             std::trace::zone traced = std::trace::begin("render features");
             frames += 1;
@@ -651,11 +652,12 @@ namespace GLT::render {
                 },
                 std::none => {},
             }
+            wet = builder.wetness();
             match (builder.shaded_sun()) {
                 std::some(s) => {
                     if (cast<usize>(s.texture.id) < wanted.length()) {
                         shade = std::some(GLT::render::shade_view{ .view = on.textures[places[cast<usize>(s.texture.id)]].image.view(),
-                            .across = s.across, .down = s.down, .full = s.full, .none = s.none });
+                            .across = s.across, .down = s.down, .full = s.full, .none = s.none, .usual = s.usual, .beams = s.beams });
                     }
                 },
                 std::none => {},
@@ -722,6 +724,9 @@ namespace GLT::render {
 
 
         std::option<GLT::render::shade_view> shaded_sun() { return shade; }
+
+
+        std::option<GLT::render::surface_wetness> wetness() { return wet; }
 
 
         std::span<GLT::render::scene_view> views() { return scene_views.as_span(); }
@@ -824,6 +829,7 @@ namespace GLT::render {
         bool                                        late_waits = false;         // passes of this frame still wait for the scene's depth
         std::option<GLT::render::laid_views>        laid = std::none;
         std::option<GLT::render::shade_view>        shade = std::none;
+        std::option<GLT::render::surface_wetness>   wet = std::none;
         std::option<GLT::render::host_device>       device = std::none;
         u64                                         frames = 0;
         u64                                         generations = 0;            // images made (0: the black ones)

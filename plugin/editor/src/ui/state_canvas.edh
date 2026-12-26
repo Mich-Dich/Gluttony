@@ -1,0 +1,107 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// A canvas of states and the ways between them (a state machine). A state is a box with a ring around it: the ring is
+// where a way starts, anywhere on it and in any direction, and lets go on another state (or on the empty canvas, where a new
+// state can be made). A way goes one way and has a button in its middle: a click picks it, a double click opens it. The box
+// itself picks and moves the state, a double click opens it. The middle button (or Alt and the left one) moves the canvas,
+// the wheel zooms, a drag over the empty canvas picks several.
+//
+// The canvas changes nothing itself: state_canvas says what was asked (state_edits).
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A state as it is drawn, at its top left corner (canvas units)
+    struct state_box {
+
+        u64                                         id = 0;
+        std::string                                 title = default;
+        std::string                                 note = default;         // small, under the title
+        std::ui::vec2                               at = default;
+        bool                                        start = false;          // an arrow says it starts here
+        bool                                        source_only = false;    // no way leads to it ("Any state")
+        f32                                         lit = 0.0;              // how active it is (0 to 1)
+        bool                                        wrong = false;
+    }
+
+
+    // A way from a state to a state
+    struct state_way {
+
+        u64                                         id = 0;
+        u64                                         from = 0;
+        u64                                         to = 0;
+        std::ui::icon                               mark = std::ui::icon::none;     // in its button
+        std::string                                 number = default;       // beside its button ("": none)
+        std::string                                 hint = default;         // while the cursor rests on the button
+        f32                                         share = -1.0;           // how far it is while it is taken (-1: it isn't)
+        bool                                        wrong = false;
+    }
+
+
+    // Where the canvas is looked at, what is picked and what is being dragged; kept between frames
+    struct state_view {
+
+        std::ui::vec2                               pan = std::ui::vec2{ .x = 360.0, .y = 220.0 };
+        f32                                         zoom = 1.0;
+        bool                                        fit_next = true;        // the whole machine in sight
+        std::darray<u64>                            picked = default;
+        u64                                         picked_way = 0;
+        std::ui::rect                               area = default;
+        // used by the canvas
+        std::ui::vec2                               last = default;
+        std::ui::vec2                               pressed_at = default;
+        bool                                        panning = false;
+        bool                                        moving = false;
+        bool                                        moved = false;
+        bool                                        boxing = false;
+        u64                                         way_from = 0;
+        u64                                         last_press = 0;         // for double clicks: what was pressed and when
+        f64                                         last_press_at = -10.0;
+    }
+
+
+    // What was asked of the canvas in a frame
+    struct state_edits {
+
+        std::option<(u64, u64)>                     linked = std::none;     // a new way, from and to
+        std::option<(u64, std::ui::vec2)>           linked_to_nothing = std::none;  // let go on the empty canvas
+        std::option<u64>                            opened = std::none;     // a state
+        std::option<u64>                            opened_way = std::none;
+        std::option<std::ui::vec2>                  menu_at = std::none;    // a right click (canvas units)
+        u64                                         menu_state = 0;         // what is under it
+        u64                                         menu_way = 0;
+        bool                                        move_started = false;
+        std::darray<(u64, std::ui::vec2)>           moved = default;        // the states dragged and where they are now
+        bool                                        remove = false;         // Delete was pressed over the canvas
+        bool                                        picked = false;         // what is picked changed
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The size of a state's box, and how wide its ring is (canvas units)
+    std::ui::vec2 state_size();
+    f32 state_ring();
+
+    // Draws the canvas in the rest of `w`; `id` is its widget, `clock` the time in seconds, `delete_key` whether Delete went
+    // down
+    GLT::editor::state_edits state_canvas(mut std::ui::immediate::scope& w, u64 id, std::ui::styled::tokens& t,
+        std::span<GLT::editor::state_box> states, std::span<GLT::editor::state_way> ways, mut GLT::editor::state_view& view,
+        f64 clock, bool delete_key);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

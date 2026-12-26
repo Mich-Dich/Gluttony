@@ -100,18 +100,24 @@ namespace path_tracer {
 
     private std::result<path_tracer::variant_shaders, std::string> compile_variant(
         vk::device<GLT::platform::vulkan>& g, mut GLT::render::shader_compiler& c, std::str defines,
-        std::str material, std::str name, bool any_hit, std::option<u64> deform_layout, std::option<u64> emission_layout) {
+        std::str material, std::str name, bool any_hit, bool masked, bool lighting, std::option<u64> deform_layout, std::option<u64> emission_layout) {
 
-        std::string closest_text = path_tracer::compose_hit(defines, material,
+        // (LIGHTING_RAY, another renderer's lighting: a surface that lets light through is asked for its mirror only)
+        std::string closest_defines = std::format(f"{defines}{if (lighting) { "#define LIGHTING_RAY 1\n" } else { "" }}");
+        std::string closest_text = path_tracer::compose_hit(closest_defines.as_str(), material,
             std::embed_text("../../shader/closest.rchit"), "path_tracer/closest.rchit");
         vk::shader<GLT::platform::vulkan> closest = path_tracer::compile_text(g, mut c, closest_text.as_str(), name,
             shaders::stage::closest_hit)?;
         mut std::option<vk::shader<GLT::platform::vulkan>> radiance_hit = std::none;
         mut std::option<vk::shader<GLT::platform::vulkan>> shadow_hit = std::none;
-        if (any_hit) {
+        // (a ray that looks for the nearest surface asks only a masked one whether it has a hole there. A blended one always
+        // counts: asking it too ran the water's whole surface() for every wave a ray came by)
+        if (masked) {
             std::string opacity_text = path_tracer::compose_hit(defines, material,
                 std::embed_text("../../shader/opacity.rahit"), "path_tracer/opacity.rahit");
             radiance_hit = std::some(path_tracer::compile_text(g, mut c, opacity_text.as_str(), name, shaders::stage::any_hit)?);
+        }
+        if (any_hit) {
             // (SHADOW_RAY: a material that works much for its look can leave that out where only its shadow is asked for)
             std::string shadow_text = path_tracer::compose_hit(std::format(f"{defines}#define SHADOW_RAY 1\n").as_str(), material,
                 std::embed_text("../../shader/shadow.rahit"), "path_tracer/shadow.rahit");
@@ -190,12 +196,13 @@ namespace path_tracer {
         // a material may emit when its code sets the surface's emissive (an unlit one's colour isn't a light)
         bool may_emit = material.as_str().contains("o.emissive") && m.settings().shading != GLT::render::shading_model::unlit;
         std::option<u64> emission_layout = if (may_emit) { std::some(s.emission_layout.handle()) } else { std::none };
-        match (path_tracer::compile_variant(g, mut ctx.compiler, defines.as_str(), material.as_str(), name, any_hit, deform_layout,
-            emission_layout)) {
+        match (path_tracer::compile_variant(g, mut ctx.compiler, defines.as_str(), material.as_str(), name, any_hit,
+            m.settings().blend == GLT::render::blend_mode::masked, ctx.lighting, deform_layout, emission_layout)) {
             std::ok(made) => {
                 s.variants.push(move made);
                 s.variant_any_hit.push(any_hit);
                 s.variant_refracts.push(refracts);
+                s.variant_by_place.push(material.as_str().contains("world_position") || material.as_str().contains("camera_world"));
                 usize index = s.variants.length() - 1;
                 s.variant_of.insert(id, path_tracer::variant_state::ready(index));
                 return std::some(index);
@@ -207,6 +214,64 @@ namespace path_tracer {
                 return std::none;
             },
         }
+    }
+
+
+    // `asked` (the fallback when it doesn't compile; none when that doesn't either) as this frame's instances use it, its
+    // values appended to `arena`. A variant from `traceable` on isn't in the pipeline yet
+    private std::result<std::option<path_tracer::traced_material>, std::string> material_for(vk::device<GLT::platform::vulkan>& g,
+        mut path_tracer::render_state& s, mut path_tracer::instance_context& ctx,
+        std::shared_ptr<GLT::render::material_instance>& asked, usize traceable, mut std::darray<u8>& arena, mut bool& uploaded) {
+
+        mut std::shared_ptr<GLT::render::material_instance> chosen = asked.clone();
+        mut std::option<usize> variant = path_tracer::variant_for(g, mut s, mut ctx, *chosen);
+        if (variant.is_none()) {
+            chosen = ctx.fallback.clone();
+            variant = path_tracer::variant_for(g, mut s, mut ctx, *chosen);
+        }
+        usize v = match (variant) {
+            std::some(i) => i,
+            std::none => return std::ok(std::none),
+        };
+        GLT::render::material_instance& m = *chosen;
+        GLT::render::material_settings settings = m.settings();
+        u64 offset = path_tracer::append_block(g, mut s, mut ctx, m, mut arena, mut uploaded)?;
+        mut u32 flags = 0;
+        if (settings.shading == GLT::render::shading_model::unlit) { flags |= path_tracer::instance_unlit; }
+        if (settings.two_sided) { flags |= path_tracer::instance_two_sided; }
+        if (settings.blend == GLT::render::blend_mode::masked) { flags |= path_tracer::instance_masked; }
+        if (settings.blend == GLT::render::blend_mode::translucent || settings.blend == GLT::render::blend_mode::additive) {
+            flags |= path_tracer::instance_blended;
+        }
+        if (settings.blend == GLT::render::blend_mode::additive) { flags |= path_tracer::instance_additive; }
+        if (s.variant_refracts[v]) { flags |= path_tracer::instance_refracts; }
+        // (the caustics map's rays from the sun see only what may let light through, another renderer's lighting only the
+        // rest, a render feature's scene view nothing blended either: the masks' bits)
+        // one whose material isn't in the pipeline yet throws its shadow, or nothing when rays may pass through it
+        bool waiting = v >= traceable;
+        u32 mask = if (waiting) { if (s.variant_any_hit[v]) { 0 } else { path_tracer::instance_mask_waiting } }
+            else if (s.variant_refracts[v]) { path_tracer::instance_mask_refracts }
+            else if ((flags & path_tracer::instance_blended) != 0) { path_tracer::instance_mask_blended }
+            else { path_tracer::instance_mask_opaque };
+        // rays skip the any-hit shaders of opaque instances, and never cull: forward_plus's one-sided materials hide
+        // back faces from the camera, a path meets them from anywhere
+        u32 instance_flags = vk::VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR
+            | if (s.variant_any_hit[v]) { vk::VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR }
+              else { vk::VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR };
+        return std::ok(std::some(path_tracer::traced_material{
+            .variant = v,
+            .block = offset,
+            .hash = std::hash_combine(path_tracer::hash_items(arena.as_span().slice(cast::truncate<usize>(offset), arena.length())), cast<u64>(v)),
+            .flags = flags,
+            .alpha_cutoff = settings.alpha_cutoff,
+            .hit_offset = if (waiting) { path_tracer::waiting_hit } else { path_tracer::variant_hit_base + cast::truncate<u32>(v) * path_tracer::ray_types },
+            .mask = cast::truncate<u8>(mask),
+            .instance_flags = cast::truncate<u8>(instance_flags),
+            .two_sided = settings.two_sided,
+            .moves = s.variants[v].deform.is_some(),
+            .emits = s.variants[v].emission.is_some(),
+            .by_place = s.variant_by_place[v],
+        }));
     }
 
 
@@ -250,23 +315,7 @@ namespace path_tracer {
         GLT::render::texture_data& t, mut bool& uploaded) {
 
         // a render feature's texture: its image in place of the texel the library has under its name
-        for (usize i : 0..s.published.length()) {
-            if (s.published[i].name.as_str() != t.name()) { continue; }
-            for (mut path_tracer::feature_image& known : s.feature_images) {
-                if (known.name.as_str() != t.name()) { continue; }
-                if (known.view != s.published[i].view || known.generation != s.published[i].generation) {
-                    s.table.remove_sampled_image(known.index);
-                    known.index = s.table.add_sampled_image(s.published[i].view);
-                    known.view = s.published[i].view;
-                    known.generation = s.published[i].generation;
-                }
-                return std::ok(known.index);
-            }
-            u32 index = s.table.add_sampled_image(s.published[i].view);
-            s.feature_images.push(path_tracer::feature_image{ .name = s.published[i].name.clone(), .view = s.published[i].view,
-                .generation = s.published[i].generation, .index = index });
-            return std::ok(index);
-        }
+        if (path_tracer::published_index(mut s, t.name()) is std::some(published)) { return std::ok(published); }
         match (s.textures.get_mut(t.serial())) {
             std::some(found) => {
                 found.used = ctx.frame;
@@ -451,6 +500,29 @@ namespace path_tracer {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
+    std::option<u32> published_index(mut path_tracer::render_state& s, std::str name) {
+
+        for (usize i : 0..s.published.length()) {
+            if (s.published[i].name.as_str() != name) { continue; }
+            for (mut path_tracer::feature_image& known : s.feature_images) {
+                if (known.name.as_str() != name) { continue; }
+                if (known.view != s.published[i].view || known.generation != s.published[i].generation) {
+                    s.table.remove_sampled_image(known.index);
+                    known.index = s.table.add_sampled_image(s.published[i].view);
+                    known.view = s.published[i].view;
+                    known.generation = s.published[i].generation;
+                }
+                return std::some(known.index);
+            }
+            u32 index = s.table.add_sampled_image(s.published[i].view);
+            s.feature_images.push(path_tracer::feature_image{ .name = s.published[i].name.clone(), .view = s.published[i].view,
+                .generation = s.published[i].generation, .index = index });
+            return std::some(index);
+        }
+        return std::none;
+    }
+
+
     std::result<void, std::string> prepare_background(vk::device<GLT::platform::vulkan>& g,
         mut path_tracer::render_state& s, mut path_tracer::instance_context& ctx,
         std::option<std::shared_ptr<GLT::render::material_instance>> wanted, u32 size) {
@@ -581,7 +653,7 @@ namespace path_tracer {
         std::span<path_tracer::placement> placements) {
 
         mut std::darray<u8> arena = default;
-        mut std::darray<u64> offsets = default;            // per instance: its block in the arena
+        mut std::darray<u64> offsets = std::darray<u64>::with_capacity(s.instances.length());    // per instance: its block in the arena
         mut bool uploaded = false;
         path_tracer::take_pipeline(mut s)?;
         // the variants the rays can run this frame (without a pipeline one is made at the end, with all of them)
@@ -599,237 +671,213 @@ namespace path_tracer {
         s.emitters.clear();
         s.emitter_triangles = 0;
         mut std::darray<u64> job_blocks = default;             // per deformation: its block in the arena
-        mut std::hash_map<std::ecs::entity, std::darray<u64>> block_hashes =
-            std::hash_map<std::ecs::entity, std::darray<u64>>::with_capacity(placements.length().max(16));
+        // the materials met so far, by their instance's address: a thousand trees share the few they have
+        mut std::darray<path_tracer::traced_material> materials = default;
+        mut std::hash_map<usize, i32> met = std::hash_map<usize, i32>::with_capacity(64);
+        mut std::darray<i32> chosen = default;                 // per slot of the placement: into `materials` (-1: doesn't compile)
+        mut u64 looks_hash = 0;
+        mut u64 meshes_hash = 0;
+        usize at_slot = cast<usize>(s.slot);
         for (path_tracer::placement& p : placements) {
-            if (!s.meshes.contains(p.entity)) { continue; }
             std::darray<std::shared_ptr<GLT::render::material_instance>>& slots = *p.materials;
-            if (slots.is_empty()) { continue; }
-            usize parts = match (s.meshes.get(p.entity)) {
-                std::some(mesh) => mesh.parts.length(),
-                std::none => 0,
-            };
+            usize identity = s.meshes.shown_by(p.entity);
+            if (identity == 0 || slots.is_empty()) { continue; }
 
-            // a material with vertex() on the first part moves the whole mesh: a copy of it moved every frame, its
-            // structures built from the copy (which is relative to the camera already: the instances aren't moved)
-            mut bool moved = false;
-            mut bool had_last_frame = false;            // the other slot's copy is last frame's
-            // a skinned mesh posed: moved by its skin (deform.comp), with its material's vertex() when it has one, else
-            // by the shared skinning pipeline
+            // what the instances need of the mesh, copied: making variants changes the state the mesh is in
             usize have = match (p.skin) {
                 std::some(rows) => (*rows).length() / 3,
                 std::none => 0,
             };
-            bool skinnable = match (s.meshes.get(p.entity)) {
-                std::some(mesh) => mesh.skin.is_some() && have > 0 && cast<usize>(mesh.joint_count) <= have,
-                std::none => false,
+            mut std::option<usize> shown = std::none;
+            mut bool skinnable = false;
+            mut u32 first_slot = 0;
+            mut u64 serial = 0;
+            if (s.meshes.of(identity) is std::some(mesh)) {
+                shown = path_tracer::level_shown(mesh, p.model, ctx.focal, ctx.smallest);
+                skinnable = mesh.skin.is_some() && have > 0 && cast<usize>(mesh.joint_count) <= have;
+                first_slot = mesh.parts[0].material_slot;
+                serial = mesh.serial;
+            }
+            usize picked = match (shown) {
+                std::some(l) => l,
+                std::none => { continue; },
             };
-            u32 skin_first = s.skin_joints;
-            u32 skin_count = if (skinnable) { cast::truncate<u32>(have) } else { 0 };
-            {
-                u32 first_slot = match (s.meshes.get(p.entity)) {
-                    std::some(mesh) => mesh.parts[0].material_slot,
-                    std::none => 0,
-                };
-                mut std::shared_ptr<GLT::render::material_instance> mover = slots[cast<usize>(first_slot).min(slots.length() - 1)].clone();
-                match (path_tracer::variant_for(g, mut s, mut ctx, *mover)) {
-                    std::some(v) => {
-                        bool own = s.variants[v].deform.is_some();
-                        if (own || (skinnable && path_tracer::skin_pipeline(g, mut s, mut ctx))) {
-                            had_last_frame = path_tracer::ensure_deformed(g, mut s, p.entity, ctx.frame)?;
-                            job_blocks.push(path_tracer::append_block(g, mut s, mut ctx, *mover, mut arena, mut uploaded)?);
-                            if (skinnable) {
-                                match (p.skin) {
-                                    std::some(rows) => {
-                                        s.skins.push(rows.clone());
-                                        s.skin_joints += skin_count;
-                                    },
-                                    std::none => {},
-                                }
-                            }
-                            s.deform_jobs.push(path_tracer::deform_job{
-                                .entity = p.entity,
-                                .variant = v,
-                                .model = path_tracer::rows_of(p.model),
-                                .skin_only = !own,
-                                .skin_first = skin_first,
-                                .skin_count = skin_count,
-                            });
-                            moved = true;
-                        }
+
+            // its slots' materials
+            chosen.clear();
+            mut u64 look = serial;
+            for (std::shared_ptr<GLT::render::material_instance>& slot : slots) {
+                usize address = unsafe { cast::reinterpret<usize>(std::raw::address_of(*slot)) };
+                i32 entry = match (met.get(address)) {
+                    std::some(found) => found,
+                    std::none => {
+                        i32 made = match (path_tracer::material_for(g, mut s, mut ctx, slot, traceable, mut arena, mut uploaded)?) {
+                            std::some(m) => {
+                                materials.push(m);
+                                cast::truncate<i32>(materials.length() - 1)
+                            },
+                            std::none => -1,
+                        };
+                        met.insert(address, made);
+                        made
                     },
-                    std::none => {},
+                };
+                chosen.push(entry);
+                if (entry >= 0) { look = std::stable_hash::step(look, materials[cast::truncate<usize>(entry)].hash); }
+            }
+
+            // values that change every frame (a water's phases) only shorten the history of the pixels showing them
+            // (a value changed once, an editor's: those pixels start again)
+            mut bool changed = false;
+            mut bool changing = false;
+            mut bool known = false;
+            if (s.looks.get_mut(p.entity) is std::some(before)) {
+                changed = before.hash != look;
+                changing = before.changed;
+                before.hash = look;
+                before.changed = changed;
+                before.frame = ctx.frame;
+                known = true;
+            }
+            if (!known) { s.looks.insert(p.entity, path_tracer::shown_look{ .hash = look, .frame = ctx.frame }); }
+            u32 look_flags = if (changed && changing) { path_tracer::instance_changed }
+                else if (changed) { path_tracer::instance_restart } else { 0 };
+
+            // a material with vertex() on the first part moves the whole mesh: a copy of it moved every frame, its
+            // structures built from the copy (which is relative to the camera already: the instances aren't moved).
+            // A skinned mesh posed: moved by its skin (deform.comp), with its material's vertex() when it has one, else
+            // by the shared skinning pipeline
+            mut bool moved = false;
+            mut bool had_last_frame = false;            // the other slot's copy is last frame's
+            i32 mover = chosen[cast<usize>(first_slot).min(chosen.length() - 1)];
+            if (mover >= 0) {
+                path_tracer::traced_material m = materials[cast::truncate<usize>(mover)];
+                if (m.moves || (skinnable && path_tracer::skin_pipeline(g, mut s, mut ctx))) {
+                    had_last_frame = path_tracer::ensure_deformed(g, mut s, p.entity, ctx.frame)?;
+                    u32 skin_first = s.skin_joints;
+                    u32 skin_count = if (skinnable) { cast::truncate<u32>(have) } else { 0 };
+                    job_blocks.push(m.block);
+                    if (skinnable) {
+                        if (p.skin is std::some(rows)) {
+                            s.skins.push(rows.clone());
+                            s.skin_joints += skin_count;
+                        }
+                    }
+                    s.deform_jobs.push(path_tracer::deform_job{
+                        .entity = p.entity,
+                        .variant = m.variant,
+                        .model = path_tracer::rows_of(p.model),
+                        .skin_only = !m.moves,
+                        .skin_first = skin_first,
+                        .skin_count = skin_count,
+                    });
+                    moved = true;
                 }
             }
-            mut std::darray<u64> part_hashes = default;
+            usize level_at = if (moved) { 0 } else { picked };
             std::array<f32, 12> placed_rows = if (moved) { path_tracer::rows_of(std::math::mat4x3::identity()) } else { path_tracer::rows_of(p.model) };
             // where the moved copy's points were: the camera's move only (its own motion isn't known)
-            mut std::math::mat4x3 shift = std::math::mat4x3::identity();
-            shift.c3 = s.eye_delta;
-            std::array<f32, 12> previous_rows = if (moved) { path_tracer::rows_of(shift) } else { path_tracer::rows_of(p.previous) };
-            usize at_slot = cast<usize>(s.slot);
+            mut std::math::mat4x3 before_model = p.previous;
+            if (moved) {
+                before_model = std::math::mat4x3::identity();
+                before_model.c3 = s.eye_delta;
+            }
+            std::array<f32, 12> previous_rows = path_tracer::rows_of(before_model);
 
-            for (usize part_at : 0..parts) {
-                // the part's material: its slot's, or the first slot's
-                u32 slot_of = match (s.meshes.get(p.entity)) {
-                    std::some(mesh) => mesh.parts[part_at].material_slot,
-                    std::none => 0,
-                };
-                usize slot = cast<usize>(slot_of).min(slots.length() - 1);
-                mut std::shared_ptr<GLT::render::material_instance> chosen = slots[slot].clone();
-                mut std::option<usize> variant = path_tracer::variant_for(g, mut s, mut ctx, *chosen);
-                if (variant.is_none()) {
-                    chosen = ctx.fallback.clone();
-                    variant = path_tracer::variant_for(g, mut s, mut ctx, *chosen);
-                }
-                usize v = match (variant) {
-                    std::some(i) => i,
-                    std::none => { continue; },
-                };
-                GLT::render::material_instance& m = *chosen;
-                GLT::render::material_settings settings = m.settings();
-                u64 offset = path_tracer::append_block(g, mut s, mut ctx, m, mut arena, mut uploaded)?;
-                // values that change every frame (a water's phases) only shorten the history of the pixels showing them
-                // (a value changed once, an editor's: those pixels start again)
-                u64 block_hash = std::hash_combine(path_tracer::hash_items(arena.as_span().slice(cast::truncate<usize>(offset), arena.length())),
-                    cast<u64>(v));
-                mut bool changed = false;
-                mut bool changing = false;
-                match (s.block_hashes.get(p.entity)) {
-                    std::some(before) => {
-                        if (part_at * 2 + 1 < before.length()) {
-                            changed = before[part_at * 2] != block_hash;
-                            changing = before[part_at * 2 + 1] == 1;
-                        }
-                    },
-                    std::none => {},
-                }
-                part_hashes.push(block_hash);
-                part_hashes.push(if (changed) { 1 } else { 0 });
-                mut u32 flags = if (changed && changing) { path_tracer::instance_changed }
-                    else if (changed) { path_tracer::instance_restart } else { 0 };
-                if (settings.shading == GLT::render::shading_model::unlit) { flags |= path_tracer::instance_unlit; }
-                if (settings.two_sided) { flags |= path_tracer::instance_two_sided; }
-                if (settings.blend == GLT::render::blend_mode::masked) { flags |= path_tracer::instance_masked; }
-                if (settings.blend == GLT::render::blend_mode::translucent || settings.blend == GLT::render::blend_mode::additive) {
-                    flags |= path_tracer::instance_blended;
-                }
-                if (s.variant_refracts[v]) { flags |= path_tracer::instance_refracts; }
+            path_tracer::gpu_mesh& mesh = match (s.meshes.of(identity)) {
+                std::some(found) => found,
+                std::none => { continue; },
+            };
+            path_tracer::gpu_level level = mesh.levels[level_at];
+            looks_hash = std::stable_hash::step(looks_hash, serial);
+            meshes_hash = std::stable_hash::step(meshes_hash, serial);
+            for (usize part_at : level.first..level.first + level.count) {
+                path_tracer::gpu_part& part = mesh.parts[part_at];
+                i32 entry = chosen[cast<usize>(part.material_slot).min(chosen.length() - 1)];
+                if (entry < 0) { continue; }
+                path_tracer::traced_material m = materials[cast::truncate<usize>(entry)];
                 // the part's buffers and structure: the mesh's, or the moved copy's
-                mut u64 vertices = 0;
-                mut u64 positions = 0;
-                mut u64 structure = 0;
-                mut u64 indices = 0;
-                mut u32 first_index = 0;
-                mut u32 triangles = 0;
+                u64 indices = mesh.indices.address();
+                mut u64 vertices = mesh.vertices.address();
+                mut u64 positions = mesh.positions.address();
+                mut u64 structure = part.structure.address();
                 mut u64 previous_positions = 0;
-                match (s.meshes.get(p.entity)) {
-                    std::some(mesh) => {
-                        path_tracer::gpu_part& part = mesh.parts[part_at];
-                        indices = mesh.indices.address();
-                        first_index = part.first_index;
-                        triangles = part.triangles;
-                        vertices = mesh.vertices.address();
-                        positions = mesh.positions.address();
-                        structure = part.structure.address();
-                    },
-                    std::none => { continue; },
-                }
                 if (moved) {
-                    match (s.deformed.get(p.entity)) {
-                        std::some(d) => {
-                            path_tracer::deformed_copy& copy = d.copies[at_slot];
-                            if (had_last_frame) { previous_positions = d.copies[(at_slot + 1) % d.copies.length()].positions.address(); }
-                            vertices = copy.vertices.address();
-                            positions = copy.positions.address();
-                            structure = copy.parts[part_at].address();
-                        },
-                        std::none => {},
+                    if (s.deformed.get(p.entity) is std::some(d)) {
+                        path_tracer::deformed_copy& copy = d.copies[at_slot];
+                        if (had_last_frame) { previous_positions = d.copies[(at_slot + 1) % d.copies.length()].positions.address(); }
+                        vertices = copy.vertices.address();
+                        positions = copy.positions.address();
+                        structure = copy.parts[part_at].address();
                     }
                 }
-                // a part whose material may emit: its triangles' light (worked out once for these values) makes it a
-                // light; values changing every frame (a water's) aren't worked out
+                // a part whose material may emit: its triangles' light (worked out once for these values, and for every
+                // entity showing them unless the material looks different from place to place) makes it a light; values
+                // changing every frame (a water's) aren't worked out
                 mut u64 emission = 0;
-                if (!moved && !changing && s.variants[v].emission.is_some() && triangles > 0) {
-                    u64 serial = match (s.meshes.get(p.entity)) {
-                        std::some(mesh) => mesh.serial,
-                        std::none => 0,
-                    };
-                    std::array<u64, 4> parts_of = [p.entity.hash(), cast<u64>(part_at), serial, block_hash];
+                if (!moved && !changing && m.emits && part.triangles > 0) {
+                    std::array<u64, 4> parts_of = [if (m.by_place) { p.entity.hash() } else { 0 }, cast<u64>(part_at), serial, m.hash];
                     u64 key = path_tracer::hash_items(parts_of.as_span());
                     match (s.emitter_caches.get_mut(key)) {
                         std::some(cache) => {
                             cache.used = ctx.frame;
-                            match (cache.count) {
-                                std::some(count) => {
-                                    if (count > 0) {
-                                        emission = cache.emission.address();
-                                        s.emitters.push(path_tracer::gpu_emitter{
-                                            .model = placed_rows,
-                                            .positions = positions,
-                                            .indices = indices,
-                                            .list = cache.list.address(),
-                                            .emission = cache.emission.address(),
-                                            .first_index = first_index,
-                                            .start = s.emitter_triangles,
-                                            .count = count,
-                                            .two_sided = if (settings.two_sided) { 1 } else { 0 },
-                                        });
-                                        s.emitter_triangles += count;
-                                    }
-                                },
-                                std::none => {},
+                            u32 count = cache.count.value_or(0);
+                            if (count > 0) {
+                                emission = path_tracer::address_of(cache.emission);
+                                s.emitters.push(path_tracer::gpu_emitter{
+                                    .model = placed_rows,
+                                    .positions = positions,
+                                    .indices = indices,
+                                    .list = path_tracer::address_of(cache.list),
+                                    .emission = emission,
+                                    .first_index = part.first_index,
+                                    .start = s.emitter_triangles,
+                                    .count = count,
+                                    .two_sided = if (m.two_sided) { 1 } else { 0 },
+                                });
+                                s.emitter_triangles += count;
                             }
                         },
                         std::none => {
-                            if (s.emission_jobs.length() < 8) {
+                            mut bool asked = false;
+                            for (path_tracer::emission_job& job : s.emission_jobs) { if (job.key == key) { asked = true; } }
+                            if (!asked && s.emission_jobs.length() < 8) {
                                 s.emission_jobs.push(path_tracer::emission_job{
                                     .key = key,
-                                    .entity = p.entity,
+                                    .mesh = identity,
                                     .part = part_at,
-                                    .variant = v,
-                                    .block = offset,
+                                    .variant = m.variant,
+                                    .block = m.block,
                                     .model = placed_rows,
                                 });
                             }
                         },
                     }
                 }
-                if (emission != 0) { flags |= path_tracer::instance_emitter; }
                 u32 index = cast::truncate<u32>(s.instances.length());
                 s.instances.push(path_tracer::gpu_instance{
                     .vertices = vertices,
                     .indices = indices,
                     .positions = positions,
                     .previous_positions = previous_positions,
-                    .first_index = first_index,
-                    .flags = flags,
-                    .alpha_cutoff = settings.alpha_cutoff,
+                    .first_index = part.first_index,
+                    .flags = m.flags | look_flags | (if (emission != 0) { path_tracer::instance_emitter } else { 0 }),
+                    .alpha_cutoff = m.alpha_cutoff,
                     .emission = emission,
                     .previous = previous_rows,
                 });
-                offsets.push(offset);
-                // rays skip the any-hit shaders of opaque instances, and never cull: forward_plus's one-sided
-                // materials hide back faces from the camera, a path meets them from anywhere
-                u8 instance_flags = cast::truncate<u8>(vk::VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR
-                    | if (s.variant_any_hit[v]) { vk::VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR }
-                      else { vk::VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR });
-                // (the caustics map's rays from the sun see only what may let light through, another renderer's lighting
-                // only the rest, a render feature's scene view nothing blended either: the masks' bits)
-                // one whose material isn't in the pipeline yet throws its shadow, or nothing when rays may pass through it
-                bool waiting = v >= traceable;
-                u8 mask = cast::truncate<u8>(if (waiting) { if (s.variant_any_hit[v]) { 0 } else { path_tracer::instance_mask_waiting } }
-                    else if (s.variant_refracts[v]) { path_tracer::instance_mask_refracts }
-                    else if ((flags & path_tracer::instance_blended) != 0) { path_tracer::instance_mask_blended }
-                    else { path_tracer::instance_mask_opaque });
-                s.structure_instances.push(vk::structure_instance::make(placed_rows, structure, index, mask,
-                    if (waiting) { path_tracer::waiting_hit } else { path_tracer::variant_hit_base + cast::truncate<u32>(v) * path_tracer::ray_types },
-                    instance_flags));
-                s.triangles += cast<u64>(triangles);
+                offsets.push(m.block);
+                s.structure_instances.push(vk::structure_instance::make(placed_rows, structure, index, m.mask, m.hit_offset, m.instance_flags));
+                s.triangles += cast<u64>(part.triangles);
+                looks_hash = std::stable_hash::step(looks_hash, (cast<u64>(m.flags) << 32) | cast<u64>(std::bit_cast<u32>(m.alpha_cutoff)));
             }
-            block_hashes.insert(p.entity, move part_hashes);
         }
-        s.block_hashes = move block_hashes;
+        // (those that are gone)
+        if (s.looks.length() > placements.length() * 2 + 64) {
+            mut std::darray<std::ecs::entity> gone = default;
+            for (std::map_entry<std::ecs::entity, path_tracer::shown_look> e : s.looks.entries()) { if (e.value.frame != ctx.frame) { gone.push(e.key); } }
+            for (std::ecs::entity e : gone) { s.looks.remove(e); }
+        }
         if (uploaded) { _ = ctx.uploads.submit()?; }
 
         // the blocks into the slot's buffer, the instances pointing at them
@@ -887,22 +935,15 @@ namespace path_tracer {
 
         // what changed: where things are (the structure's instances, built again; the history follows them) and what
         // they look like (materials and flags: the history starts again)
-        u64 structure = path_tracer::hash_items(s.structure_instances.as_span());
+        // (the meshes' serials with them: a new mesh's structure may be where a gone one's was)
+        u64 structure = std::hash_combine(path_tracer::hash_items(s.structure_instances.as_span()), meshes_hash);
         if (structure != s.scene_hash || s.scene_version == 0) {
             s.scene_hash = structure;
             s.scene_version += 1;
         }
-        mut std::darray<path_tracer::gpu_instance> unplaced = std::darray<path_tracer::gpu_instance>::with_capacity(s.instances.length());
-        for (path_tracer::gpu_instance& i : s.instances) {
-            unplaced.push(path_tracer::gpu_instance{
-                .first_index = i.first_index,
-                .flags = i.flags & ~(path_tracer::instance_changed | path_tracer::instance_restart | path_tracer::instance_emitter),
-                .alpha_cutoff = i.alpha_cutoff,
-            });
-        }
         // (the structure's instances name the variants: a new material changes where things are, not only how they look)
         s.motion_hash = std::hash_combine(structure, path_tracer::hash_items(arena.as_span()));
-        s.look_hash = path_tracer::hash_items(unplaced.as_span());
+        s.look_hash = looks_hash;
         path_tracer::drop_unused_deformed(mut s, ctx.frame);
         path_tracer::ensure_pipeline(g, mut s)?;
         return std::ok();
@@ -950,6 +991,7 @@ namespace path_tracer {
         if (settings.blend == GLT::render::blend_mode::translucent || settings.blend == GLT::render::blend_mode::additive) {
             flags |= path_tracer::instance_blended;
         }
+        if (settings.blend == GLT::render::blend_mode::additive) { flags |= path_tracer::instance_additive; }
         if (s.variant_refracts[v]) { flags |= path_tracer::instance_refracts; }
         std::array<path_tracer::gpu_instance, 1> one = [path_tracer::gpu_instance{
             .vertices = mesh.vertices.address(),

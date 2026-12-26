@@ -1,0 +1,220 @@
+// mesh_export: exports procedural graphs (.gpgraph) as static mesh assets without a window, as the graph editor's Export
+// does (procmesh::export): the levels of detail of their lod nodes, their pictures, their collider pieces, and the skeleton
+// of a graph with bones (.gskel beside the mesh).
+//
+//     mesh_export <content folder> <graph's path in it> <mesh's path in it> [--variants N] [--seed N] [--levels N]
+//                 [--from A,B,C] [--hidden M] [--dry]
+//     mesh_export <content folder> --list FILE
+//
+//     --variants N  N meshes with the seeds from --seed on; a # in the mesh's path is each one's number (1, 2, ...)
+//     --seed N      the first seed (default: the graph's)
+//     --levels N    a graph without levels of its own: make N by simplifying it (default 0)
+//     --from A,B,C  from how many meters away level 1, 2, 3 ... are shown (0: worked out)
+//     --hidden M    from there on it isn't drawn (default: always drawn)
+//     --dry         write nothing, only say what it would be
+//     --list FILE   one export a line: a graph's path, a mesh's path and its options; # starts a comment line
+//
+// Built with `edaxc build mesh_export --mode=release` in core (build/mesh_export/release/mesh_export).
+import std;
+import render::mesh;
+import render::material;
+import procmesh::export;
+import procmesh::graph;
+import procmesh::levels;
+import procmesh::component;
+import procmesh::nodes;
+import procmesh::recipe;
+import script::script;
+import animation::clip;
+
+
+
+// One graph to export
+struct request {
+
+    std::string                                 graph = default;
+    std::string                                 mesh = default;
+    u64                                         variants = 1;
+    u64                                         seed = 0;                   // 0: the graph's
+    bool                                        dry = false;
+    GLT::procmesh::export_settings              settings = default;
+}
+
+
+// The request of `words` (a graph, a mesh, options), or what is wrong with them
+std::result<request, std::string> read_request(std::span<std::str> words) {
+
+    mut request out = request{};
+    mut std::darray<std::str> plain = default;
+    mut usize i = 0;
+    while (i < words.length()) {
+        std::str a = words[i];
+        if (a == "--dry") {
+            out.dry = true;
+            i += 1;
+            continue;
+        }
+        if (!a.starts_with("--")) {
+            plain.push(a);
+            i += 1;
+            continue;
+        }
+        if (i + 1 >= words.length()) { return std::error(std::format(f"{a} needs a value")); }
+        std::str value = words[i + 1];
+        i += 2;
+        if (a == "--from") {
+            for (std::str one : value.split(',')) {
+                out.settings.distances.push(match (one.trim().parse<f32>()) {
+                    std::some(x) => x,
+                    std::none => return std::error(std::format(f"--from needs distances, not \"{value}\"")),
+                });
+            }
+            continue;
+        }
+        if (a == "--hidden") {
+            out.settings.hidden_from = match (value.parse<f32>()) {
+                std::some(x) => x,
+                std::none => return std::error(std::format(f"--hidden needs a distance, not \"{value}\"")),
+            };
+            continue;
+        }
+        u64 n = match (value.parse<u64>()) {
+            std::some(x) => x,
+            std::none => return std::error(std::format(f"{a} needs a number, not \"{value}\"")),
+        };
+        if (a == "--variants") { out.variants = n.max(1); }
+        else if (a == "--seed") { out.seed = n; }
+        else if (a == "--levels") { out.settings.made_levels = cast::saturate<u32>(n); }
+        else { return std::error(std::format(f"unknown option {a}")); }
+    }
+    if (plain.length() != 2) { return std::error(std::string::from("give the graph's path and the mesh's")); }
+    out.graph = std::string::from(plain[0]);
+    out.mesh = std::string::from(plain[1]);
+    if (!out.mesh.ends_with(".gmesh")) { return std::error(std::format(f"{out.mesh.as_str()}: a static mesh is a .gmesh")); }
+    if (out.variants > 1 && !out.mesh.contains("#")) { return std::error(std::format(f"{out.mesh.as_str()}: with variants its name needs a # for their numbers")); }
+    return std::ok(move out);
+}
+
+
+// Exports `asked`; false when something went wrong (told)
+bool export_one(std::filesystem::path& root, mut std::asset::registry& assets, GLT::procmesh::generator_registry& registry, request& asked) {
+
+    std::string text = match (std::filesystem::read_text(root / asked.graph.as_str())) {
+        std::ok(t) => move t,
+        std::error(_) => {
+            std::println(f"{asked.graph.as_str()}: it can't be read");
+            return false;
+        },
+    };
+    GLT::procmesh::graph_asset asset = match (GLT::procmesh::parse_graph(text.as_str())) {
+        std::ok(a) => move a,
+        std::error(why) => {
+            std::println(f"{asked.graph.as_str()} line {why.line}: {why.message.as_str()}");
+            return false;
+        },
+    };
+    GLT::procmesh::graph_program program = match (GLT::procmesh::program_in(asset, asked.graph.as_str(), registry, std::none, root.clone())) {
+        std::ok(p) => move p,
+        std::error(why) => {
+            std::println(f"{asked.graph.as_str()}: {why.as_str()}");
+            return false;
+        },
+    };
+    for (u64 k : 0..asked.variants) {
+        mut GLT::procmesh::graph_cache cache = GLT::procmesh::graph_cache{};
+        mut GLT::procmesh::context ctx = GLT::procmesh::context::make((if (asked.seed == 0) { asset.seed } else { asked.seed }) + k);
+        ctx.time_limit = 120.0;
+        GLT::procmesh::graph_result r = GLT::procmesh::evaluate_graph(program, std::darray<GLT::script::field_value>{}.as_span(), 0, mut cache, mut ctx);
+        std::string path = GLT::procmesh::variant_mesh(asked.mesh.as_str(), k + 1);
+        std::modeling::geometry g = match (r.made) {
+            std::some(made) => made.clone(),
+            std::none => {
+                std::println(f"{path.as_str()}: {r.problem.as_str()}");
+                return false;
+            },
+        };
+        GLT::procmesh::mesh_export made = match (GLT::procmesh::make_export(g, asked.settings)) {
+            std::ok(m) => move m,
+            std::error(why) => {
+                std::println(f"{path.as_str()}: {why.as_str()}");
+                return false;
+            },
+        };
+        mut std::string said = std::format(f"{path.as_str()}: {made.radius * 2.0:.2} m");
+        for (GLT::procmesh::geometry_level& l : made.levels) {
+            if (l.number == made.levels[0].number) { said.push_str(std::format(f", {l.triangles} triangles").as_str()); }
+            else if (l.picture) { said.push_str(std::format(f", a picture from {l.distance:.0} m").as_str()); }
+            else { said.push_str(std::format(f", {l.triangles} from {l.distance:.0} m").as_str()); }
+        }
+        if (!made.colliders.is_empty()) { said.push_str(std::format(f", {made.colliders.length()} collider pieces").as_str()); }
+        if (made.left_out > 0) { said.push_str(std::format(f", without its {made.left_out} instances and hanging pieces").as_str()); }
+        std::println(said.as_str());
+        if (asked.dry) { continue; }
+        match (GLT::procmesh::write_export(mut assets, path.as_str(), made)) {
+            std::ok(_) => {},
+            std::error(why) => {
+                std::println(f"{path.as_str()}: {why.as_str()}");
+                return false;
+            },
+        }
+    }
+    return true;
+}
+
+
+i32 main(std::span<std::str> args) {
+
+    if (args.length() < 4) {
+        std::println("usage: mesh_export <content folder> <graph's path in it> <mesh's path in it> [--variants N] [--seed N] [--levels N] [--from A,B,C] [--hidden M] [--dry]");
+        std::println("       mesh_export <content folder> --list FILE");
+        return 2;
+    }
+    std::filesystem::path root = std::filesystem::path::from(args[1]);
+    mut std::darray<request> all = default;
+    if (args[2] == "--list") {
+        std::string text = match (std::filesystem::read_text(std::filesystem::path::from(args[3]))) {
+            std::ok(t) => move t,
+            std::error(_) => {
+                std::println(f"mesh_export: {args[3]} can't be read");
+                return 1;
+            },
+        };
+        for (std::str line : text.as_str().split('\n')) {
+            mut std::darray<std::str> words = default;
+            for (std::str word : line.trim().split(' ')) { if (!word.is_empty()) { words.push(word); } }
+            if (words.is_empty() || words[0].starts_with("#")) { continue; }
+            match (read_request(words.as_span())) {
+                std::ok(r) => all.push(move r),
+                std::error(why) => {
+                    std::println(f"mesh_export: {line.trim()}: {why.as_str()}");
+                    return 2;
+                },
+            }
+        }
+    } else {
+        match (read_request(args.slice(2, args.length()))) {
+            std::ok(r) => all.push(move r),
+            std::error(why) => {
+                std::println(f"mesh_export: {why.as_str()}");
+                return 2;
+            },
+        }
+    }
+
+    mut std::asset::registry assets = match (std::asset::registry::make(root.clone(), false)) {
+        std::ok(r) => move r,
+        std::error(why) => {
+            std::println(f"mesh_export: {root.as_str()}: {why.to_text().as_str()}");
+            return 1;
+        },
+    };
+    GLT::render::register_meshes(mut assets);
+    GLT::render::register_materials(mut assets);
+    GLT::animation::register_animation(mut assets);
+    mut GLT::procmesh::generator_registry registry = GLT::procmesh::generator_registry::make();
+    GLT::procmesh::register_builtin_nodes(mut registry);
+    mut usize failed = 0;
+    for (request& r : all) { if (!export_one(root, mut assets, registry, r)) { failed += 1; } }
+    if (failed > 0) { std::println(f"{failed} of {all.length()} went wrong"); }
+    return if (failed > 0) { 1 } else { 0 };
+}

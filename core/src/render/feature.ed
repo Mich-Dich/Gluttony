@@ -15,6 +15,17 @@ namespace GLT::render {
         return std::darray<u8>::from(raw);
     }
 
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::render::wet_world wet_world_of(GLT::render::surface_wetness& w, u32 near, u32 far, u32 sampler) {
+
+        return GLT::render::wet_world{
+            .amount = std::math::vec4::make(w.film.clamp(0.0, 1.0), w.puddles.clamp(0.0, 1.0), w.rain.clamp(0.0, 1.0), if (w.film > 0.0) { 1.0 } else { 0.0 }),
+            .place = w.place,
+            .images = [near, far, sampler, 0]
+        };
+    }
+
     // CLASS IMPLEMENTATION ============================================================================================
 
     struct feature_texture {
@@ -92,6 +103,12 @@ namespace GLT::render {
         void shade_sun(GLT::render::sun_shade what) mut { shade = std::some(what); }
 
 
+        void wet_surfaces(GLT::render::surface_wetness what) mut { wet = std::some(what); }
+
+
+        std::option<GLT::render::surface_wetness> wetness() { return wet; }
+
+
         void set_lays_over(bool yes) mut { can_lay_over = yes; }
 
 
@@ -132,6 +149,7 @@ namespace GLT::render {
         bool                                        can_lay_over = false;
         std::option<GLT::render::laid_over>         over = std::none;
         std::option<GLT::render::sun_shade>         shade = std::none;
+        std::option<GLT::render::surface_wetness>   wet = std::none;
     }
 
 

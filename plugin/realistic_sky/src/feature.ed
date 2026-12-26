@@ -8,6 +8,7 @@ import almanac;
 import weather;
 import air;
 import fall;
+import lightning;
 import sky;
 import clouds;
 
@@ -33,7 +34,7 @@ namespace sky {
     private compile_time u32 far_cover_every = 16;
 
     // How many texels "sky:state" has (shader/state.glsl)
-    private compile_time u32 state_texels = 23;
+    private compile_time u32 state_texels = 26;
 
     // TYPES ===========================================================================================================
 
@@ -48,6 +49,8 @@ namespace sky {
         std::math::vec4                             clouds = default;       // the share of the sky behind a closed deck, the light through it
         std::array<std::math::vec4, 15>             fall = default;         // "sky:state" from its texel 6 on (shader/state.glsl)
         std::math::vec4                             star = default;         // the colour of the sun's light, how large the moon looks (degrees)
+        std::math::vec4                             high = default;         // the camera in the high clouds' maps (m along them and across), how much there is of them
+        std::array<std::math::vec4, 2>              flashes = default;      // the brightest of this frame's lightning: where from the camera, how bright (0: none)
     }
 
 
@@ -62,7 +65,7 @@ namespace sky {
     }
 
     private compile_time std::static_str sky_parameters_glsl =
-        "    vec4 haze;\n    vec4 sun;\n    vec4 moon;\n    vec4 pole;\n    vec4 zero;\n    vec4 clouds;\n    vec4 fall[15];\n    vec4 star;";
+        "    vec4 haze;\n    vec4 sun;\n    vec4 moon;\n    vec4 pole;\n    vec4 zero;\n    vec4 clouds;\n    vec4 fall[15];\n    vec4 star;\n    vec4 high;\n    vec4 flashes[2];";
 
     // The cover of `half_width` around `eye` for what falls along `direction`: its middle on a grid of its texels, so that a moving
     // camera doesn't make its edges swim
@@ -93,6 +96,10 @@ namespace sky {
         fall[first + 2] = std::math::vec4::make(cast::round<f32>(c.along.x), cast::round<f32>(c.along.y), cast::round<f32>(c.along.z),
             cast::round<f32>(std::math::dot(from, c.along) + 0.5 * sky::cover_depth));
     }
+
+
+    // A place of the high clouds' maps, which repeat after 512 km
+    private f32 feathers_at(f64 at) { return cast::round<f32>(at - std::math::floor(at / 524288.0) * 524288.0); }
 
 
     private GLT::render::scene_view view_of(std::str name, sky::drawn_cover& c, std::math::vec3<f64> eye, bool draw) {
@@ -144,7 +151,10 @@ namespace sky {
             sky::almanac::heavens& h = n.heavens;
             f32 height = cast::round<f32>((ctx.eye.y - cast<f64>(n.ground)) / 1000.0).clamp(0.002, 90.0);
             eye = ctx.eye;
-            raining = sky::falls(n.fall);
+            raining = sky::falls(n.fall) || n.wet.film > 0.004;
+            drips = sky::drips_of(n.wet, n.fall);
+            wet = GLT::render::surface_wetness{ .near = "sky:cover", .far = "sky:cover_far", .film = n.wet.film, .puddles = n.wet.puddles,
+                .rain = if (n.fall.rain < sky::least_fall) { 0.0 } else { std::math::sqrt((n.fall.rain / 25.0).min(1.0)) } };
             direction = n.fall.direction;
             clouds.extract(n, ctx.eye);
             bool drawn = n.clouds != sky::cloud_quality::off;
@@ -162,8 +172,22 @@ namespace sky {
                 std::math::vec3 gone = n.fall.flakes[i].gone.to<f32>();
                 fall[6 + i] = std::math::vec4::make(gone.x, gone.y, gone.z, n.fall.flakes[i].speed);
             }
+            mut std::array<std::math::vec4, 2> flashes = default;
+            for (sky::flash& f : n.thunder.flashes) {
+                f32 bright = sky::brightness_of(f) * n.flashes;
+                std::math::vec3 from = (f.from - ctx.eye).to<f32>();
+                std::math::vec4 one = std::math::vec4::make(from.x, from.y, from.z, bright);
+                if (bright > flashes[0].w) {
+                    flashes[1] = flashes[0];
+                    flashes[0] = one;
+                } else if (bright > flashes[1].w) { flashes[1] = one; }
+            }
             shown = std::some(sky::sky_parameters{
+                .flashes = flashes,
                 .fall = fall,
+                // (in the feathers' own axes, askew to the world's: along them and across)
+                .high = std::math::vec4::make(sky::feathers_at((ctx.eye.x - n.high_drift.x) * 0.8 + (ctx.eye.z - n.high_drift.y) * 0.6),
+                    sky::feathers_at((ctx.eye.z - n.high_drift.y) * 0.8 - (ctx.eye.x - n.high_drift.x) * 0.6), n.weather.high_clouds, 0.0),
                 .star = std::math::vec4::make(n.star_color.x, n.star_color.y, n.star_color.z, n.moon_size),
                 .haze = std::math::vec4::make(n.haze.density, n.haze.height, height, 0.0),
                 .sun = std::math::vec4::make(h.to_sun.x, h.to_sun.y, h.to_sun.z, n.sunlight),
@@ -198,7 +222,11 @@ namespace sky {
                 f64 across = std::math::dot(eye, near.right);
                 f64 down = -std::math::dot(eye, near.up);
                 p.fall[14] = std::math::vec4::make(cast::round<f32>(across - std::math::floor(across / 32.0) * 32.0),
-                    cast::round<f32>(down - std::math::floor(down / 32.0) * 32.0), cast::round<f32>(sky::cover_depth), 0.0);
+                    cast::round<f32>(down - std::math::floor(down / 32.0) * 32.0), cast::round<f32>(sky::cover_depth), drips);
+                if (wet.film > 0.004) {
+                    for (usize i : 0..6) { wet.place[i] = p.fall[8 + i]; }
+                    frame.wet_surfaces(wet);
+                }
                 cover_frames += 1;
             } else { cover_frames = 0; }
             std::darray<u8> parameters = GLT::render::parameter_bytes(p);
@@ -271,7 +299,9 @@ namespace sky {
         std::math::vec2                             drawn_haze = default;   // the haze the tables were drawn with
         sky::sky_parameters                         view_of_table = default;    // and what "sky:view" was
         std::math::vec3<f64>                        eye = default;
-        bool                                        raining = false;    // or snowing
+        bool                                        raining = false;    // or snowing, or what is there is still wet
+        GLT::render::surface_wetness                wet = default;
+        f32                                         drips = 0.0;
         std::math::vec3                             direction = std::math::vec3::make(0.0, -1.0, 0.0);
         sky::drawn_cover                            near = default;
         sky::drawn_cover                            far = default;
@@ -311,6 +341,7 @@ namespace sky {
                 GLT::render::feature_publication{ .name = std::string::from("sky:view") },
                 GLT::render::feature_publication{ .name = std::string::from("sky:state") },
                 GLT::render::feature_publication{ .name = std::string::from("sky:clouds") },
+                GLT::render::feature_publication{ .name = std::string::from("sky:cloud_map") },
                 GLT::render::feature_publication{ .name = std::string::from("sky:cover") },
                 GLT::render::feature_publication{ .name = std::string::from("sky:cover_far") }]),
             .make = sky::make_feature,
@@ -326,6 +357,9 @@ namespace sky {
             std::format(f"{std::embed_text("../shader/air.glsl")}{state}").as_str())?;
         sky::add_one(mut materials, sky::falling_name, "falling.material", std::embed_text("../shader/falling.material"),
             std::format(f"{state}{cover}").as_str())?;
+        sky::add_one(mut materials, sky::drip_name, "drip.material", std::embed_text("../shader/drip.material"),
+            std::format(f"{state}{cover}").as_str())?;
+        sky::add_one(mut materials, sky::bolt_name, "bolt.material", std::embed_text("../shader/bolt.material"), "")?;
         return sky::add_one(mut materials, sky::splash_name, "splash.material", std::embed_text("../shader/splash.material"),
             std::format(f"{state}{cover}").as_str());
     }

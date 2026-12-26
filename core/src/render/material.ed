@@ -645,6 +645,7 @@ namespace GLT::render {
         source.push_str(GLT::render::surface_contract().as_str());
         source.push_str("vec4 sample_texture(texture_slot t, vec2 uv) { return vec4(1.0); }\n");
         source.push_str("vec4 sample_texture_level(texture_slot t, vec2 uv, float level) { return vec4(1.0); }\n");
+        source.push_str("float texture_level(texture_slot t, vec2 uv) { return 0.0; }\n");
         source.push_str("vec2 texture_size(texture_slot t) { return vec2(1.0); }\n");
         source.push_str("vec4 sample_volume(texture_slot t, vec3 at, float level) { return vec4(1.0); }\n");
         source.push_str("vec4 sample_cube(texture_slot t, vec3 direction, float level) { return vec4(1.0); }\n");
@@ -670,13 +671,13 @@ namespace GLT::render {
         }
         if (vertex) {
             source.push_str(
-                "void main() {\n    params = pc.block;\n    vertex_data v = vertex_data(vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec2(0.0), vec4(1.0), 0.0, vec3(0.0), vec3(0.0));\n");
+                "void main() {\n    params = pc.block;\n    vertex_data v = vertex_data(vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec2(0.0), vec4(1.0), 0.0, vec3(0.0), vec3(0.0), vec3(0.0), mat3(1.0), vec4(0.0, 0.0, 0.0, 1.0));\n");
             source.push_str("    vertex(v);\n    gl_Position = vec4(v.world_position, 1.0);\n}\n");
         } else {
             source.push_str("layout(location = 0) out vec4 out_color;\nvoid main() {\n    params = pc.block;\n");
             source.push_str(
                 "    surface_input i = surface_input(vec3(0.0), vec3(0.0, 1.0, 0.0), vec4(0.0), vec2(0.0), vec4(1.0), vec3(0.0, 0.0, 1.0), vec2(0.0), 0.0, true, vec3(0.0), vec3(0.0));\n");
-            source.push_str("    surface_output o = surface_output(vec3(1.0), 0.0, 0.5, 0.5, vec3(0.0), 1.0, vec3(0.0, 0.0, 1.0), 1.0, 0.0, 1.5, vec3(0.0), vec3(0.0), 0.0);\n");
+            source.push_str("    surface_output o = surface_output(vec3(1.0), 0.0, 0.5, 0.5, vec3(0.0), 1.0, vec3(0.0, 0.0, 1.0), 1.0, 0.0, 1.5, vec3(0.0), vec3(0.0), 0.0, 0.0);\n");
             source.push_str("    surface(i, o);\n    out_color = vec4(o.base_color + o.emissive, o.opacity);\n}\n");
         }
         return source;
@@ -735,6 +736,12 @@ namespace GLT::render {
         assets.register_kind<GLT::render::material_source>();
         assets.register_kind<GLT::render::instance_source>();
         assets.register_kind_with<GLT::render::texture_asset, GLT::render::texture_handler>(GLT::render::texture_handler{});
+    }
+
+
+    bool names_material(std::str slot) {
+
+        return slot.contains(":") || slot.ends_with(".gmat") || slot.ends_with(".gminst");
     }
 
 
@@ -1132,6 +1139,16 @@ namespace GLT::render {
 
             mut GLT::render::texture_info size = default;
             in.read("size", mut size)?;
+            if (in.bytes("png") is std::some(file)) {
+                std::image::rgba8 image = match (std::image::decode_png(file)) {
+                    std::ok(i) => move i,
+                    std::error(_) => return std::error(std::asset::failure::of(std::asset::error::corrupt, ctx.path())),
+                };
+                if (image.width != size.width || image.height != size.height) {
+                    return std::error(std::asset::failure::of(std::asset::error::corrupt, ctx.path()));
+                }
+                return std::ok(GLT::render::texture_asset{ .image = move image });
+            }
             std::span<u8> pixels = match (in.bytes("pixels")) {
                 std::some(b) => b,
                 std::none => return std::error(std::asset::failure::of(std::asset::error::corrupt, ctx.path())),
@@ -1155,13 +1172,22 @@ namespace GLT::render {
                 .width = value.image.width,
                 .height = value.image.height
             });
-            out.write_bytes("pixels", value.image.pixels.as_span());
+            // (compressed without a loss: an atlas or a photograph is a few times smaller)
+            std::darray<u8> file = std::image::encode_png(value.image);
+            out.write_bytes("png", file.as_span());
             return std::ok();
         }
     }
 
 
     struct material {
+
+        std::str for_slot_of(usize slot, std::str own) {
+
+            std::str named = for_slot(slot);
+            return if (named.is_empty()) { own } else { named };
+        }
+
 
         std::str for_slot(usize slot) {
 
@@ -1410,6 +1436,13 @@ namespace GLT::render {
             }
             if (!any) { out.push_str("    uint unused;\n"); }
             out.push_str("};\nmaterial_parameters params;\n");
+            // parameters in a row read by number (the contract's parameter_at): where each one of four numbers is
+            out.push_str("layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer parameter_vectors { vec4 items[]; };\n");
+            for (usize i : 0..m.parameters().length()) {
+                GLT::render::parameter& p = m.parameters()[i];
+                if (GLT::render::glsl_type(p.kind) != "vec4") { continue; }
+                out.push_str(std::format(f"const int {p.name.as_str()}_at = {m.offset_of(i) / 16};\n").as_str());
+            }
             for (usize i : 0..m.parameters().length()) {
                 GLT::render::parameter& p = m.parameters()[i];
                 if (p.kind != GLT::render::parameter_kind::static_switch) { continue; }
@@ -1534,6 +1567,7 @@ namespace GLT::render {
             library.add_builtin(GLT::render::standard_material, std::embed_text("../../material/standard.material"));
             library.add_builtin(GLT::render::unlit_material, std::embed_text("../../material/unlit.material"));
             library.add_builtin(GLT::render::glass_material, std::embed_text("../../material/glass.material"));
+            library.add_builtin(GLT::render::impostor_material, std::embed_text("../../material/impostor.material"));
             library.add_builtin(GLT::render::error_material, std::embed_text("../../material/error.material"));
             library.add_builtin(GLT::render::sky_material, std::embed_text("../../material/sky.material"));
             return library;

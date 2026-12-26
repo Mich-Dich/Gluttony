@@ -7,7 +7,7 @@ import render::follow;
 import render::mesh;
 import render::particles;
 import animation::animator;
-import animation::graph;
+import animation::player;
 import animation::ik;
 import procmesh::component;
 import prefab::prefab;
@@ -72,7 +72,7 @@ namespace GLT::game {
                 timing.enter("animation");
                 GLT::animation::sample_animations(mut world, mut services.assets, services.asset_changes.as_span(), workers,
                     clock.delta, clock.running());
-                GLT::animation::play_graphs(mut world, mut services.assets, services.asset_changes.as_span(), workers,
+                GLT::animation::play_animation_graphs(mut world, mut services.assets, services.asset_changes.as_span(), workers,
                     clock.delta, clock.running());
                 timing.leave();
             }
@@ -97,6 +97,7 @@ namespace GLT::game {
                 GLT::procmesh::update_procedural_meshes(mut world, mut services.generators, mut services.assets,
                     services.mesh_processing.clone(), mut services.mesh_variants,
                     (cast<u64>(id.index) << 32) | cast<u64>(id.generation), seconds, clock.running());
+                GLT::procmesh::show_pictures(mut services.materials, mut services.mesh_variants);
                 timing.leave();
             }
             {

@@ -185,6 +185,15 @@ namespace forward_plus {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
+    std::math::vec4 viewer_of(forward_plus::shadow_view& view) {
+
+        if (view.position.w > 0.5) { return view.position; }
+        // (the depth grows along the way the light goes)
+        std::math::vec3 along = std::math::normalize(std::math::vec3::make(view.view_projection.c0.z, view.view_projection.c1.z, view.view_projection.c2.z));
+        return std::math::vec4::make(-along.x, -along.y, -along.z, 0.0);
+    }
+
+
     std::math::vec3 up_for(std::math::vec3 direction) {
 
         return if (std::math::abs(direction.y) > 0.99) { std::math::vec3::make(1.0, 0.0, 0.0) }

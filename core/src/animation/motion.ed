@@ -1,0 +1,335 @@
+import std;
+import animation::skeleton;
+import animation::clip;
+import animation::pose;
+import animation::ik;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    private compile_time std::math::vec3 up = std::math::vec3::make(0.0, 1.0, 0.0);
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The angle `q` turns around the up axis (its twist), in radians, signed
+    private f32 yaw_of(std::math::quat q) {
+
+        std::math::swing_twist<f32> parts = std::math::decompose_swing_twist(q, GLT::animation::up);
+        std::math::axis_angle<f32> twist = std::math::to_axis_angle(parts.twist);
+        f32 angle = cast<f32>(twist.angle);
+        return if (twist.axis.y < 0.0) { -angle } else { angle };
+    }
+
+
+    // How far a translation track moved from `from` to `to` (seconds of a clip of `duration`), around the end when
+    // `wrapped`
+    private std::math::vec3 moved_by(GLT::animation::vec3_track& track, f32 from, f32 to, f32 duration, bool wrapped) {
+
+        std::math::vec3 zero = std::math::vec3::make(0.0, 0.0, 0.0);
+        if (!wrapped) { return GLT::animation::sample_vec3(track, to, zero) - GLT::animation::sample_vec3(track, from, zero); }
+        return (GLT::animation::sample_vec3(track, duration, zero) - GLT::animation::sample_vec3(track, from, zero))
+            + (GLT::animation::sample_vec3(track, to, zero) - GLT::animation::sample_vec3(track, 0.0, zero));
+    }
+
+
+    // How far a rotation track turned from `from` to `to`, as a rotation (in the track's space)
+    private std::math::quat turned_by(GLT::animation::quat_track& track, f32 from, f32 to, f32 duration, bool wrapped) {
+
+        std::math::quat none = std::math::quat{};
+        if (!wrapped) {
+            return std::math::normalize(GLT::animation::sample_quat(track, to, none) * std::math::conjugate(GLT::animation::sample_quat(track, from, none)));
+        }
+        std::math::quat to_end = GLT::animation::sample_quat(track, duration, none) * std::math::conjugate(GLT::animation::sample_quat(track, from, none));
+        std::math::quat from_start = GLT::animation::sample_quat(track, to, none) * std::math::conjugate(GLT::animation::sample_quat(track, 0.0, none));
+        return std::math::normalize(from_start * to_end);
+    }
+
+
+    // The quintic of an inertialized offset (David Bollo, "Inertialization", GDC 2018): the offset `x0` moving at
+    // `v0` reaches 0, still, at `t1`; its value at `t`
+    private f32 decayed(f32 x0, f32 v0, f32 t1, f32 t) {
+
+        if (t >= t1 || t1 <= 0.0) { return 0.0; }
+        f32 t2 = t1 * t1;
+        f32 a0 = (-8.0 * v0 * t1 - 20.0 * x0) / t2;
+        f32 a = -(a0 * t2 + 6.0 * v0 * t1 + 12.0 * x0) / (2.0 * t2 * t2 * t1);
+        f32 b = (3.0 * a0 * t2 + 16.0 * v0 * t1 + 30.0 * x0) / (2.0 * t2 * t2);
+        f32 c = -(3.0 * a0 * t2 + 12.0 * v0 * t1 + 20.0 * x0) / (2.0 * t2 * t1);
+        f32 s = t * t;
+        return a * s * s * t + b * s * s + c * s * t + 0.5 * a0 * s + v0 * t + x0;
+    }
+
+
+    // The x0, v0 and t1 of an offset of length `x0` moving at `speed` along it, decaying within `duration`: an offset
+    // growing doesn't keep growing, and one shrinking fast ends sooner
+    private std::math::vec4 curve_of(f32 x0, f32 speed, f32 duration) {
+
+        f32 v0 = speed.min(0.0);
+        f32 t1 = if (v0 < 0.0) { duration.min(-5.0 * x0 / v0) } else { duration };
+        return std::math::vec4::make(x0, v0, t1, 0.0);
+    }
+
+
+    // `v` and `q` seen in the mirror across an axis
+    private std::math::vec3 mirrored(std::math::vec3 v, u32 across) {
+
+        return std::math::vec3::make(if (across == 0) { -v.x } else { v.x }, if (across == 1) { -v.y } else { v.y }, if (across == 2) { -v.z } else { v.z });
+    }
+
+
+    private std::math::quat mirrored_turn(std::math::quat q, u32 across) {
+
+        // the axis is mirrored and the turn goes the other way
+        return std::math::quat{ .x = if (across == 0) { q.x } else { -q.x }, .y = if (across == 1) { q.y } else { -q.y },
+            .z = if (across == 2) { q.z } else { -q.z }, .w = q.w };
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::animation::mirror_plan mirror_of(GLT::animation::skeleton_asset& skeleton, u32 across, std::str left, std::str right) {
+
+        mut GLT::animation::mirror_plan out = GLT::animation::mirror_plan{ .across = across };
+        for (usize i : 0..skeleton.bones.length()) {
+            std::str name = skeleton.bones[i].name.as_str();
+            mut u32 other = cast::truncate<u32>(i);
+            if (!left.is_empty() && !right.is_empty()) {
+                std::string swapped = if (name.contains(left)) { name.replace(left, right) } else { name.replace(right, left) };
+                if (skeleton.find(swapped.as_str()) is std::some(found)) { other = cast::truncate<u32>(found); }
+            }
+            out.partner.push(other);
+        }
+        GLT::animation::model_rotations(skeleton, GLT::animation::rest_pose(skeleton), mut out.rest);
+        return move out;
+    }
+
+
+    void mirror_pose(GLT::animation::skeleton_asset& skeleton, GLT::animation::mirror_plan& plan, GLT::animation::pose& p, mut GLT::animation::pose& out) {
+
+        usize n = skeleton.bones.length().min(p.locals.length()).min(plan.partner.length());
+        mut std::darray<std::math::quat> now = default;
+        GLT::animation::model_rotations(skeleton, p, mut now);
+        mut std::darray<std::math::quat> made = std::darray<std::math::quat>::with_capacity(n);
+        out.locals.resize(n, std::math::transform{});
+        for (usize i : 0..n) {
+            usize other = cast<usize>(plan.partner[i]);
+            std::math::transform rest = skeleton.bones[i].rest;
+            std::math::transform other_rest = skeleton.bones[other].rest;
+            i32 parent = skeleton.bones[i].parent;
+            i32 other_parent = skeleton.bones[other].parent;
+            std::math::quat above = if (parent >= 0) { made[cast::saturate<usize>(parent)] } else { std::math::quat{} };
+            std::math::quat rest_above = if (parent >= 0) { plan.rest[cast::saturate<usize>(parent)] } else { std::math::quat{} };
+            std::math::quat other_above = if (other_parent >= 0) { plan.rest[cast::saturate<usize>(other_parent)] } else { std::math::quat{} };
+            // what the bone on the other side turned and moved by, in the body's space, seen in the mirror
+            std::math::quat turned = GLT::animation::mirrored_turn(now[other] * std::math::conjugate(plan.rest[other]), plan.across);
+            std::math::vec3 moved = GLT::animation::mirrored(other_above * (p.locals[other].translation - other_rest.translation), plan.across);
+            std::math::quat whole = std::math::normalize(turned * plan.rest[i]);
+            out.locals[i] = std::math::transform{
+                .translation = rest.translation + std::math::conjugate(rest_above) * moved,
+                .rotation = std::math::normalize(std::math::conjugate(above) * whole),
+                .scale = p.locals[other].scale,
+            };
+            made.push(whole);
+        }
+    }
+
+
+    void turn_around(mut std::darray<u32>& bones) {
+
+        usize n = bones.length();
+        for (usize i : 0..(n / 2)) {
+            u32 kept = bones[i];
+            bones[i] = bones[n - 1 - i];
+            bones[n - 1 - i] = kept;
+        }
+    }
+
+
+    std::darray<u32> line_between(GLT::animation::skeleton_asset& skeleton, usize from, usize to) {
+
+        mut std::darray<u32> back = default;
+        mut i64 at = cast::truncate<i64>(to);
+        while (at >= 0 && at < cast::truncate<i64>(skeleton.bones.length())) {
+            back.push(cast::truncate<u32>(cast::saturate<u64>(at)));
+            if (at == cast::truncate<i64>(from)) {
+                GLT::animation::turn_around(mut back);
+                return move back;
+            }
+            at = cast<i64>(skeleton.bones[cast::saturate<usize>(at)].parent);
+        }
+        return std::darray<u32>{};
+    }
+
+
+    void wave_line(std::span<u32> line, std::span<std::math::quat> rest, std::math::vec3 around, f32 angle, f32 start, f32 waves, f32 phase,
+        f32 weight, mut GLT::animation::pose& p) {
+
+        f32 last = cast::round<f32>(line.length().max(2) - 1);
+        for (usize k : 0..line.length()) {
+            usize bone = cast<usize>(line[k]);
+            if (bone >= p.locals.length() || bone >= rest.length()) { continue; }
+            f32 along = cast::round<f32>(k) / last;
+            f32 now = angle * (start + (1.0 - start) * along) * std::math::sin(std::math::rad((phase - waves * along) * std::math::tau)) * weight;
+            std::math::vec3 axis = std::math::conjugate(rest[bone]) * around;
+            if (std::math::length(axis) < 1.0e-6) { continue; }
+            p.locals[bone].rotation = std::math::normalize(p.locals[bone].rotation * std::math::quat::from_axis_angle(std::math::normalize(axis), std::math::rad(now)));
+        }
+    }
+
+
+    void move_bone(GLT::animation::skeleton_asset& skeleton, usize bone, std::math::vec3 by, std::math::quat turn, std::math::vec3 scale, bool own,
+        f32 weight, mut GLT::animation::pose& p) {
+
+        if (bone >= p.locals.length()) { return; }
+        std::math::transform now = p.locals[bone];
+        std::math::quat part = std::math::nlerp(std::math::quat{}, turn, weight);
+        mut std::math::transform out = now;
+        if (own) {
+            out.translation = now.translation + now.rotation * (by * weight);
+            out.rotation = std::math::normalize(now.rotation * part);
+        } else {
+            mut std::math::quat above = std::math::quat{};
+            mut i32 at = skeleton.bones[bone].parent;
+            while (at >= 0) {
+                above = p.locals[cast::saturate<usize>(at)].rotation * above;
+                at = skeleton.bones[cast::saturate<usize>(at)].parent;
+            }
+            out.translation = now.translation + std::math::conjugate(above) * (by * weight);
+            out.rotation = std::math::normalize(std::math::conjugate(above) * part * above * now.rotation);
+        }
+        std::math::vec3 one = std::math::vec3::make(1.0, 1.0, 1.0);
+        out.scale = now.scale * (one + (scale - one) * weight);
+        p.locals[bone] = out;
+    }
+
+
+    void start_inertia(mut GLT::animation::inertia& in, GLT::animation::pose& before, GLT::animation::pose& shown, f32 step,
+        GLT::animation::pose& target, f32 duration) {
+
+        usize n = shown.locals.length().min(target.locals.length());
+        bool moving = step > 0.0 && before.locals.length() >= n;
+        in.active = duration > 0.0;
+        in.elapsed = 0.0;
+        in.duration = duration;
+        if (!in.active) { return; }
+        in.direction.resize(n, std::math::vec3{});
+        in.move.resize(n, std::math::vec4{});
+        in.axis.resize(n, std::math::vec3{});
+        in.turn.resize(n, std::math::vec4{});
+        in.scale.resize(n, std::math::vec3{});
+        for (usize i : 0..n) {
+            std::math::transform from = shown.locals[i];
+            std::math::transform to = target.locals[i];
+            // the move
+            std::math::vec3 d = from.translation - to.translation;
+            f32 x0 = std::math::length(d);
+            if (x0 > 0.000001) {
+                in.direction[i] = d * (1.0 / x0);
+                f32 v = if (moving) {
+                    std::math::dot((shown.locals[i].translation - before.locals[i].translation) * (1.0 / step), in.direction[i])
+                } else { 0.0 };
+                in.move[i] = GLT::animation::curve_of(x0, v, duration);
+            } else {
+                in.move[i] = std::math::vec4::make(0.0, 0.0, 0.0, 0.0);
+            }
+            // the turn, the short way
+            mut std::math::quat q = std::math::normalize(from.rotation * std::math::conjugate(to.rotation));
+            if (q.w < 0.0) { q = std::math::quat{ .x = -q.x, .y = -q.y, .z = -q.z, .w = -q.w }; }
+            std::math::axis_angle<f32> aa = std::math::to_axis_angle(q);
+            f32 angle = cast<f32>(aa.angle);
+            if (angle > 0.00001) {
+                in.axis[i] = aa.axis;
+                f32 w = if (moving) {
+                    std::math::dot(std::math::angular_velocity(before.locals[i].rotation, shown.locals[i].rotation, step), aa.axis)
+                } else { 0.0 };
+                in.turn[i] = GLT::animation::curve_of(angle, w, duration);
+            } else {
+                in.turn[i] = std::math::vec4::make(0.0, 0.0, 0.0, 0.0);
+            }
+            in.scale[i] = from.scale - to.scale;
+        }
+    }
+
+
+    void apply_inertia(mut GLT::animation::inertia& in, mut GLT::animation::pose& p, f32 dt) {
+
+        if (!in.active) { return; }
+        in.elapsed += dt;
+        if (in.elapsed >= in.duration) {
+            in.active = false;
+            return;
+        }
+        f32 t = in.elapsed;
+        f32 s = t / in.duration;
+        f32 scale_left = 1.0 - s * s * (3.0 - 2.0 * s);
+        usize n = p.locals.length().min(in.direction.length());
+        for (usize i : 0..n) {
+            mut std::math::transform& b = p.locals[i];
+            std::math::vec4 m = in.move[i];
+            if (m.x > 0.0) { b.translation = b.translation + in.direction[i] * GLT::animation::decayed(m.x, m.y, m.z, t); }
+            std::math::vec4 r = in.turn[i];
+            if (r.x > 0.0) {
+                f32 left = GLT::animation::decayed(r.x, r.y, r.z, t);
+                b.rotation = std::math::normalize(std::math::quat::from_axis_angle(in.axis[i], std::math::rad(left)) * b.rotation);
+            }
+            b.scale = b.scale + in.scale[i] * scale_left;
+        }
+    }
+
+
+    GLT::animation::root_motion root_moved(GLT::animation::bone_track& track, std::math::mat4x3 above, f32 from, f32 to, f32 duration, bool wrapped) {
+
+        std::math::quat above_turn = std::math::normalize(std::math::quat::from_mat3(std::math::mat3{ .c0 = std::math::normalize(above.c0),
+            .c1 = std::math::normalize(above.c1), .c2 = std::math::normalize(above.c2) }));
+        mut std::math::vec3 across = std::math::transform_vector(above, GLT::animation::moved_by(track.translation, from, to, duration, wrapped));
+        across.y = 0.0;
+        std::math::quat turn = GLT::animation::turned_by(track.rotation, from, to, duration, wrapped);
+        return GLT::animation::root_motion{ .translation = across, .yaw = GLT::animation::yaw_of(above_turn * turn * std::math::conjugate(above_turn)) };
+    }
+
+
+    std::math::transform root_locked(std::math::transform now, std::math::transform first, std::math::mat4x3 above) {
+
+        std::math::quat above_turn = std::math::normalize(std::math::quat::from_mat3(std::math::mat3{ .c0 = std::math::normalize(above.c0),
+            .c1 = std::math::normalize(above.c1), .c2 = std::math::normalize(above.c2) }));
+        std::math::vec3 now_at = std::math::transform_point(above, now.translation);
+        std::math::vec3 first_at = std::math::transform_point(above, first.translation);
+        mut std::math::transform out = now;
+        out.translation = std::math::transform_point(std::math::inverse(above), std::math::vec3::make(first_at.x, now_at.y, first_at.z));
+        // the turn since the first frame, around up, taken out
+        f32 turned = GLT::animation::yaw_of(above_turn * now.rotation) - GLT::animation::yaw_of(above_turn * first.rotation);
+        std::math::quat back = std::math::quat::from_axis_angle(GLT::animation::up, std::math::rad(-turned));
+        out.rotation = std::math::normalize(std::math::conjugate(above_turn) * back * above_turn * now.rotation);
+        return out;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct root_motion {
+
+        GLT::animation::root_motion mixed(GLT::animation::root_motion other, f32 share) {
+
+            return GLT::animation::root_motion{ .translation = this.translation + (other.translation - this.translation) * share,
+                .yaw = this.yaw + (other.yaw - this.yaw) * share };
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

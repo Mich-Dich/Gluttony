@@ -53,4 +53,57 @@ namespace GLT::render {
 
         usize length();
     }
+
+
+    // A renderer's GPU meshes, each held once however many entities show it (a wood of a thousand trees of four kinds is
+    // four meshes), by the geometry they were made of. `add` puts one in, `give` lets an entity show it; one that the last
+    // entity stops showing comes out, for the renderer to let go of
+    //
+    //     if (!meshes.has(identity)) { meshes.add(identity, make_mesh(...)); }
+    //     if (meshes.give(e, identity) is std::some(unused)) { drop(move unused); }
+    //
+    // As with mesh_keeper, `T` has to hold its geometry
+    template<type T>
+    class shared_meshes {
+
+        static GLT::render::shared_meshes<T> make();
+
+
+        // The mesh entity `e` shows
+        std::option<T&> get(std::ecs::entity e);
+
+        bool contains(std::ecs::entity e);
+
+        // The identity of the mesh `e` shows (0: none)
+        usize shown_by(std::ecs::entity e);
+
+        // The mesh of a geometry, whoever shows it
+        std::option<T&> of(usize identity);
+
+        std::option<mut T&> change(usize identity) mut;
+
+        bool has(usize identity);
+
+
+        // Puts `mesh` in, shown by nobody yet (one of the same geometry is replaced: its entities show the new one)
+        void add(usize identity, T mesh) mut;
+
+
+        // `e` shows the mesh of `identity` from now on (it has to be there). The mesh it showed, when nobody does now
+        std::option<T> give(std::ecs::entity e, usize identity) mut;
+
+
+        // `e` shows nothing from now on. The mesh it showed, when nobody does now
+        std::option<T> take_from(std::ecs::entity e) mut;
+
+
+        // Every mesh with its geometry's identity; nobody shows anything after it
+        std::darray<(usize, T)> take_all() mut;
+
+
+        // How many meshes there are, and how many entities show one
+        usize length();
+
+        usize entities();
+    }
 }

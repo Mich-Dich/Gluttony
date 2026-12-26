@@ -316,6 +316,7 @@ namespace GLT::editor {
 
         void refresh() mut {
 
+            view.forget();
             tree = GLT::editor::read_dir(root, 8, true);
             items = GLT::editor::read_dir(current, 0, false);
         }
@@ -386,7 +387,7 @@ namespace GLT::editor {
             }
             if (view.root.as_str() != root.as_str()) {
                 view.root = root.clone();
-                view.files_for = 0;
+                view.forget();
             }
             view.dragged = if (dragging) { relative(dragged.as_str()) } else { std::string{} };
             view.cursor = cursor;

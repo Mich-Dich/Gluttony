@@ -9,6 +9,8 @@ import panel::inspector;
 import panel::mesh;
 import panel::procmesh;
 import graph::editor;
+import graph::animation_editor;
+import graph::bone_map_editor;
 import panel::input_editor;
 import panel::widget_editor;
 import panel::design_editor;
@@ -286,6 +288,21 @@ namespace GLT::editor {
     }
 
 
+    std::ui::dock::layout animation_document_layout(std::str canvas, std::str preview, std::str details, std::str inputs) {
+
+        return std::ui::dock::split_x(0.68, std::ui::dock::tabs([canvas]),
+            std::ui::dock::split_y(0.46, std::ui::dock::tabs([preview]),
+                std::ui::dock::split_y(0.5, std::ui::dock::tabs([details]), std::ui::dock::tabs([inputs]))));
+    }
+
+
+    std::ui::dock::layout bone_map_document_layout(std::str table, std::str preview, std::str details) {
+
+        return std::ui::dock::split_x(0.5, std::ui::dock::tabs([table]),
+            std::ui::dock::split_y(0.68, std::ui::dock::tabs([preview]), std::ui::dock::tabs([details])));
+    }
+
+
     std::ui::dock::layout input_document_layout(std::str main, std::str details) {
 
         return std::ui::dock::split_x(0.62, std::ui::dock::tabs([main]), std::ui::dock::tabs([details]));
@@ -559,6 +576,59 @@ namespace GLT::editor {
             }
         }
         st.graphs.active = focused_graph;
+        // each open animation graph in a window of its own: the same, with its preview
+        usize focused_animation = st.animations.active;
+        for (usize i : 0..st.animations.open.length()) {
+            if (st.animations.open[i].names.window.is_empty()) { continue; }
+            GLT::editor::document_names names = st.animations.open[i].names.clone();
+            st.animations.active = i;
+            GLT::editor::animation_requests(mut st.animations.open[i]);
+            {
+                mut std::ui::immediate::scope w = space.window(names.window.as_str());
+                w.open();                               // its own dockspace covers it
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[0].as_str());
+                if (w.open()) { GLT::editor::animation_canvas(mut w, mut st); }
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[1].as_str());
+                if (w.open()) { GLT::editor::animation_preview(mut w, mut st); }
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[2].as_str());
+                if (w.open()) { GLT::editor::animation_details(mut w, mut st); }
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[3].as_str());
+                if (w.open()) { GLT::editor::animation_inputs(mut w, mut st); }
+            }
+        }
+        st.animations.active = focused_animation;
+        usize focused_map = st.animations.active_map;
+        for (usize i : 0..st.animations.maps.length()) {
+            if (st.animations.maps[i].names.window.is_empty()) { continue; }
+            GLT::editor::document_names names = st.animations.maps[i].names.clone();
+            st.animations.active_map = i;
+            GLT::editor::bone_map_requests(mut st.animations.maps[i], mut services);
+            {
+                mut std::ui::immediate::scope w = space.window(names.window.as_str());
+                w.open();                               // its own dockspace covers it
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[0].as_str());
+                if (w.open()) { GLT::editor::bone_map_table(mut w, mut st); }
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[1].as_str());
+                if (w.open()) { GLT::editor::bone_map_preview(mut w, mut st); }
+            }
+            {
+                mut std::ui::immediate::scope w = space.window(names.panels[2].as_str());
+                if (w.open()) { GLT::editor::bone_map_details(mut w, mut st); }
+            }
+        }
+        st.animations.active_map = focused_map;
         // each open input action or mapping context in a window of its own: the same
         usize focused_input = st.inputs.active;
         for (usize i : 0..st.inputs.open.length()) {

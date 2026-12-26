@@ -1,0 +1,101 @@
+import std;
+import engine::prefab::prefab;
+import engine::render::material;
+import engine::render::scene;
+import engine::world::naming;
+import ocean;
+
+
+
+namespace water {
+
+    // CONSTANTS =======================================================================================================
+
+    private compile_time u32 spray_quads = 7000;
+
+    // Where water.material's own code begins: up to there is what the spray's material shares with it
+    private compile_time std::static_str own_code = "// ---- the drawn surface";
+
+    // TYPES ===========================================================================================================
+
+    // A corner of a quad. The material places it: the position only gives the mesh its bounds
+    private struct spray_vertex {
+
+        std::math::vec3                             position = default;
+        std::math::vec3                             normal = std::math::vec3::make(0.0, 1.0, 0.0);
+        std::math::vec4                             color = default;        // four random numbers, the quad's own
+        std::math::vec2                             uv = default;           // which corner
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private std::shared_ptr<GLT::render::geometry_data> spray_mesh(u32 count) {
+
+        mut std::darray<water::spray_vertex> vertices = default;
+        mut std::darray<u32> indices = default;
+        mut u32 state = 0x9e3779b9;
+        for (u32 n : 0..count) {
+            mut std::array<f32, 4> random = [0.0, 0.0, 0.0, 0.0];
+            for (usize i : 0..4) {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                random[i] = cast::round<f32>(state >> 8) / 16777216.0;
+            }
+            std::math::vec4 own = std::math::vec4::make(random[0], random[1], random[2], random[3]);
+            u32 first = n * 4;
+            for (u32 corner : 0..4) {
+                std::math::vec2 uv = std::math::vec2::make(if ((corner & 1) != 0) { 1.0 } else { 0.0 }, if ((corner & 2) != 0) { 1.0 } else { 0.0 });
+                vertices.push(water::spray_vertex{ .position = (std::math::vec3::make(own.x, own.y, own.z) - std::math::vec3::splat(0.5)) * 800.0, .color = own, .uv = uv });
+            }
+            indices.push(first); indices.push(first + 1); indices.push(first + 3);
+            indices.push(first); indices.push(first + 3); indices.push(first + 2);
+        }
+        return GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, vertices.as_span(), indices.as_span());
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    f32 spray_of(f32 speed) { return std::math::smoothstep(12.0, 24.0, speed); }
+
+
+    std::string spindrift_text(std::str surface) {
+
+        usize from = surface.find("parameters {").value_or(0);
+        usize to = surface.find(water::own_code).value_or(surface.length());
+        return std::format(f"material {{\n    blend = translucent;\n    shading = lit;\n    two_sided = true;\n}}\n\n{surface.slice(from, to)}\n{std::embed_text("../shader/spindrift.glsl")}");
+    }
+
+
+    void show_spindrift(mut std::ecs::world& world, std::option<std::darray<GLT::render::parameter_override>> values, std::math::vec3 eye) {
+
+        mut std::option<std::ecs::entity> found = std::none;
+        world.each([mut &found](std::ecs::entity e, water::spindrift_shown& s) { found = std::some(e); });
+        // (it is there from the start, a single quad until it is needed: its material's shaders are made while the world loads)
+        std::ecs::entity e = match (found) {
+            std::some(known) => known,
+            std::none => world.spawn(GLT::render::transform{}, GLT::world::name{ .text = std::string::from("Spray off the crests") }, water::spindrift_shown{},
+                GLT::prefab::made_at_run_time{}, GLT::prefab::backdrop{}, GLT::render::material{ .asset = std::string::from(water::spindrift_name) }),
+        };
+        // (a copied world has the entity without its mesh)
+        usize corners = match (world.find<GLT::render::geometry>(e)) {
+            std::some(g) => (*g.data).get_element_count(),
+            std::none => 0,
+        };
+        bool whole = corners > 6;
+        bool wanted = values.is_some();
+        if (wanted && !whole) { world.add(e, GLT::render::geometry{ .data = water::spray_mesh(water::spray_quads) }); }
+        else if (corners == 0) { world.add(e, GLT::render::geometry{ .data = water::spray_mesh(1) }); }
+        bool hide = whole && !wanted;
+        if (hide && !world.has<GLT::render::hidden>(e)) { world.add(e, GLT::render::hidden{}); }
+        if (!hide && world.has<GLT::render::hidden>(e)) { world.remove<GLT::render::hidden>(e); }
+        match (move values) {
+            std::some(given) => {
+                world.get_mut<GLT::render::transform>(e).world = std::math::mat4x3::translation(eye);
+                world.add(e, GLT::render::material{ .asset = std::string::from(water::spindrift_name), .overrides = move given });
+            },
+            std::none => {},
+        }
+    }
+
+}

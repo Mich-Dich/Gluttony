@@ -47,6 +47,10 @@ namespace forward_plus {
 
     // FUNCTION DECLARATION ============================================================================================
 
+    // The table index of the texture a render feature published as `name`, taken into the table when it isn't there yet (none: no
+    // feature did)
+    std::option<u32> published_index(mut forward_plus::render_state& s, std::str name);
+
     // A shader of the renderer that isn't a draw (culling, tonemapping), compiled: the header, the
     // contract, common.glsl and `body`
     std::result<vk::shader<GLT::platform::vulkan>, std::string> compile_plain(vk::device<GLT::platform::vulkan>& g,

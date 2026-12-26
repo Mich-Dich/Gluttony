@@ -1,4 +1,124 @@
-# Gluttony changes (2026-12-24)
+# Gluttony changes (2026-12-26)
+
+## Animation graphs, and the search for the GPU's hang (night)
+Nothing was committed. **Build and install edaxc first** (its standard library changed), then the engine. Delete `core/test/graph_test.ed` (its tests are in `animation_graph_test.ed`, for the new graph).
+
+- **Animation graphs** (`.ganimgraph`): nodes that hand a pose on, state machines in them, conditions and changes of a transition as graphs of their own, blend spaces in one, two and three dimensions, inputs (animations too), outputs, triggers and events. The first
+  graph format and its runtime are gone. Why it is built like this, and how to make one: `docs/roadmap/animation.md`; the windows: `plugin/editor/README.md`.
+- **One graph for many animals:** the script gives the graph its values, the animations among them: nodes *Animate*, *Fire animation trigger*, *Get animation outputs*, *On animation event*.
+- **Animations of one skeleton on another:** bone maps (`.gbonemap`) with an editor of their own.
+- **Bones in mesh graphs:** *Bone*, *Bones along*, *Bind to bone*. The mesh is skinned by itself; *Export* writes the skeleton beside it.
+- **Clips from a graph:** *Bake* in the preview, or the tool `animation_bake` for a list.
+- **Fixed on the way:** the animator let go of a clip's file and read it again whenever nothing else held it.
+- **Memory races between passes** that a validation run found are fixed (in Edax's render graph and UI). Two of the renderer's compute shaders now have an upper bound for loops whose length they read from memory. Either can hang a GPU; that one of them was
+  the laptop's hang is not proven.
+- **The next lost GPU says where:** `forward+: the GPU was lost in the pass ...` in the log.
+- **Fixed: the eye was sometimes another camera's.** What the renderers work out relative to the eye (whether it is under water, the sea's waves and rings, distances) took the world's active camera, also where the picture was another's: the editor's flying camera. So
+  in the Scene, under water looked like above it, and the sea was drawn for a place far away (`world::view_space::of_camera` asks `render::view_camera` now).
+- **Fixed: a white line at the horizon under water.**
+- **A quick Ctrl+C in a graph** in a slow pass put a comment around the nodes too.
+
+### Speed on the laptop, at the same look
+The trace of yesterday says that without rays the water's surface took 8 of about 13 ms of the GPU. Its driver's compiler (Mesa's for Intel) now runs here on a pretended Meteor Lake GPU, so its shaders can be looked at without the laptop.
+
+- **The sea's surface:** the long waves come with the mesh, a pixel only adds the ones too short for it (it added all 22). Waves and ripples too small to see from there end the sum. Counted, not measured: about a third less work for a pixel at 30 m.
+- **Everything seen through water:** nothing is worked out for a surface behind so much water that less than a thousandth of its light gets through (the deep sea floor), nor for the sky there. The way through the water comes from the surface as it is drawn, not from the waves once more.
+- **Opaque surfaces:** the shader is about 40 % shorter for that GPU and no longer runs out of registers (the shadows' filter was in it ten times).
+- On the software GPU here, looking over the sea: the opaque pass 65 before, 50 now, the water about the same (it can't skip a part of a shader, a real GPU does). Pictures before and after with the waves stopped: the same but for the foam, which moves.
+- If that isn't enough: *GPU budget* in the Game settings window (Renderer, Resolution) lowers the resolution by itself while a frame takes longer than that.
+
+**Checked** on a software GPU: the editors by hand (graph, states, transitions, blend spaces, bone map, baking, saving, copy and paste, a new graph from *New*), all nine fish in the game from one graph, the Vulkan validation layer while the camera dives through the surface and while
+things splash (nothing but a message known to be wrong), all tests. **Not checked:** a real GPU, so neither the hang nor the laptop's frame times.
+
+# Gluttony changes (2026-12-25)
+
+## The freeze on the laptop (night)
+Nothing was committed. **Build and install edaxc first** (its standard library changed), then the engine.
+
+- **What happened:** on the laptop's built-in GPU (Intel Arc Graphics) the ray traced lighting took 50 to 200 ms a frame, everything else together about 15 ms. While the world loaded one frame took so long that the driver gave the GPU up
+  (`-4`, device lost). The engine didn't notice and went on waiting for it, up to a minute at a time: the freeze.
+- **Traced lighting stays off on GPUs built into a processor,** whatever the settings say (they come from the PC through the repository, and stay as they are). The settings window says why. `GLT_TRACE_ON_INTEGRATED=1` in the environment
+  switches it on anyway. One check: `path_tracer::live_tracing_problem`. The path tracer as a renderer of its own can still be chosen there.
+- **A lost GPU ends the engine at once:** an error in the log says so, the edited world is saved, the engine closes. Before, it froze. Nothing can be drawn after such a loss without making everything on the GPU again.
+- **Loading no longer blocks the main thread:** a graph with all it includes was read and put together again for every single tile and variant, 600 to 700 ms in each pass on the laptop. Now it is read once per graph and shared by all its builds, until one of
+  its files changes (files further down count too now, and enums).
+- **Fixed:** after a change to an included graph only as many entities were built again as there are threads; the others kept the old mesh.
+- **Checked** on a software GPU: the loss of the GPU played through (closed cleanly within a second, world saved); samples of the main thread while loading: reading graphs in 1 of 45 instead of nearly all; all tests. **Not checked:** the Intel GPU itself.
+
+## The sea's cost, static meshes with levels of detail, billboards, and a crash while loading (evening)
+Nothing was committed. **Build and install edaxc first** (its standard library changed, one fix of it is the crash's), then the engine.
+
+- **What the two traces said:** the 128 ms of rays were mostly the **sea's**, not the plants'. Where plants filled the view the rays took 8 ms, where water did 40 to 128 ms;
+  drawing the water itself took 10 to 20 ms. The plants cost the rest: 13 ms a frame on the render thread and up to 22 ms on the GPU.
+- **Water shader:** it copied its waves, ripples and the storms' waves into arrays, more numbers than a GPU has registers for, so they went to slow memory for every pixel and every vertex. Now each wave is read
+  when it is needed (`parameter_at` in the material contract). Its breakers cost a fraction of before. Compiled for a real GPU (AMD's compiler, offline): 22 KB of slow memory for each group of pixels before, none now.
+- **Rays and water:** a ray asked every wave it passed whether it had a hole there, with the whole shader each time; it doesn't any more. The shader for rays leaves out foam, breakers and wakes (`LIGHTING_RAY`: 7,900 instructions before,
+  1,200 now). What the sea mirrors is looked for without the sea in the way, and no shadows are traced on a sea floor too deep to be seen.
+- **Each mesh once:** both renderers kept a mesh (and the rays' structures) per entity. A wood of a thousand trees of four kinds is four meshes now (`GLT::render::shared_meshes`). The rays use levels of detail too.
+- **Procedural meshes export as normal static meshes:** *Export* in the graph's and recipe's window, with variants (a seed each), levels of detail with their triangles and distances (worked out, or the graph's, or typed in), collider pieces, billboards.
+  Exporting again keeps the asset. `mesh_export` (new tool in core) does it for a whole list. Instances take `.gmesh` files, `oak_#.gmesh` with a number of variants for several.
+- **New nodes** (group Levels): `lod` (this is level n, from so many meters on), `lod_only`, `reduce` (fewer triangles), `billboard` (a picture from an angle; gives the direction too), `atlas` (billboards stitched together: a card that shows the right one from
+  every side). The View of the graph window shows each level.
+- **`engine:impostor`:** the material of such a card: normals, so it is lit like the tree, and mip levels.
+- **Textures** (`.gtex`) are kept as PNG inside; old files are read as they are.
+- **A crash while loading, fixed in Edax:** the graphics memory of something let go of could be handed out again while a frame that used it was still being recorded. It is most likely also the crash of last time, whose cause wasn't known.
+- **Checked** on a software GPU: 18 starts without a crash (about 8 of 10 crashed before, with traced lighting); old and new pictures of the sea at the same moment and of the islands side by side; the export window by hand; all tests.
+  The same view of the islands: render thread 11.8 ms before, 4.2 ms now; drawing 671 ms before, 150 ms now; the rays' structures 268 ms before, none in a still view now. Rays low over the sea: about 40 % less, where slow memory costs nothing.
+  **Not checked:** a real GPU, so no frame times.
+
+## Graphs as YAML, and life for Storm Keeper's islands (day)
+Nothing was committed. **Build and install edaxc first** (its standard library changed), then the engine.
+
+- **YAML instead of a format of our own:** procedural meshes and terrains (`.gpgraph`, `.gterrain`, `.gpmesh`), enums (`.genum`), script graphs
+  (`.gscript`, they share the document) and the text files beside a baked mesh (sockets, colliders, hanging pieces, instances), all with
+  `std::serialize::yaml`. They were no binary files before, but nothing else could read them. Files of before are read as they are and become YAML when saved;
+  `graph_yaml <content folder>` (new tool, `edaxc build graph_yaml` in core) rewrites all of a project at once. Still binary: a baked mesh's vertices and a world's entities.
+- **New node `drop`:** points put onto a surface along a direction, the same places on a coarse and a fine tile.
+- **`instance` has `variants`:** so many different ones share their meshes. Before, every copy had a mesh of its own: 400 boulders were 400 meshes.
+- **Graphs in graphs are cheaper:** what only shows how copies look is left out when the game builds (`context.for_entity`), assets included deeper down are made once
+  for all tiles, and the ground isn't hashed again for each include. A tile with 25 scatters takes 0.37 s in the game; 1.2 s with the hashing.
+- **A world that stands still costs nothing:** the pass over procedural meshes took 1.4 ms with 2,100 of them every frame, now 0.02 ms (debug build).
+- **Meshes appear together, not one by one:** the 2 ms a pass may spend on new meshes counted the search through all entities too. With 4,500 of them nothing was left
+  and one mesh appeared per pass; now the work alone counts: all 4,500 within about 60 passes.
+- **Copies always have levels of detail** (with the mesh optimizer plugin), whatever the terrain's own switch says. A mesh that can't get any stays as it is.
+- **`attribute`** can read the old value of what it sets, as its description says.
+- **`graph_time --entity`** measures a build as the game does it.
+- Fixed in Edax: merged parts that turned black.
+- **Checked:** all graphs of Storm Keeper that were at hand say the same after the change (compared setting by setting); all tests of core and the plugins, the game's build, the editor with the islands
+  on a software GPU (a frame there takes about 1.7 times as long as without the life). **Not checked:** a real GPU, so no frame times.
+  The editor crashed once while loading, in one of about 100 starts; it never came back, with or without a debugger, and the cause isn't known.
+
+## Weather and seas in places, lightning, wet ground (night to 25 December)
+Nothing was committed. Build the engine again (edaxc is unchanged). Storm Keeper's files were not touched.
+
+- **Weather area** (new component of the sky plugin, for any entity): another weather inside a circle or an outline, with a transition in meters
+  and one in seconds. A storm over an island is seen from tens of kilometers away: its towers, the rain under them, its lightning. A small area's storm is lower than a large one's. An outline goes
+  through *Outline points*, child entities that you move in the Scene (it gets six to begin with). Lines in the Scene show the edge and the transition.
+- **Sea area** (new component of the water plugin): the same for the sea. The two plugins know nothing of each other: a stormy sky doesn't raise the sea.
+  Put both components on one entity for a storm with its sea. The waves run through an area's edge without a seam, and what floats feels them.
+- **Several areas:** those that differ by less than a tenth are one and never add up; of others the one changed or switched on last counts, and
+  comes slowly over it. Moving an area is no change. The order is saved. Shared by both plugins: `core/src/world/area` (`GLT::area`).
+- **The wind** can differ by place (`GLT::wind::by_place`): a weather area has its own.
+- **Lightning:** as often as the weather says (*Lightning*, flashes a minute; the storm preset has four). Bolts and flashes inside the clouds light clouds,
+  rain, haze and the world. *Game settings, Sky, Lightning* makes it fainter or switches it off.
+- **Rain on the sea:** rings and crowns of the drops close by, specks further off, in sheets that sweep with the wind.
+- **Spray off the crests** from 12 m/s on, all of it at 24 m/s.
+- **Wet ground:** what the rain reaches gets dark and glossy, puddles fill and mirror the sky, drops ring in them, water drips from the
+  edges of roofs; under them it stays dry. It dries over minutes. In both renderers, for every opaque material, with nothing to set up.
+- **High clouds:** *High clouds* in the Weather: veils and feathers of ice nine kilometers up. **Every world with a sky has some now** (a quarter on a clear day; 0 takes them away).
+- **Beams of light** in the haze between clouds (Forward+).
+- **Path tracer, additive materials** only add their light now, as in Forward+. They took light before: with opacity 1 one hid what was behind it and threw a shadow.
+- **In the core:** `GLT::area`; `wind::by_place`, `prevailing_at`, `speed_at`; `water_places` in the water's volume; `frame_builder::wet_surfaces` and the contract's `make_wet`; `sun_shade`'s
+  `beams`.
+- **What it costs when it isn't there:** without an area the clouds take the same steps as before; a dry pixel makes one comparison; the
+  spray's and the drips' meshes are hidden; the beams are left out where they couldn't be seen. Against yesterday's state on a software GPU (1280 x 720,
+  whole frames, only the ratio says something): rain 253 to 256 ms, a clear noon 174 to 208 ms (its high clouds), fair weather 914 to about 1000 ms. A storm
+  in view over a clear world: 260 to 310 ms.
+- **Checked** on a software GPU: pictures of storms at 5, 20 and 50 km, from their edge and inside, by day, at sunset and at night; wet ground in both renderers by numbers; the
+  editor with an outlined storm over Storm Keeper's island; new tests for areas, seas, lightning and wetness; all tests of core and the plugins.
+  **Not checked:** a real GPU, so no times, and how it all looks in motion at full speed.
+
+# 2026-12-24
 
 ## The clouds' edges hold still (night)
 Written straight into `~/workspace/Gluttony`. Nothing was committed. Only `plugin/realistic_sky` changed.

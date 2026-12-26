@@ -6,6 +6,7 @@ import engine::render::material;
 import engine::render::mesh;
 import engine::render::shapes;
 import engine::render::water;
+import engine::world::area;
 import engine::world::space;
 import engine::inspect::registry;
 import engine::physics::body;
@@ -23,6 +24,8 @@ import shore;
 import buoyancy;
 import wake;
 import follow;
+import places;
+import spindrift;
 
 
 
@@ -193,6 +196,8 @@ namespace water {
         bool                                        follows = false;        // whether that is the world's wind
         water::sea                                  wanted = default;       // the sea of that wind: `sea` follows it (src/follow)
         water::turning                              turning = default;
+        water::sea_form                             form = default;         // which waves it has, for itself and the areas in it
+        water::places_drawn                         places = default;
         f32                                         foam_way = 0.0;         // where the foam's streaks lie to (degrees)
         std::darray<GLT::render::parameter_override> written = default;    // the material's values the plugin gave it last
         std::darray<water::placed_body>             standing = default;     // what stands still in its square (looked for every
@@ -221,6 +226,7 @@ namespace water {
     private struct drawn_oceans {
 
         std::hash_map<std::ecs::entity, water::drawn> oceans = default;
+        water::sea_places                           places = default;       // the areas with another sea
     }
 
 
@@ -1389,9 +1395,7 @@ namespace water {
                 if (shape.pieces.is_empty())
                     continue;
                 // (well over the highest wave: nothing to do)
-                mut f32 highest_wave = 0.0;
-                for (std::math::vec4 wave : sea.waves)
-                    highest_wave += std::math::abs(wave.z);
+                f32 highest_wave = GLT::render::highest_wave(sea);
                 if (state.position.y - cast<f64>(shape.reach) > sea.center.y + cast<f64>(highest_wave) + 1.5)
                     continue;
                 if (!shape.profiled) {
@@ -1480,6 +1484,7 @@ namespace water {
         void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
 
             GLT::inspect::register_component<water::ocean>(mut ctx.services.inspectors);
+            GLT::inspect::register_component<water::sea_area>(mut ctx.services.inspectors);
             GLT::inspect::register_component<water::wake>(mut ctx.services.inspectors);
             GLT::inspect::register_component<water::stir::stirring>(mut ctx.services.inspectors);
             GLT::inspect::register_component<water::stir::area>(mut ctx.services.inspectors);
@@ -1487,6 +1492,10 @@ namespace water {
             match (GLT::render::parse_material(std::embed_text("../shader/water.material"))) {
                 std::ok(source) => ctx.services.materials.add_material(water::material_name, move source),
                 std::error(problem) => std::log::error(f"water: shader/water.material line {problem.line}: {problem.message.as_str()}"),
+            }
+            match (GLT::render::parse_material(water::spindrift_text(std::embed_text("../shader/water.material")).as_str())) {
+                std::ok(source) => ctx.services.materials.add_material(water::spindrift_name, move source),
+                std::error(problem) => std::log::error(f"water: the spray's material line {problem.line}: {problem.message.as_str()}"),
             }
             // the stirred water's texture: still water until a pass draws into it
             for (usize place : 0..water::stir::most_areas)
@@ -1506,6 +1515,7 @@ namespace water {
             };
             demo_stir = water::numbers_of("GLT_WATER_DEMO_STIR");
             demo_wind = water::numbers_of("GLT_WATER_DEMO_WIND");
+            demo_sea_area = water::numbers_of("GLT_WATER_DEMO_SEA_AREA");
             demo_floor = match (std::env::variable("GLT_TERRAIN_DEMO")) {
                 std::some(v) => v.as_str() != "1",
                 std::none => true,
@@ -1522,6 +1532,8 @@ namespace water {
         void on_session_start(mut GLT::api::session_context& ctx) mut override {
 
             ctx.world.register_component<water::ocean>();
+            ctx.world.register_component<water::sea_area>();
+            ctx.world.register_component<water::spindrift_shown>();
             ctx.world.register_component<water::wake>();
             ctx.world.register_component<water::wake_trail>();
             ctx.world.register_component<water::stir::stirring>();
@@ -1634,6 +1646,17 @@ namespace water {
                 }
             }
             f64 seconds = ctx.world.resource<water::clock>().seconds;
+            // GLT_WATER_DEMO_SEA_AREA: a storm's sea in one place
+            if (demo && demo_sea_area.length() >= 3) {
+                mut bool there = false;
+                ctx.world.each([mut &there](std::ecs::entity e, water::sea_area& a) { there = true; });
+                if (!there) {
+                    std::math::mat4x3 place = std::math::mat4x3::translation(std::math::vec3::make(demo_sea_area[0], 0.0, demo_sea_area[1]));
+                    ctx.world.spawn(GLT::world::name{ .text = std::string::from("Rough sea of the demo") }, GLT::render::transform{ .local = place, .world = place },
+                        water::sea_area{ .edge = GLT::area::edge{ .form = if (demo_sea_area.length() > 3) { GLT::area::form::outline } else { GLT::area::form::circle },
+                            .radius = demo_sea_area[2], .transition = demo_sea_area[2] * 0.5 } });
+                }
+            }
             if (demo && demo_wind.length() == 3) {
                 ctx.world.set_resource(GLT::wind::forced{ .wind = GLT::wind::settings{ .speed = demo_wind[0], .show = true,
                     .direction = if (seconds < 10.0) { demo_wind[1] } else { demo_wind[1] + demo_wind[2] } } });
@@ -1660,6 +1683,11 @@ namespace water {
                 }
             }
             mut water::drawn_oceans state = ctx.world.take_resource<water::drawn_oceans>().expect("the oceans");
+            // the areas with another sea (an editor's world has no game time: a change goes on by the pass's own)
+            bool edited_world = ctx.world.has_resource<GLT::game::session_clock>() && !ctx.world.resource<GLT::game::session_clock>().simulating;
+            mut water::sea_places sea_places = std::take(mut state.places);
+            water::follow_areas(mut ctx.world, mut sea_places, if (edited_world) { ctx.pass_time } else { ctx.delta_time }, edited_world);
+            water::draw_edges(mut ctx.world, edited_world);
 
             mut std::darray<std::ecs::entity> found = default;
             ctx.world.each([mut &found](std::ecs::entity e, water::ocean& o, GLT::render::transform& t) { found.push(e); });
@@ -1847,6 +1875,7 @@ namespace water {
             stirring.kept = move kept_now;
             mut std::hash_map<std::ecs::entity, std::math::vec3<f64>> places_now = default;     // where the bodies in the squares are
             mut std::darray<water::stir::splash> thrown = default;                              // what the squares threw up
+            mut std::option<std::darray<GLT::render::parameter_override>> spray_values = std::none;     // of the sea whose crests blow off
             for (std::ecs::entity e : found) {
                 mut water::ocean o = ctx.world.get<water::ocean>(e);
 
@@ -1890,15 +1919,16 @@ namespace water {
                     GLT::wind::state& air = ctx.world.resource<GLT::wind::state>();
                     water::in_wind(o, GLT::wind::prevailing(air, level.max(cast<f64>(air.ground)) + GLT::wind::reference_height))
                 } else { o };
+                water::sea_form form = water::form_with(blown, sea_places);
                 bool new_waves = match (state.oceans.get(e)) {
-                    std::some(d) => d.follows != in_a_wind || if (in_a_wind) { !water::same_but_wind(d.blown, blown) } else { !water::same_waves(d.blown, blown) },
+                    std::some(d) => d.form.swell != form.swell || d.form.breaker_height != form.breaker_height || d.follows != in_a_wind || if (in_a_wind) { !water::same_but_wind(d.blown, blown) } else { !water::same_waves(d.blown, blown) },
                     std::none => true,
                 };
                 if (new_mesh) { ctx.world.add(e, GLT::render::geometry{ .data = water::clipmap::build(wanted) }); }
                 if (new_waves || new_mesh) {
                     water::sea waves = match (state.oceans.get(e)) {
-                        std::some(d) => if (new_waves) { water::sea_of(blown) } else { d.sea.clone() },
-                        std::none => water::sea_of(blown),
+                        std::some(d) => if (new_waves) { water::sea_of(blown, form) } else { d.sea.clone() },
+                        std::none => water::sea_of(blown, form),
                     };
                     if (state.oceans.contains(e)) {
                         // (what it knows of its shore stays)
@@ -1918,7 +1948,9 @@ namespace water {
                 mut water::drawn& d = state.oceans.get_mut(e).expect("drawn");
                 if (new_waves) {
                     d.blown = blown;
+                    d.form = form;
                     d.follows = in_a_wind;
+                    d.places.seas.clear();
                     d.wanted = d.sea.clone();
                     d.turning = water::turning{};
                     d.foam_way = blown.wind_direction;
@@ -1928,7 +1960,8 @@ namespace water {
                     if (std::math::abs(water::turn_between(d.blown.wind_direction, blown.wind_direction)) > 0.5 ||
                         std::math::abs(blown.wind_speed - d.blown.wind_speed) > 0.01 * d.blown.wind_speed.max(1.0)) {
                         d.blown = blown;
-                        d.wanted = water::sea_of(blown);
+                        d.places.seas.clear();
+                        d.wanted = water::sea_of(blown, form);
                     }
                     water::become(mut d.sea, d.wanted, mut d.turning, o.choppiness, ctx.delta_time);
                     if (std::math::abs(water::turn_between(d.foam_way, blown.wind_direction)) > water::foam_follows_from) { d.foam_way = blown.wind_direction; }
@@ -2096,6 +2129,9 @@ namespace water {
                     if (d.sea.calm.is_none())
                         d.sea.calm = d.calm.clone();
                 }
+                // the places where it is another sea
+                d.sea.places = water::places_of(sea_places, mut d.places, d.blown, d.sea, d.wanted, d.form,
+                    std::math::vec2<f64>::make(center.x, center.z), half_side);
                 mut water::ocean drawn_as = d.blown;
                 drawn_as.wind_direction = d.foam_way;
                 mut std::darray<GLT::render::parameter_override> values = water::material_values(drawn_as, d.sea, center, wanted, waves_at,
@@ -2120,6 +2156,15 @@ namespace water {
                     values.push(GLT::render::parameter_override{ .name = std::string::from("shore_breaks"), .value = GLT::render::parameter_value::vector(
                         std::math::vec4::make(cast::round<f32>(GLT::render::breaker_stands), cast::round<f32>(GLT::render::breaker_ashore),
                             cast::round<f32>(GLT::render::breaker_open), 0.0)) });
+                }
+                if (d.sea.places is std::some(places)) {
+                    std::string own_outlines = std::format(f"{water::places_texture}:{d.own.as_str()}");
+                    if (water::draw_outlines(mut d.places, *places)) {
+                        ctx.services.materials.write_texture(own_outlines.as_str(), std::image::rgba8{ .width = water::places_texels, .height = water::places_texels,
+                            .pixels = d.places.texels.clone() });
+                    }
+                    bool outlined = !d.places.texels.is_empty();
+                    water::add_place_values(mut values, *places, d.places, if (outlined) { own_outlines.as_str() } else { "engine:grey" });
                 }
                 // the stirred water: the squares whose middle is in this ocean have their pass, and the material gets
                 // each as a texture. (The one around the view is laid around the water the view looks at, at most 20 m
@@ -2184,6 +2229,21 @@ namespace water {
                     },
                     std::none => {},
                 }
+                // the spray a gale takes off the crests, of the sea around the camera
+                mut f32 sprays = water::spray_of(d.blown.wind_speed);
+                mut f32 fastest = d.blown.wind_speed;
+                if (d.sea.places is std::some(places)) {
+                    for (usize number : 0..(*places).list.length()) {
+                        sprays = sprays.max(water::spray_of(d.places.winds[number]));
+                        fastest = fastest.max(d.places.winds[number]);
+                    }
+                }
+                values.push(GLT::render::parameter_override{ .name = std::string::from("spray"), .value = GLT::render::parameter_value::vector(
+                    std::math::vec4::make(water::spray_of(d.blown.wind_speed), fastest, 0.0, 0.0)) });
+                std::math::vec3<f64> seen_from = eye.value_or(center);
+                if (sprays > 0.0 && std::math::abs(seen_from.x - center.x) < half_side && std::math::abs(seen_from.z - center.z) < half_side) {
+                    spray_values = std::some(values.clone());
+                }
                 d.written = values.clone();
                 mut GLT::render::water_volume body = water::volume_of(o, d.sea, center, waves_at);
                 for (usize place : squares_here) {
@@ -2201,6 +2261,8 @@ namespace water {
                 bodies.volumes.push(move body);
                 ctx.world.add(e, GLT::render::material{ .asset = std::string::from(water::material_name), .overrides = move values });
             }
+            water::show_spindrift(mut ctx.world, move spray_values, eye.value_or(std::math::vec3<f64>::zero()).to<f32>());
+            state.places = move sea_places;
             ctx.world.set_resource(move state);
             stirring.places = move places_now;
             ctx.world.set_resource(move stirring);
@@ -2263,6 +2325,7 @@ namespace water {
         std::option<std::ecs::entity>                                   demo_camera = std::none;
         std::darray<f32>                                                demo_stir = default;    // GLT_WATER_DEMO_STIR
         std::darray<f32>                                                demo_wind = default;    // GLT_WATER_DEMO_WIND
+        std::darray<f32>                                                demo_sea_area = default;    // GLT_WATER_DEMO_SEA_AREA
         std::option<std::ecs::entity>                                   demo_crate = std::none;
         std::option<std::ecs::entity>                                   demo_hull = std::none;
         std::darray<f32>                                                demo_squares = default; // GLT_WATER_DEMO_AREAS: size, cell and how far behind the hull, for each

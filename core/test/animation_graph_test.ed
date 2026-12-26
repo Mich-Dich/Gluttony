@@ -1,0 +1,527 @@
+import std;
+import animation::blend_space;
+import animation::bone_map;
+import animation::graph;
+import animation::skeleton;
+import animation::pose;
+import animation::player;
+import animation::clip;
+import animation::animator;
+import render::scene;
+import render::mesh;
+import script::script;
+import script::graph;
+import inspect::registry;
+import procmesh::recipe;
+
+
+
+// Animation graphs without a window or a GPU: files written and read back, blend spaces' weights, bone maps, and graphs
+// played on entities (states, transitions of every look, inputs, outputs, events)
+
+void files() {
+
+    mut GLT::animation::animation_graph_file graph = GLT::animation::animation_graph_file::fresh();
+    graph.inputs.push(std::graph::parameter{ .name = std::string::from("speed"), .text = std::string::from("1.5"), .max = 6.0 });
+    graph.inputs.push(std::graph::parameter{ .name = std::string::from("swim"), .value_type = std::string::from("animation"), .text = std::string::from("\"fish/cod.ganim#swim\"") });
+    graph.outputs.push(std::graph::variable{ .name = std::string::from("fleeing"), .value_type = std::string::from("bool"), .text = std::string::from("false"), .output = true });
+    u64 machine = graph.machines[0].id;
+    u64 idle = graph.machines[0].states[0].id;
+    u64 swim = graph.add_state(machine, "Swim", std::math::vec2::make(300.0, 0.0));
+    u64 way = graph.add_transition(machine, idle, swim);
+    graph.machines[0].transitions[0].look = GLT::animation::change_look::smooth;
+    graph.machines[0].transitions[0].seconds = std::string::from("0.1 + $speed");
+    u64 space = graph.add_space("Speeds", 2);
+    graph.spaces[0].space.points.push(GLT::animation::space_point{ .animation = std::string::from("$swim"), .at = std::math::vec3::make(1.0, 0.5, 0.0) });
+    usize pose = graph.part_index(graph.machines[0].states[1].pose).expect("the state's part");
+    u64 node = graph.parts[pose].doc.add_node("blend_space", std::math::vec2::make(0.0, 0.0));
+    graph.parts[pose].doc.set_setting(node, "own", std::format(f"{space}").as_str());
+    std::string text = GLT::animation::write_animation_graph(graph);
+    GLT::animation::animation_graph_file back = match (GLT::animation::read_animation_graph(text.as_str())) {
+        std::ok(g) => g.clone(),
+        std::error(why) => std::panic(f"line {why.line}: {why.message.as_str()}\n{text.as_str()}"),
+    };
+    run_time check (GLT::animation::write_animation_graph(back) == text) else f"written and read back the same:\n{text.as_str()}\n{GLT::animation::write_animation_graph(back).as_str()}";
+    run_time check (back.machines[0].transitions[0].look == GLT::animation::change_look::smooth && back.machines[0].transitions[0].id == way) else "the transition";
+    run_time check (back.spaces[0].space.points[0].at.y == 0.5 && back.next_id == graph.next_id) else "the blend space, the next id";
+    std::darray<GLT::animation::graph_finding> wrong = GLT::animation::check_graph(back);
+    run_time check (wrong.is_empty()) else f"nothing wrong with it: {wrong[0].message.as_str()} (part {wrong[0].part}, node {wrong[0].node})";
+    // a state taken out takes its transitions and parts with it
+    graph.remove_state(machine, swim);
+    run_time check (graph.machines[0].transitions.is_empty() && graph.parts.length() == 2 && graph.spaces.is_empty()) else f"swept ({graph.parts.length()} parts)";
+}
+
+
+void spaces() {
+
+    mut std::darray<f32> weights = default;
+    mut GLT::animation::blend_space line = GLT::animation::blend_space::of(1);
+    line.axes[0].max = 6.0;
+    std::array<f32, 3> at = [0.0, 3.0, 6.0];
+    for (f32 x : at) { line.points.push(GLT::animation::space_point{ .at = std::math::vec3::make(x, 0.0, 0.0) }); }
+    GLT::animation::space_weights(line.axes.as_span(), line.points.as_span(), std::math::vec3::make(4.5, 0.0, 0.0), mut weights);
+    run_time check (weights[0] == 0.0 && (weights[1] - 0.5).abs() < 1.0e-5 && (weights[2] - 0.5).abs() < 1.0e-5) else "halfway between two";
+    GLT::animation::space_weights(line.axes.as_span(), line.points.as_span(), std::math::vec3::make(40.0, 0.0, 0.0), mut weights);
+    run_time check (weights[2] == 1.0) else "past the end";
+    mut GLT::animation::blend_space cube = GLT::animation::blend_space::of(3);
+    for (u32 i : 0..8) {
+        cube.points.push(GLT::animation::space_point{ .at = std::math::vec3::make(cast<f32>(cast::truncate<u8>(i & 1u32)), cast<f32>(cast::truncate<u8>((i >> 1u32) & 1u32)),
+            cast<f32>(cast::truncate<u8>((i >> 2u32) & 1u32))) });
+    }
+    GLT::animation::space_weights(cube.axes.as_span(), cube.points.as_span(), std::math::vec3::make(1.0, 0.0, 1.0), mut weights);
+    run_time check ((weights[5] - 1.0).abs() < 1.0e-5) else "on a corner: that one alone";
+    GLT::animation::space_weights(cube.axes.as_span(), cube.points.as_span(), std::math::vec3::make(0.5, 0.5, 0.5), mut weights);
+    mut f32 sum = 0.0;
+    for (f32 w : weights) {
+        sum += w;
+        run_time check ((w - 0.125).abs() < 1.0e-4) else f"in the middle: all alike ({w})";
+    }
+    run_time check ((sum - 1.0).abs() < 1.0e-5) else "they add up to one";
+    std::string text = GLT::animation::write_space(line);
+    run_time check (GLT::animation::write_space(GLT::animation::read_space(text.as_str()).expect("it reads")) == text) else "a blend space's file";
+}
+
+
+// A line of `count` bones along `way`, each `long` from the last, named `name`_n
+GLT::animation::skeleton_asset line_of(std::str name, u32 count, std::math::vec3 way, f32 long) {
+
+    mut std::darray<GLT::animation::bone> bones = default;
+    bones.push(GLT::animation::bone::root("body", std::math::transform::from_translation(std::math::vec3::make(0.0, 1.0, 0.0))));
+    for (u32 i : 1..count) {
+        bones.push(GLT::animation::bone::child(std::format(f"{name}_{i}").as_str(), cast::truncate<i32>(i) - 1, std::math::transform::from_translation(way * long)));
+    }
+    return GLT::animation::skeleton_asset::make(move bones).expect("a line of bones");
+}
+
+
+void maps() {
+
+    std::shared_ptr<GLT::animation::skeleton_asset> small = std::shared_ptr<GLT::animation::skeleton_asset>::make(line_of("spine", 5, std::math::vec3::make(0.0, 0.0, -1.0), 0.1));
+    // three times as long, twice as many bones, its bones turned a quarter around the way they lie
+    mut GLT::animation::skeleton_asset other = line_of("tail", 9, std::math::vec3::make(0.0, 0.0, -1.0), 0.15);
+    std::math::quat quarter = std::math::quat::from_axis_angle(std::math::vec3::make(0.0, 0.0, 1.0), std::math::deg(90.0));
+    other.bones[0].rest.rotation = quarter;
+    std::shared_ptr<GLT::animation::skeleton_asset> big = std::shared_ptr<GLT::animation::skeleton_asset>::make(move other);
+    mut GLT::animation::bone_map map = GLT::animation::bone_map{ .source = std::string::from("small.gskel"), .target = std::string::from("big.gskel"),
+        .pairs = GLT::animation::guess_pairs(*small, *big) };
+    run_time check (map.pairs.length() == 9 && map.pairs[0].moves && map.pairs[8].source.as_str() == "spine_4") else f"every bone of the longer line has a partner ({map.pairs.length()})";
+    std::string text = GLT::animation::write_map(map);
+    run_time check (GLT::animation::write_map(GLT::animation::read_map(text.as_str()).expect("it reads")) == text) else "a map's file";
+    GLT::animation::retarget_plan plan = GLT::animation::plan_of(map, small.clone(), big.clone());
+    mut GLT::animation::pose from = GLT::animation::rest_pose(*small);
+    mut GLT::animation::pose to = default;
+    mut GLT::animation::retarget_parts parts = default;
+    GLT::animation::retarget(plan, from, mut to, mut parts);
+    for (usize i : 0..9) {
+        run_time check (std::math::length(to.locals[i].translation - (*big).bones[i].rest.translation) < 1.0e-4
+            && std::math::dot(to.locals[i].rotation, (*big).bones[i].rest.rotation).abs() > 0.9999) else "the rest stays the rest";
+    }
+    // the whole small one turned a quarter around up: so is the big one, whichever way its bones have their axes
+    from.locals[0].rotation = std::math::quat::from_axis_angle(std::math::vec3::make(0.0, 1.0, 0.0), std::math::deg(90.0));
+    from.locals[0].translation.y = 1.2;
+    GLT::animation::retarget(plan, from, mut to, mut parts);
+    mut std::darray<std::math::mat4x3> placed = default;
+    GLT::animation::model_space(*big, to, mut placed);
+    std::math::vec3 tip = placed[8].c3;
+    run_time check (tip.x < -1.0 && tip.z.abs() < 0.01 && tip.y > 1.3) else f"turned and lifted, as big as it is ({tip.x}, {tip.y}, {tip.z})";
+    // names that mean the same
+    mut std::darray<GLT::animation::bone> a = default;
+    a.push(GLT::animation::bone::root("mixamorig:Hips", std::math::transform{}));
+    a.push(GLT::animation::bone::child("mixamorig:LeftUpLeg", 0, std::math::transform{}));
+    a.push(GLT::animation::bone::child("mixamorig:LeftHandIndex1", 0, std::math::transform{}));
+    mut std::darray<GLT::animation::bone> b = default;
+    b.push(GLT::animation::bone::root("pelvis", std::math::transform{}));
+    b.push(GLT::animation::bone::child("thigh_r", 0, std::math::transform{}));
+    b.push(GLT::animation::bone::child("thigh_l", 0, std::math::transform{}));
+    std::darray<GLT::animation::bone_pair> pairs = GLT::animation::guess_pairs(GLT::animation::skeleton_asset::make(move a).expect("a"), GLT::animation::skeleton_asset::make(move b).expect("b"));
+    run_time check (pairs.any([](GLT::animation::bone_pair& p) -> bool { return p.source.as_str() == "mixamorig:LeftUpLeg" && p.target.as_str() == "thigh_l"; })
+        && pairs[0].source.as_str() == "mixamorig:Hips") else "a thigh is an upper leg";
+}
+
+
+// The skeleton the graphs play on: hips, a spine with an arm, a leg
+GLT::animation::skeleton_asset body() {
+
+    mut std::darray<GLT::animation::bone> bones = default;
+    bones.push(GLT::animation::bone::root("hips", std::math::transform::from_translation(std::math::vec3::make(0.0, 1.0, 0.0))));
+    bones.push(GLT::animation::bone::child("spine", 0, std::math::transform::from_translation(std::math::vec3::make(0.0, 0.5, 0.0))));
+    bones.push(GLT::animation::bone::child("arm", 1, std::math::transform::from_translation(std::math::vec3::make(0.3, 0.0, 0.0))));
+    bones.push(GLT::animation::bone::child("leg", 0, std::math::transform::from_translation(std::math::vec3::make(0.0, -0.5, 0.0))));
+    return GLT::animation::skeleton_asset::make(move bones).expect("a valid body");
+}
+
+
+// A clip of `seconds` moving the hips through `places` (evenly in time)
+GLT::animation::animation_clip hips_clip(std::str name, f32 seconds, std::span<std::math::vec3> places) {
+
+    mut GLT::animation::bone_track hips = GLT::animation::bone_track{ .bone = std::string::from("hips") };
+    for (usize i : 0..places.length()) {
+        hips.translation.times.push(seconds * cast::round<f32>(i) / cast::round<f32>(places.length() - 1));
+        hips.translation.values.push(places[i]);
+    }
+    mut GLT::animation::animation_clip clip = GLT::animation::animation_clip{ .name = std::string::from(name), .duration = seconds };
+    clip.tracks.push(move hips);
+    return clip;
+}
+
+
+// A clip of one second holding bone `bone` turned by `turn`
+GLT::animation::animation_clip turn_clip(std::str name, std::str bone, std::math::quat turn) {
+
+    mut GLT::animation::bone_track t = GLT::animation::bone_track{ .bone = std::string::from(bone) };
+    t.rotation.times.push(0.0);
+    t.rotation.times.push(1.0);
+    t.rotation.values.push(turn);
+    t.rotation.values.push(turn);
+    mut GLT::animation::animation_clip clip = GLT::animation::animation_clip{ .name = std::string::from(name), .duration = 1.0 };
+    clip.tracks.push(move t);
+    return clip;
+}
+
+
+// Idle (the hips still), walk (two seconds, the hips 2 m forward, a step at 0.5 s and 1.5 s), jump (half a second,
+// the hips 0.5 m up and down), wave (the arm turned 90° around z), breathe (the spine turned 10° around x), turn (the
+// hips turning 90° around y in a second)
+GLT::animation::animation_asset clips() {
+
+    mut GLT::animation::animation_asset out = default;
+    std::array<std::math::vec3, 2> still = [std::math::vec3::make(0.0, 1.0, 0.0), std::math::vec3::make(0.0, 1.0, 0.0)];
+    out.clips.push(hips_clip("idle", 1.0, still.as_span()));
+    std::array<std::math::vec3, 2> ahead = [std::math::vec3::make(0.0, 1.0, 0.0), std::math::vec3::make(0.0, 1.0, 2.0)];
+    mut GLT::animation::animation_clip walk = hips_clip("walk", 2.0, ahead.as_span());
+    walk.events.push(GLT::animation::clip_event{ .time = 0.5, .name = std::string::from("step") });
+    walk.events.push(GLT::animation::clip_event{ .time = 1.5, .name = std::string::from("step") });
+    out.clips.push(move walk);
+    std::array<std::math::vec3, 3> hop = [std::math::vec3::make(0.0, 1.0, 0.0), std::math::vec3::make(0.0, 1.5, 0.0), std::math::vec3::make(0.0, 1.0, 0.0)];
+    out.clips.push(hips_clip("jump", 0.5, hop.as_span()));
+    out.clips.push(turn_clip("wave", "arm", std::math::quat::rotation_z(std::math::deg(90.0))));
+    out.clips.push(turn_clip("breathe", "spine", std::math::quat::rotation_x(std::math::deg(10.0))));
+    // turn: the hips turning a quarter around y in a second
+    mut GLT::animation::bone_track hips = GLT::animation::bone_track{ .bone = std::string::from("hips") };
+    hips.rotation.times.push(0.0);
+    hips.rotation.times.push(1.0);
+    hips.rotation.values.push(std::math::quat{});
+    hips.rotation.values.push(std::math::quat::rotation_y(std::math::deg(90.0)));
+    mut GLT::animation::animation_clip turn = GLT::animation::animation_clip{ .name = std::string::from("turn"), .duration = 1.0 };
+    turn.tracks.push(move hips);
+    out.clips.push(move turn);
+    return out;
+}
+
+
+enum body_event : u8 { step, landed, off }
+
+
+// What the game gives the graph and gets from it
+struct body_controls {
+
+    f32                                             speed = 0.0;
+    GLT::animation::trigger                         jump = default;
+    bool                                            waving = false;
+    std::string                                     dance = default;
+    @GLT::animation::output{}
+    bool                                            in_air = false;
+    @GLT::animation::output{ .name = "height" }
+    f32                                             high = 0.0;
+}
+
+
+// Adds a node to a part and gives it settings ("name=text" each); its id
+u64 add(mut GLT::animation::animation_graph_file& g, u64 part, std::str kind, std::span<std::str> settings) {
+
+    usize at = g.part_index(part).expect("the part");
+    u64 id = g.parts[at].doc.add_node(kind, std::math::vec2::make(0.0, 0.0));
+    for (std::str s : settings) {
+        usize eq = s.find("=").expect("name=text");
+        g.parts[at].doc.set_setting(id, s.slice(0, eq), s.slice(eq + 1, s.length()));
+    }
+    return id;
+}
+
+
+// Links `from`'s pose into input `input` of `to` (0: the part's Pose node)
+void link(mut GLT::animation::animation_graph_file& g, u64 part, u64 from, u64 to, u32 input) {
+
+    usize at = g.part_index(part).expect("the part");
+    u64 into = if (to == 0) { g.parts[at].doc.nodes[0].id } else { to };
+    g.parts[at].doc.connect(from, 0, into, input, false).expect("no circle");
+}
+
+
+void condition(mut GLT::animation::animation_graph_file& g, usize way, std::str text) {
+
+    usize at = g.part_index(g.machines[0].transitions[way].condition).expect("the condition");
+    u64 last = g.parts[at].doc.nodes[0].id;
+    g.parts[at].doc.set_setting(last, "enter", text);
+}
+
+
+// A machine with a walk (idle to walk by $speed, a blend space of the graph's own), a jump and a dance (whatever animation
+// the input `dance` holds), the arm waved over it by $waving
+GLT::animation::animation_graph_file moves() {
+
+    mut GLT::animation::animation_graph_file g = GLT::animation::animation_graph_file::fresh();
+    g.root_bone = std::string::from("hips");
+    g.inputs.push(std::graph::parameter{ .name = std::string::from("speed") });
+    g.inputs.push(std::graph::parameter{ .name = std::string::from("jump"), .value_type = std::string::from("trigger") });
+    g.inputs.push(std::graph::parameter{ .name = std::string::from("waving"), .value_type = std::string::from("bool") });
+    g.inputs.push(std::graph::parameter{ .name = std::string::from("dancing"), .value_type = std::string::from("bool") });
+    g.inputs.push(std::graph::parameter{ .name = std::string::from("dance"), .value_type = std::string::from("animation"), .text = std::string::from("\"body.ganim#idle\"") });
+    g.outputs.push(std::graph::variable{ .name = std::string::from("in_air"), .value_type = std::string::from("bool"), .text = std::string::from("false"), .output = true });
+    g.outputs.push(std::graph::variable{ .name = std::string::from("height"), .text = std::string::from("0"), .output = true });
+    u64 m = g.machines[0].id;
+    u64 walk = g.machines[0].states[0].id;
+    u64 walk_part = g.machines[0].states[0].pose;
+    u64 space = g.add_space("Walk", 1);
+    usize sp = g.space_index(space).expect("it");
+    g.spaces[sp].space.points.push(GLT::animation::space_point{ .animation = std::string::from("body.ganim#idle") });
+    g.spaces[sp].space.points.push(GLT::animation::space_point{ .animation = std::string::from("body.ganim#walk"), .at = std::math::vec3::make(1.0, 0.0, 0.0) });
+    u64 blend = add(mut g, walk_part, "blend_space", [std::format(f"own={space}").as_str(), "x=$speed"]);
+    link(mut g, walk_part, blend, 0, 0);
+    add(mut g, walk_part, "set_output", ["output=\"in_air\"", "value=false"]);
+
+    u64 jump = g.add_state(m, "Jump", std::math::vec2::make(300.0, 0.0));
+    u64 jump_part = g.machines[0].states[1].pose;
+    u64 clip = add(mut g, jump_part, "animation", ["animation=\"body.ganim#jump\"", "looping=false"]);
+    u64 bone = add(mut g, jump_part, "bone_place", ["bone=\"hips\""]);
+    link(mut g, jump_part, clip, bone, 0);
+    link(mut g, jump_part, bone, 0, 0);
+    add(mut g, jump_part, "set_output", ["output=\"in_air\"", "value=true"]);
+    u64 high = add(mut g, jump_part, "set_output", ["output=\"height\""]);
+    usize jp = g.part_index(jump_part).expect("it");
+    g.parts[jp].doc.connect_setting(bone, 1, high, "value").expect("no circle");
+    g.parts[jp].doc.links[g.parts[jp].doc.links.length() - 1].part = std::string::from("y");
+    g.machines[0].states[1].on_enter = std::string::from("off");
+    g.machines[0].states[1].on_leave = std::string::from("landed");
+
+    u64 dance = g.add_state(m, "Dance", std::math::vec2::make(0.0, 300.0));
+    u64 dance_part = g.machines[0].states[2].pose;
+    u64 any = add(mut g, dance_part, "animation", ["animation=$dance"]);
+    link(mut g, dance_part, any, 0, 0);
+
+    g.add_transition(m, walk, jump);
+    condition(mut g, 0, "$jump && $speed >= 0");
+    g.machines[0].transitions[0].seconds = std::string::from("0");
+    g.add_transition(m, jump, walk);
+    g.machines[0].transitions[1].when_done = true;
+    g.machines[0].transitions[1].seconds = std::string::from("0");
+    g.add_transition(m, walk, dance);
+    condition(mut g, 2, "$dancing");
+    g.machines[0].transitions[2].curve = GLT::animation::change_curve::linear;
+    g.machines[0].transitions[2].seconds = std::string::from("0.4");
+    g.add_transition(m, dance, walk);
+    condition(mut g, 3, "!$dancing");
+    g.machines[0].transitions[3].look = GLT::animation::change_look::smooth;
+    g.machines[0].transitions[3].seconds = std::string::from("0.4");
+
+    // the arm over the machine
+    u64 main = g.main;
+    usize mp = g.part_index(main).expect("it");
+    u64 machine_node = g.parts[mp].doc.nodes[1].id;
+    u64 wave = add(mut g, main, "animation", ["animation=\"body.ganim#wave\""]);
+    u64 layer = add(mut g, main, "layer", ["bones=[\"spine\"]", "weight=if($waving, 1, 0)"]);
+    link(mut g, main, machine_node, layer, 0);
+    link(mut g, main, wave, layer, 1);
+    link(mut g, main, layer, 0, 0);
+    return move g;
+}
+
+
+f32 angle_of(std::math::quat q) { return cast<f32>(std::math::to_axis_angle(q).angle) * 360.0 / std::math::tau; }
+
+
+// A pass of the engine, and what `e` told in it
+void pass(mut std::ecs::world& world, mut std::asset::registry& assets, std::thread_pool& pool, mut std::darray<body_event>& heard, std::ecs::entity e, f32 seconds) {
+
+    std::darray<std::asset::change> none = default;
+    GLT::animation::sample_animations(mut world, mut assets, none.as_span(), pool, seconds, true);
+    GLT::animation::play_animation_graphs(mut world, mut assets, none.as_span(), pool, seconds, true);
+    for (body_event ev : GLT::animation::events_of<body_event>(world, e)) { heard.push(ev); }
+    world.update();
+}
+
+
+std::math::transform bone(std::ecs::world& world, std::ecs::entity e, usize i) { return world.get<GLT::animation::skeleton_pose>(e).pose.locals[i]; }
+
+
+void played() {
+
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-animation-{stamp}").as_str();
+    _ = std::filesystem::create_directories(root);
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::animation::register_animation(mut assets);
+        assets.save(assets.add(body(), "body.gskel", "").expect("added").asset()).expect("saved");
+        assets.save(assets.add(clips(), "body.ganim", "").expect("added").asset()).expect("saved");
+        mut GLT::animation::animation_graph_file made = moves();
+        std::darray<GLT::animation::graph_finding> wrong = GLT::animation::check_graph(made);
+        run_time check (wrong.is_empty()) else f"nothing wrong with it: {wrong[0].message.as_str()} (part {wrong[0].part}, node {wrong[0].node})";
+        _ = std::filesystem::write_text(root / "moves.ganimgraph", GLT::animation::write_animation_graph(made).as_str());
+
+        mut std::ecs::world world = std::ecs::world::make();
+        GLT::render::register_components(mut world);
+        GLT::animation::register_components(mut world);
+        GLT::animation::register_player_components(mut world);
+        GLT::animation::register_controls<body_controls>(mut world);
+        std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 2 });
+        std::ecs::entity e = world.spawn(GLT::animation::skeleton::at("body.gskel"), GLT::animation::animation_graph::play("moves.ganimgraph"), GLT::render::transform{}, body_controls{});
+        // another with a dance of its own, told by hand
+        std::ecs::entity other = world.spawn(GLT::animation::skeleton::at("body.gskel"),
+            GLT::animation::animation_graph::play("moves.ganimgraph").with("dance", "\"body.ganim#turn\"").with("dancing", "true"), GLT::render::transform{});
+        mut std::darray<body_event> heard = default;
+        pass(mut world, mut assets, pool, mut heard, e, 0.0);
+        run_time check (world.has<GLT::animation::graph_player>(e)) else "it plays";
+        // half way between standing and walking: the walk's hips 2 m in two seconds, half of it, its steps heard
+        world.get_mut<body_controls>(e).speed = 0.5;
+        for (u32 i : 0..5) { pass(mut world, mut assets, pool, mut heard, e, 0.1); }
+        run_time check ((bone(world, e, 0).translation.z - 0.3333).abs() < 0.01) else f"idle and walk mixed, in step ({bone(world, e, 0).translation.z})";
+        world.get_mut<body_controls>(e).speed = 1.0;
+        for (u32 i : 0..9) { pass(mut world, mut assets, pool, mut heard, e, 0.1); }
+        run_time check (heard.length() == 1 && heard[0] == body_event::step) else f"a step heard ({heard.length()})";
+        heard.clear();
+        // the other one dances its own dance: the hips turn
+        run_time check (angle_of(bone(world, other, 0).rotation) > 5.0 && GLT::animation::states_of(world, other)[0].1 == made.machines[0].states[2].id) else "its own animation in the same graph";
+        // a jump: the trigger is used up, the outputs say what goes on, it lands by itself when the jump is over
+        world.get_mut<body_controls>(e).jump.fire();
+        pass(mut world, mut assets, pool, mut heard, e, 0.1);
+        run_time check (!world.get<body_controls>(e).jump.is_set() && world.get<body_controls>(e).in_air) else "the trigger is used up, the output says it is in the air";
+        pass(mut world, mut assets, pool, mut heard, e, 0.1);
+        pass(mut world, mut assets, pool, mut heard, e, 0.05);
+        run_time check ((bone(world, e, 0).translation.y - 1.5).abs() < 0.01 && (world.get<body_controls>(e).high - 1.5).abs() < 0.01) else f"its height ({bone(world, e, 0).translation.y}, {world.get<body_controls>(e).high})";
+        for (u32 i : 0..4) { pass(mut world, mut assets, pool, mut heard, e, 0.1); }
+        run_time check (!world.get<body_controls>(e).in_air && heard.length() == 2 && heard[0] == body_event::off && heard[1] == body_event::landed) else f"landed ({heard.length()})";
+        // the arm over whatever goes on below
+        world.get_mut<body_controls>(e).waving = true;
+        pass(mut world, mut assets, pool, mut heard, e, 0.1);
+        run_time check ((angle_of(bone(world, e, 2).rotation) - 90.0).abs() < 1.0 && angle_of(bone(world, e, 0).rotation) < 0.1) else "the arm waves, the hips don't";
+        world.get_mut<body_controls>(e).waving = false;
+        // a crossfade: half way after half its time; a script gives the values by name
+        world.get_mut<body_controls>(e).dance = std::string::from("body.ganim#jump");
+        world.get_mut<body_controls>(e).speed = 0.0;
+        pass(mut world, mut assets, pool, mut heard, e, 0.01);
+        run_time check (GLT::animation::set_input(mut world, e, "dancing", std::graph::value::number(1.0)) && !GLT::animation::set_input(mut world, e, "no_such", std::graph::value::number(1.0)))
+            else "inputs by name";
+        pass(mut world, mut assets, pool, mut heard, e, 0.05);
+        pass(mut world, mut assets, pool, mut heard, e, 0.1);
+        pass(mut world, mut assets, pool, mut heard, e, 0.1);
+        // (the change began in the pass it was taken in: 0.2 s of 0.4 in, the jump 0.25 s in: at its height)
+        run_time check ((bone(world, e, 0).translation.y - 1.25).abs() < 0.02) else f"half way over ({bone(world, e, 0).translation.y})";
+        std::darray<(u64, u64, u64, f32)> states = GLT::animation::states_of(world, e);
+        run_time check (states.length() == 1 && states[0].2 == made.machines[0].transitions[2].id && (states[0].3 - 0.5).abs() < 0.01) else f"an editor sees it ({states[0].3})";
+        // back by a smooth change: no jump from what was seen, there in the end
+        f32 seen = bone(world, e, 0).translation.y;
+        GLT::animation::set_input(mut world, e, "dancing", std::graph::value::number(0.0));
+        pass(mut world, mut assets, pool, mut heard, e, 0.01);
+        run_time check ((bone(world, e, 0).translation.y - seen).abs() < 0.05) else f"it goes on from where it was ({seen}, {bone(world, e, 0).translation.y})";
+        for (u32 i : 0..45) { pass(mut world, mut assets, pool, mut heard, e, 0.01); }
+        run_time check ((bone(world, e, 0).translation.y - 1.0).abs() < 1.0e-3) else "and gets there";
+        run_time check (GLT::animation::output_of(world, e, "in_air").expect("it has one").numbers[0] == 0.0) else "an output by name";
+
+        // root motion: the hips stay, the entity goes
+        mut GLT::animation::animation_graph with_root = GLT::animation::animation_graph::play("moves.ganimgraph").with("speed", "1");
+        with_root.root_motion = true;
+        std::ecs::entity walker = world.spawn(GLT::animation::skeleton::at("body.gskel"), move with_root, GLT::render::transform{});
+        pass(mut world, mut assets, pool, mut heard, e, 0.0);
+        for (u32 i : 0..10) { pass(mut world, mut assets, pool, mut heard, e, 0.1); }
+        std::math::vec3 went = world.get<GLT::render::transform>(walker).world.c3;
+        run_time check ((went.z - 1.0).abs() < 0.02 && bone(world, walker, 0).translation.z.abs() < 0.001) else f"a metre a second ({went.z})";
+
+        // the file changed: everyone goes on with the new one
+        made.machines[0].states[0].name = std::string::from("Go");
+        made.outputs[1].name = std::string::from("top");
+        std::thread::sleep(std::time::duration::milliseconds(20));
+        GLT::animation::show_graph(mut world, "moves.ganimgraph", std::some(made.clone()));
+        pass(mut world, mut assets, pool, mut heard, e, 0.1);
+        run_time check (GLT::animation::output_of(world, e, "top").is_some() && GLT::animation::output_of(world, e, "height").is_none()) else "an editor's graph in place of the file's";
+    }
+    _ = std::filesystem::remove_all(root);
+}
+
+
+// A script graph plays an animation graph, gives it values and animations, and reads what it tells back
+void scripted() {
+
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-animate-{stamp}").as_str();
+    _ = std::filesystem::create_directories(root);
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::animation::register_animation(mut assets);
+        assets.save(assets.add(body(), "body.gskel", "").expect("added").asset()).expect("saved");
+        assets.save(assets.add(clips(), "body.ganim", "").expect("added").asset()).expect("saved");
+        _ = std::filesystem::write_text(root / "moves.ganimgraph", GLT::animation::write_animation_graph(moves()).as_str());
+        // on update: animate(speed, dance); a jump on start; its height into a variable, the landing counted
+        mut std::graph::document doc = std::graph::document{};
+        doc.variables.push(std::graph::variable{ .name = std::string::from("top"), .text = std::string::from("0") });
+        doc.variables.push(std::graph::variable{ .name = std::string::from("landings"), .text = std::string::from("0") });
+        u64 update = doc.add_node("on_update", std::math::vec2{});
+        u64 animate = doc.add_node("animate", std::math::vec2{});
+        doc.set_setting(animate, "graph", "\"moves.ganimgraph\"");
+        doc.set_setting(animate, "speed", "1");
+        doc.set_setting(animate, "dance", "\"body.ganim#turn\"");
+        doc.connect_step(update, 0, animate).expect("a step");
+        u64 outputs = doc.add_node("get_animation_outputs", std::math::vec2{});
+        doc.set_setting(outputs, "graph", "\"moves.ganimgraph\"");
+        u64 top = doc.add_node("set_variable", std::math::vec2{});
+        doc.set_setting(top, "variable", "\"top\"");
+        doc.connect_step(animate, 0, top).expect("a step");
+        u64 larger = doc.add_node("formula", std::math::vec2{});
+        doc.set_setting(larger, "formula", "max($a, $top)");
+        doc.connect(outputs, 1, larger, 0, false).expect("a link");
+        doc.connect(larger, 0, top, 0, false).expect("a link");
+        u64 start = doc.add_node("on_start", std::math::vec2{});
+        u64 begin = doc.add_node("animate", std::math::vec2{});
+        doc.set_setting(begin, "graph", "\"moves.ganimgraph\"");
+        u64 fire = doc.add_node("fire_animation", std::math::vec2{});
+        doc.set_setting(fire, "trigger", "\"jump\"");
+        doc.connect_step(start, 0, begin).expect("a step");
+        doc.connect_step(begin, 0, fire).expect("a step");
+        u64 landed = doc.add_node("on_animation_event", std::math::vec2{});
+        doc.set_setting(landed, "event", "\"landed\"");
+        u64 count = doc.add_node("set_variable", std::math::vec2{});
+        doc.set_setting(count, "variable", "\"landings\"");
+        doc.set_setting(count, "value", "$landings + 1");
+        doc.connect_step(landed, 0, count).expect("a step");
+        _ = std::filesystem::write_text(root / "body.gscript", std::graph::write_document(doc).as_str());
+        std::graph::library lib = GLT::script::script_library_of(GLT::inspect::registry::make(), root / "");
+        std::darray<std::graph::finding> wrong = std::graph::check(doc, lib);
+        run_time check (wrong.is_empty()) else f"the script is right: {wrong[0].message.as_str()}";
+        std::darray<std::graph::parameter> inputs = GLT::script::recipe_parameters(root, "moves.ganimgraph", GLT::procmesh::generator_registry::make());
+        run_time check (inputs.length() == 5 && inputs[4].assets.as_str() == "ganim" && inputs[1].value_type.as_str() == "bool") else "the inputs as settings";
+
+        mut std::ecs::world world = std::ecs::world::make();
+        GLT::render::register_components(mut world);
+        GLT::animation::register_components(mut world);
+        GLT::animation::register_player_components(mut world);
+        GLT::script::register_script_graphs(mut world);
+        std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 1 });
+        GLT::script::registry code = GLT::script::registry::make();
+        std::ecs::entity e = world.spawn(GLT::animation::skeleton::at("body.gskel"), GLT::render::transform{}, GLT::script::running_graph("body.gscript", std::darray<std::graph::setting>{}));
+        std::darray<std::asset::change> none = default;
+        for (u32 i : 0..12) {
+            GLT::animation::sample_animations(mut world, mut assets, none.as_span(), pool, 0.1, true);
+            GLT::animation::play_animation_graphs(mut world, mut assets, none.as_span(), pool, 0.1, true);
+            GLT::script::run_script_graphs(mut world, root / "", code, 0.1, true);
+            world.update();
+        }
+        GLT::script::script_graph_state run = world.resource<GLT::script::graph_files>().runs.get(e).expect("it runs")[0].clone();
+        run_time check (run.problem.is_empty()) else f"it runs: {run.problem.as_str()}";
+        f64 high = run.flow.variables.get(std::string::from("top")).expect("a variable").numbers[0];
+        f64 landings = run.flow.variables.get(std::string::from("landings")).expect("a variable").numbers[0];
+        run_time check (high > 1.3 && landings == 1.0) else f"it jumped ({high}) and landed ({landings})";
+        run_time check (world.get<GLT::animation::graph_player>(e).texts[4].as_str() == "body.ganim#turn" && world.get<GLT::animation::graph_player>(e).values[0].x == 1.0) else "its values got there";
+    }
+    _ = std::filesystem::remove_all(root);
+}
+
+
+std::exit_code main() {
+
+    files();
+    spaces();
+    maps();
+    played();
+    scripted();
+    return std::exit_code::success;
+}

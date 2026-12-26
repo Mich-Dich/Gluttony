@@ -12,6 +12,7 @@ import physics::body;
 import procmesh::component;
 import procmesh::world;
 import procmesh::edits;
+import procmesh::nodes;
 import prefab::prefab;
 
 
@@ -541,7 +542,7 @@ void recipes() {
     std::str text = "// a crate for the harbour\nprocedural_mesh {\n    generator = \"test_crate\";\n    seed = 7;\n}\nparameters {\n    size = 2;   // twice as big\n    lid = false;\n    planks = 5;\n    color = (1, 0.5, 0);\n    wood = \"pine\";\n}\n";
     GLT::procmesh::recipe_asset asset = GLT::procmesh::parse_recipe(text).expect("it reads");
     run_time check (asset.generator.as_str() == "test_crate" && asset.seed == 7 && asset.values.length() == 5) else "the asset";
-    run_time check (asset.header.as_str() == "// a crate for the harbour\n") else "its header comment";
+    run_time check (asset.header.as_str() == "a crate for the harbour") else "its header comment";
     std::string written = GLT::procmesh::write_recipe(asset);
     GLT::procmesh::recipe_asset again = GLT::procmesh::parse_recipe(written.as_str()).expect("what it wrote reads");
     run_time check (GLT::procmesh::write_recipe(again).as_str() == written.as_str()) else "written and read back the same";
@@ -570,6 +571,11 @@ void recipes() {
     mut GLT::procmesh::context plain = GLT::procmesh::context::make(1);
     std::modeling::geometry boxed = GLT::procmesh::run(crate, std::darray<GLT::script::field_value>{}.as_span(), mut plain).expect("it builds");
     run_time check (boxed.primitive_count() == 6) else "a lid by default";
+
+    // the same asset written by hand as YAML, with a comment and a text that needs its quotes
+    GLT::procmesh::recipe_asset by_hand = GLT::procmesh::parse_recipe("# a crate for the harbour\ngenerator: test_crate\nseed: 7\nparameters:\n  size: 2          # twice as big\n  lid: false\n  planks: 5\n  color: (1, 0.5, 0)\n  wood: \"pine\"\n").expect("it reads");
+    run_time check (GLT::procmesh::write_recipe(by_hand).as_str() == written.as_str()) else f"YAML by hand is what the old file became:\n{written.as_str()}";
+    run_time check (GLT::procmesh::parse_recipe("seed: 3\n").is_error() && GLT::procmesh::parse_recipe("generator: [\n").is_error()) else "what isn't a recipe is told";
 
     // what doesn't fit is told, not guessed
     GLT::procmesh::recipe_asset wrong = GLT::procmesh::parse_recipe("procedural_mesh {\n generator = \"test_crate\";\n}\nparameters {\n size = big;\n colour = (1, 1, 1);\n}\n").expect("it reads");
@@ -706,6 +712,71 @@ std::string shown_mesh(std::ecs::world& world, std::ecs::entity e) {
 
     if (!world.has<GLT::render::mesh>(e)) { return std::string{}; }
     return std::string::from(world.get<GLT::render::mesh>(e).asset.path());
+}
+
+
+// What is wrong with a variant, for a check's words ("": nothing is)
+std::string first_problem(GLT::procmesh::variant_cache& cache) {
+
+    for (std::map_entry<u64, GLT::procmesh::variant> e : cache.variants.entries()) { if (!e.value.problem.is_empty()) { return std::format(f": {e.value.problem.as_str()}"); } }
+    return std::string{};
+}
+
+
+// Entities of one graph share what was read of it, and a change to a file two includes down builds them all again
+void graphs_read_once() {
+
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-procmesh-once-{stamp}").as_str();
+    _ = std::filesystem::create_directories(root / "parts");
+    std::str begin = "procedural_graph {\n    seed = 1;\n}\nparameter wide {\n    type = f32;\n    value = 1;\n}\nnode 1 start at (0, 0) {\n}\n";
+    std::str end = "node 3 output at (600, 0) {\n}\nstep 1 -> 2;\nstep 2 -> 3;\nlink 2 -> 3.0;\n";
+    std::str box = "node 2 box at (300, 0) {\n    size = ($wide, SIZE, 1);\n}\n";
+    std::string low = std::format(f"{begin}{box}{end}").replace("SIZE", "2");
+    std::string high = std::format(f"{begin}{box}{end}").replace("SIZE", "6");
+    std::str include = "node 2 include at (300, 0) {\n    recipe = \"parts/INNER.gpgraph\";\n    wide = $wide;\n}\n";
+    _ = std::filesystem::write_text(root / "parts" / "inner.gpgraph", low.as_str());
+    _ = std::filesystem::write_text(root / "parts" / "middle.gpgraph", std::format(f"{begin}{include}{end}").replace("INNER", "inner").as_str());
+    _ = std::filesystem::write_text(root / "outer.gpgraph", std::format(f"{begin}{include}{end}").replace("INNER", "middle").as_str());
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::render::register_meshes(mut assets);
+        mut GLT::procmesh::generator_registry generators = GLT::procmesh::generator_registry::make();
+        GLT::procmesh::register_builtin_nodes(mut generators);
+        GLT::procmesh::register_all(mut generators);
+        mut GLT::procmesh::variant_cache cache = GLT::procmesh::variant_cache{};
+        mut std::ecs::world world = std::ecs::world::make();
+        GLT::render::register_components(mut world);
+        GLT::render::register_follow(mut world);
+        GLT::physics::register_components(mut world);
+        world.register_component<GLT::render::mesh>();
+        GLT::procmesh::register_components(mut world);
+        mut std::darray<std::ecs::entity> made = default;
+        for (u32 wide : 1..7) {
+            mut GLT::procmesh::procedural_mesh one = GLT::procmesh::procedural_mesh{ .recipe = std::string::from("outer.gpgraph"),
+                .when = GLT::procmesh::build_when::live, .collision = GLT::procmesh::collision_kind::box };
+            one.overrides.push(GLT::procmesh::recipe_value{ .name = std::string::from("wide"), .text = std::format(f"{wide}") });
+            made.push(world.spawn(GLT::render::transform{}, move one));
+        }
+        // half as high as the box is
+        auto all_high = [&made](std::ecs::world& w, f32 half) -> bool {
+            for (usize i : 0..made.length()) {
+                if (!w.has<GLT::physics::collider>(made[i])) { return false; }
+                std::math::vec3 size = w.get<GLT::physics::collider>(made[i]).half_extent;
+                if ((size.y - half).abs() > 0.001 || (size.x * 2.0 - cast::round<f32>(i + 1)).abs() > 0.001) { return false; }
+            }
+            return true;
+        };
+        run_time check (passes_until(mut world, mut generators, mut assets, mut cache, [&all_high](std::ecs::world& w) { return all_high(w, 1.0); }))
+            else f"six boxes, each as wide as its entity says{first_problem(cache).as_str()}";
+        run_time check (cache.builds_started == 6 && cache.graphs_read == 1) else f"six builds of one reading ({cache.builds_started}, {cache.graphs_read})";
+        _ = std::filesystem::write_text(root / "parts" / "inner.gpgraph", high.as_str());
+        run_time check (passes_until(mut world, mut generators, mut assets, mut cache, [&all_high](std::ecs::world& w) { return all_high(w, 3.0); }))
+            else f"the innermost file changed: all built again ({cache.graphs_read} read, {cache.builds_started} built{first_problem(cache).as_str()})";
+        run_time check (cache.graphs_read == 2) else f"read once more ({cache.graphs_read})";
+        GLT::procmesh::finish_variant_builds(mut cache);
+    }
+    _ = std::filesystem::remove_all(root);
 }
 
 
@@ -1401,6 +1472,7 @@ i32 main() {
     meshes();
     recipes();
     on_entities();
+    graphs_read_once();
     hanging_pieces();
     looking_around();
     curves_and_edits();

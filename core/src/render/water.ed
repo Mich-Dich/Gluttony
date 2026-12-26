@@ -1,5 +1,6 @@
 
 import std;
+import world::area;
 
 
 
@@ -122,8 +123,7 @@ namespace GLT::render {
         return moved;
     }
 
-    // water_at's work, with AVX2 where the CPU has it (four waves of f64 in one register)
-    @std::simd::multiversion{ .levels = [std::build::cpu::x86_64, std::build::cpu::x86_64_v3] }
+    // water_at's work (surface_with's has AVX2 where the CPU has it: four waves of f64 in one register)
     private GLT::render::water_point surface_of(GLT::render::water_volume& v, f64 x, f64 z) {
 
         // (what the land does to the waves here: looked up once, over the point asked for)
@@ -133,6 +133,18 @@ namespace GLT::render {
             land = GLT::render::water_over(*calm, x, z);
             second_from = (*calm).second_from;
         }
+        if (v.places is std::some(places)) {
+            GLT::render::places_over(*places, x, z, mut land);
+            if (land.open < 1.0) { return GLT::render::surface_with(GLT::render::sea_over(v, land), land, second_from, x, z); }
+        }
+        return GLT::render::surface_with(v, land, second_from, x, z);
+    }
+
+
+    // The surface over (x, z) of the waves `v` has, as `land` leaves them
+    @std::simd::multiversion{ .levels = [std::build::cpu::x86_64, std::build::cpu::x86_64_v3] }
+    private GLT::render::water_point surface_with(GLT::render::water_volume& v, GLT::render::water_land& land, u32 second_from, f64 x, f64 z) {
+
         std::darray<GLT::render::wave_lanes> waves = GLT::render::lanes_of(v, land, second_from);
         mut f64 x0 = x;
         mut f64 z0 = z;
@@ -223,7 +235,9 @@ namespace GLT::render {
         f64 ashore = 1.0 - GLT::render::ease(GLT::render::breaker_ashore, GLT::render::breaker_open, deepness);
         f64 life_ashore = if (deepness > 1.0) { -0.2 * (deepness - 1.0) } else { 0.31 * (1.0 - deepness) };
         // (nothing breaks on land: what runs on over it is the sea at the waterline, not a train of crests)
-        f64 strength = std::math::lerp(if (pick < b.share) { cast<f64>(size) * across } else { 0.0 }, 0.65 + 0.35 * across, ashore)
+        f64 breaks = if (b.soft > 0.0) { GLT::render::ease(cast<f64>(pick - b.soft), cast<f64>(pick + b.soft), cast<f64>(b.share)) }
+            else if (pick < b.share) { 1.0 } else { 0.0 };
+        f64 strength = std::math::lerp(cast<f64>(size) * across * breaks, 0.65 + 0.35 * across, ashore)
             * cast<f64>(1.0 - land.ashore);
         f64 u = std::math::lerp(peeled - group, life_ashore, ashore);
         return GLT::render::breaker_state{
@@ -314,6 +328,8 @@ namespace GLT::render {
             land.wall = std::math::vec2::make(cast::round<f32>((GLT::render::between(calm.wall, corner, side, 4, 0, share_x, share_z) - 128.0) * reach),
                 cast::round<f32>((GLT::render::between(calm.wall, corner, side, 4, 1, share_x, share_z) - 128.0) * reach));
             land.thrown = cast::round<f32>(GLT::render::between(calm.wall, corner, side, 4, 2, share_x, share_z) / 255.0);
+            f64 second_root = GLT::render::between(calm.wall, corner, side, 4, 3, share_x, share_z) / 255.0;
+            land.second_depth = cast::round<f32>(second_root * second_root * cast<f64>(calm.deep));
         }
         usize lag_side = cast<usize>(calm.lag_side);
         if (lag_side >= 2 && calm.lag.length() >= lag_side * lag_side * 4 && calm.turn.length() >= lag_side * lag_side * 4) {
@@ -339,6 +355,79 @@ namespace GLT::render {
                 cast::round<f32>((GLT::render::between(calm.turn, lag_corner, lag_side, 4, 3, lag_share_x, lag_share_z) - 128.0) * per_step));
         }
         return land;
+    }
+
+
+    void places_over(GLT::render::water_places& places, f64 x, f64 z, mut GLT::render::water_land& land) {
+
+        std::math::vec2<f64> at = std::math::vec2<f64>::make(x, z);
+        usize count = places.list.length().min(GLT::render::most_places);
+        land.open = 1.0;
+        mut f32 usual = 0.0;
+        for (usize down : 0..count) {
+            usize i = count - 1 - down;
+            GLT::render::water_place& p = places.list[i];
+            f32 here = p.strength * GLT::area::share_at(p.shape, at);
+            mut f32 covered = 0.0;
+            mut f32 given = 0.0;
+            for (usize j : i + 1..count) {
+                given += land.places[j] * p.agrees[j];
+                covered += land.places[j] * (1.0 - p.agrees[j]);
+            }
+            land.places[i] = (here * (1.0 - covered) - given).max(0.0);
+            land.open -= land.places[i];
+            usual += land.places[i] * p.usual;
+        }
+        land.open = land.open.max(0.0);
+        if (land.open >= 1.0) { return; }
+        // (the calm has what the depth leaves of the body's own sea in it)
+        usual = (usual + land.open * places.usual) * places.room;
+        f32 own = places.usual * places.room;
+        land.shares.x *= (land.depth / usual.max(0.2)).min(1.0) / (land.depth / own.max(0.2)).clamp(1.0e-3, 1.0);
+        land.shares.y *= (land.second_depth / usual.max(0.2)).min(1.0) / (land.second_depth / own.max(0.2)).clamp(1.0e-3, 1.0);
+        land.shares = std::math::vec2::make(land.shares.x.min(1.0), land.shares.y.min(1.0));
+    }
+
+
+    GLT::render::water_volume sea_over(GLT::render::water_volume& v, GLT::render::water_land& land) {
+
+        mut GLT::render::water_volume out = GLT::render::water_volume{ .chop = v.chop, .waves = v.waves.clone(), .ripples = v.ripples.clone(),
+            .breakers = v.breakers.clone() };
+        if (v.places is std::some(places)) {
+            out.chop = v.chop * land.open;
+            mut f32 ripples = land.open;
+            for (mut std::math::vec4& w : out.waves) { w.z *= land.open; }
+            for (mut GLT::render::water_breaker& b : out.breakers) {
+                b.share *= land.open;
+                b.soft = 0.05;
+            }
+            for (usize i : 0..(*places).list.length().min(GLT::render::most_places)) {
+                GLT::render::water_place& p = (*places).list[i];
+                f32 share = land.places[i];
+                if (share <= 0.0) { continue; }
+                out.chop += p.chop * share;
+                ripples += p.ripples * share;
+                for (usize k : 0..out.waves.length().min(p.heights.length())) { out.waves[k].z += p.heights[k] * share; }
+                for (mut GLT::render::water_breaker& b : out.breakers) { b.share += p.breaking * share; }
+            }
+            for (mut std::math::vec4& w : out.ripples) { w.z *= ripples; }
+        }
+        return out;
+    }
+
+
+    f32 highest_wave(GLT::render::water_volume& v) {
+
+        mut f32 highest = 0.0;
+        for (std::math::vec4 w : v.waves) { highest += w.z.abs(); }
+        if (v.places is std::some(places)) {
+            for (GLT::render::water_place& p : (*places).list) {
+                mut f32 there = 0.0;
+                for (f32 height : p.heights) { there += height.abs(); }
+                highest = highest.max(there);
+            }
+        }
+        return highest;
     }
 
 

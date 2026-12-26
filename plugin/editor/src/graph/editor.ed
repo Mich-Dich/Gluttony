@@ -230,7 +230,7 @@ namespace GLT::editor {
         // a script graph's component nodes know the component types the Inspector shows (made again when they change)
         if (st.graphs.open[at].path.as_str().ends_with(std::format(f".{GLT::script::graph_extension}").as_str())
             && st.graphs.open[at].library_types != services.inspectors.entries().length()) {
-            st.graphs.open[at].library = GLT::script::script_library_of(services.inspectors);
+            st.graphs.open[at].library = GLT::script::script_library_of(services.inspectors, services.assets.root() / "");
             st.graphs.open[at].library_types = services.inspectors.entries().length();
         }
         // the picked node's further settings: the parameters of the recipe it names (read again when the recipe or its
@@ -264,8 +264,12 @@ namespace GLT::editor {
         usize at = st.graphs.active;
         if (at >= st.graphs.open.length()) { return; }
         f32 dense = st.tokens.density;
-        mut GLT::editor::graph_document& d = st.graphs.open[at];
-        std::graph::editor::members_panel(mut w, mut d.doc, d.library, mut d.canvas, dense);
+        mut std::ui::files::folder_view view = std::take(mut st.content.view);
+        {
+            mut GLT::editor::graph_document& d = st.graphs.open[at];
+            std::graph::editor::members_panel(mut w, mut d.doc, d.library, mut d.canvas, mut view, dense);
+        }
+        st.content.view = move view;
     }
 
     // TEMPLATE IMPLEMENTATION =========================================================================================

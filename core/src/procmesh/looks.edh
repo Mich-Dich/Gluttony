@@ -1,0 +1,46 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// How the materials a geometry names look in a picture of it (std::modeling::photograph), read from their asset files:
+// graphs run on worker threads, where the session's material library can't be asked. What a .gminst says of the engine's
+// standard material (its colour, its colour map, how that is laid out, vertex colours, masks, two sides), down its
+// parents; of a project's own .gmat the parameters with those names, for its code can't run here. A material that
+// can't be read looks white times the geometry's colours
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A material read before: its look and when its file was written
+    struct known_look {
+
+        std::modeling::look                         look = default;
+        i64                                         written = 0;
+    }
+
+
+    // The materials read so far, by file: a loop that takes twenty pictures reads them once. Shared by the threads that run a
+    // graph
+    struct known_looks {
+
+        std::mutex<std::hash_map<std::string, GLT::procmesh::known_look>> by_file;
+
+        static std::shared_ptr<GLT::procmesh::known_looks> make();
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The looks of the materials `g`'s polygons name, read from the content folder `content` ("": none is read). Any thread
+    std::darray<std::modeling::look> looks_of(std::filesystem::path& content, std::shared_ptr<GLT::procmesh::known_looks>& known_so_far,
+        std::modeling::geometry& g);
+
+}

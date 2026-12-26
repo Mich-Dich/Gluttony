@@ -11,11 +11,13 @@
 //     14 to 16    the near cover: a point relative to the camera to its texture's u, its v, and the meters along the view
 //     17 to 19    the far cover, the same way
 //     20          the camera across the falling direction (m along the near cover's u and v, wrapped at 32), the meters the
-//                 covers see
+//                 covers see, how much drips from edges (0 to 1)
 //     21          the colour of the sun's light, how large the moon looks (degrees)
 //     22          the light of the open sky from above, on average
+//     23          the high clouds: the camera in their maps (m along them, across them), how much there is of them
+//     24, 25      lightning in the clouds: where from the camera (m), how bright (0: none)
 
-const float STATE_TEXELS = 23.0;
+const float STATE_TEXELS = 26.0;
 
 vec4 state_of(int which) {
     return sample_texture_level(params.state, vec2((float(which) + 0.5) / STATE_TEXELS, 0.5), 0.0);

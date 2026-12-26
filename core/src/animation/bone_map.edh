@@ -1,0 +1,109 @@
+import std;
+import animation::skeleton;
+import animation::pose;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Animations of one skeleton played on another (retargeting). A bone map says which bone of the one is which of the
+// other; what a pose turns a bone by, measured in the body's space against how the skeleton rests, is what the other
+// skeleton's bone turns by, so bones may be longer, differently many, and have their axes any way they like. Only bones
+// the map says move (the hips; anything that slides) take over moves, scaled by how big the one body is against the
+// other. A bone without a partner stays as it rests on its parent.
+//
+// Without a map, bones of the same name are partners. A map is a file (.gbonemap, YAML) made in the editor's "Bone map"
+// window, which can guess it (guess_pairs):
+//
+//     source: "life/fish/cod.gskel"
+//     target: "life/fish/pike.gskel"
+//     pairs:
+//       - source: hips
+//         target: body
+//         moves: true
+//       - source: spine_1
+//         target: spine_2
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // The extension of a bone map's file
+    compile_time std::static_str map_extension = "gbonemap";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Two bones that are the same: how the target's one is turned further (degrees around its own x, y and z, for
+    // skeletons that rest differently), and whether it takes over the source's moves
+    struct bone_pair {
+
+        std::string                                 source = default;
+        std::string                                 target = default;
+        std::math::vec3                             turn = default;
+        bool                                        moves = false;
+    }
+
+
+    struct bone_map {
+
+        std::string                                 header = default;       // the comment at the file's top
+        std::string                                 source = default;       // the skeletons (.gskel, content paths)
+        std::string                                 target = default;
+        f32                                         facing = 0.0;           // degrees around up from where the source looks to where the target does
+        f32                                         size = 0.0;             // how many times as big the target is (0: worked out from the skeletons)
+        std::darray<GLT::animation::bone_pair>      pairs = default;
+    }
+
+
+    // A map worked out for two skeletons: by bone of the target, its partner and what to do with it. Shared, read-only
+    struct retarget_plan {
+
+        std::shared_ptr<GLT::animation::skeleton_asset> source;
+        std::shared_ptr<GLT::animation::skeleton_asset> target;
+        std::darray<i32>                            partner;                // the source's bone (-1: none)
+        std::darray<f32>                            move;                   // how much of its moves (0: none), scaled
+        std::darray<std::math::quat>                turn;                   // bone_pair.turn
+        std::darray<std::math::quat>                source_rest;            // in the body's space, by source bone
+        std::darray<std::math::quat>                target_rest;            // by target bone
+        std::math::quat                             facing;
+    }
+
+
+    // The working memory of retarget
+    struct retarget_parts {
+
+        std::darray<std::math::quat>                source_now = default;
+        std::darray<std::math::quat>                target_now = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The plan of `map` for the two skeletons; bones the map names that a skeleton hasn't are left out
+    GLT::animation::retarget_plan plan_of(GLT::animation::bone_map& map, std::shared_ptr<GLT::animation::skeleton_asset> source,
+        std::shared_ptr<GLT::animation::skeleton_asset> target);
+
+    // Puts `from`, a pose of the plan's source, on its target: `out`
+    void retarget(GLT::animation::retarget_plan& plan, GLT::animation::pose& from, mut GLT::animation::pose& out,
+        mut GLT::animation::retarget_parts& parts);
+
+    // Pairs worked out from the two skeletons: bones whose names say the same (whatever the prefix, case, and the many
+    // words for a thigh or the left side), then, along the longest chains of both (a fish's, a snake's spine), bones at
+    // the same share of their length. The first pair of roots moves
+    std::darray<GLT::animation::bone_pair> guess_pairs(GLT::animation::skeleton_asset& source, GLT::animation::skeleton_asset& target);
+
+    // The pairs of bones with the same name
+    std::darray<GLT::animation::bone_pair> same_names(GLT::animation::skeleton_asset& source, GLT::animation::skeleton_asset& target);
+
+    // A map as its file, and reading one
+    std::string write_map(GLT::animation::bone_map& map);
+    std::result<GLT::animation::bone_map, std::text::problem> read_map(std::str text);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

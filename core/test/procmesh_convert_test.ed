@@ -307,8 +307,8 @@ i32 main() {
             return 1;
         },
     };
-    run_time check (converted.name.as_str() == "castle" && converted.recipe_text.as_str().contains("generator = \"castle\";")
-        && converted.recipe_text.as_str().contains("seed = 7;")) else "the generator's name and the .gpmesh";
+    run_time check (converted.name.as_str() == "castle" && converted.recipe_text.as_str().contains("generator: castle\n")
+        && converted.recipe_text.as_str().contains("seed: 7\n")) else "the generator's name and the .gpmesh";
     run_time check (converted.header.as_str().contains("f32 size = 4.0;") && converted.body.as_str().contains("import procmesh::nodes;"))
         else "a header and a body";
     match (pasted()) {

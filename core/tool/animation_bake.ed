@@ -1,0 +1,163 @@
+// animation_bake: plays animation graphs (.ganimgraph) on skeletons without a window and writes what they do down as clips of
+// animation files (animation::bake), as Bake in the animation graph editor's preview does.
+//
+//     animation_bake <content folder> <graph> <skeleton> <animation file> <clip> <seconds> [--before S] [--rate N] [--once]
+//                    [--map FILE] [name=text ...]
+//     animation_bake <content folder> --list FILE
+//
+//     --before S    seconds played before the clip begins (default 0)
+//     --rate N      looks a second (default 30)
+//     --once        no loop: its last frame isn't made its first
+//     --map FILE    the bone map for the graph's own animations
+//     name=text     a value for an input of the graph, as its file would write it
+//     --list FILE   one clip a line, as above; # starts a comment line
+//
+// Paths are the content's. Built with `edaxc build animation_bake --mode=release` in core.
+import std;
+import animation::bake;
+import animation::clip;
+import animation::graph;
+
+
+
+// One clip to write
+struct request {
+
+    std::string                                 graph = default;
+    std::string                                 file = default;
+    GLT::animation::bake_settings               settings = default;
+}
+
+
+// The request of `words`, or what is wrong with them
+std::result<request, std::string> read_request(std::span<std::str> words) {
+
+    mut request out = request{};
+    mut std::darray<std::str> plain = default;
+    mut usize i = 0;
+    while (i < words.length()) {
+        std::str a = words[i];
+        i += 1;
+        if (a == "--once") {
+            out.settings.looping = false;
+            continue;
+        }
+        if (a.starts_with("--")) {
+            if (i >= words.length()) { return std::error(std::format(f"{a} needs a value")); }
+            std::str value = words[i];
+            i += 1;
+            if (a == "--map") {
+                out.settings.bone_map = std::string::from(value);
+                continue;
+            }
+            f32 number = match (value.parse<f32>()) {
+                std::some(n) => n,
+                std::none => return std::error(std::format(f"{a} {value}: not a number")),
+            };
+            if (a == "--before") { out.settings.before = number; }
+            else if (a == "--rate") { out.settings.rate = number; }
+            else { return std::error(std::format(f"{a}: no such option")); }
+            continue;
+        }
+        if (a.find("=") is std::some(cut)) {
+            out.settings.inputs.push(std::graph::setting{ .name = std::string::from(a.slice(0, cut)), .text = std::string::from(a.slice(cut + 1, a.length())) });
+            continue;
+        }
+        plain.push(a);
+    }
+    if (plain.length() != 5) { return std::error(std::string::from("it takes a graph, a skeleton, an animation file, a clip's name and its seconds")); }
+    out.graph = std::string::from(plain[0]);
+    out.settings.skeleton = std::string::from(plain[1]);
+    out.file = std::string::from(plain[2]);
+    out.settings.clip = std::string::from(plain[3]);
+    out.settings.seconds = match (plain[4].parse<f32>()) {
+        std::some(n) => n,
+        std::none => return std::error(std::format(f"{plain[4]}: not a number of seconds")),
+    };
+    return std::ok(move out);
+}
+
+
+// Bakes one; what it wrote
+std::result<std::string, std::string> bake_one(mut std::asset::registry& assets, std::thread_pool& workers, request& r) {
+
+    std::string text = match (std::filesystem::read_text(assets.root() / r.graph.as_str())) {
+        std::ok(t) => move t,
+        std::error(_) => return std::error(std::format(f"{r.graph.as_str()} can't be read")),
+    };
+    GLT::animation::animation_graph_file graph = match (GLT::animation::read_animation_graph(text.as_str())) {
+        std::ok(g) => move g,
+        std::error(p) => return std::error(std::format(f"{r.graph.as_str()}: line {p.line}: {p.message.as_str()}")),
+    };
+    for (std::graph::setting& s : r.settings.inputs) {
+        if (graph.input(s.name.as_str()).is_none()) { return std::error(std::format(f"{r.graph.as_str()} has no input {s.name.as_str()}")); }
+    }
+    GLT::animation::animation_clip clip = GLT::animation::bake_clip(mut assets, workers, graph, r.settings)?;
+    mut usize keys = 0;
+    for (GLT::animation::bone_track& t : clip.tracks) { keys += t.rotation.times.length() + t.translation.times.length() + t.scale.times.length(); }
+    usize tracks = clip.tracks.length();
+    GLT::animation::write_clip(mut assets, r.file.as_str(), r.settings.skeleton.as_str(), move clip)?;
+    return std::ok(std::format(f"{r.file.as_str()}#{r.settings.clip.as_str()}: {r.settings.seconds} s, {tracks} bones, {keys} keys"));
+}
+
+
+i32 main(std::span<std::str> args) {
+
+    if (args.length() < 4) {
+        std::println("usage: animation_bake <content folder> <graph> <skeleton> <animation file> <clip> <seconds> [--before S] [--rate N] [--once] [--map FILE] [name=text ...]");
+        std::println("       animation_bake <content folder> --list FILE");
+        return 2;
+    }
+    mut std::darray<request> all = default;
+    mut std::darray<std::string> lines = default;
+    if (args[2] == "--list") {
+        std::string text = match (std::filesystem::read_text(std::filesystem::path::from(args[3]))) {
+            std::ok(t) => move t,
+            std::error(_) => {
+                std::println(f"animation_bake: {args[3]} can't be read");
+                return 1;
+            },
+        };
+        for (std::str line : text.as_str().split('\n')) {
+            mut std::darray<std::str> words = default;
+            for (std::str word : line.trim().split(' ')) { if (!word.is_empty()) { words.push(word); } }
+            if (words.is_empty() || words[0].starts_with("#")) { continue; }
+            match (read_request(words.as_span())) {
+                std::ok(r) => all.push(move r),
+                std::error(why) => {
+                    std::println(f"animation_bake: {line.trim()}: {why.as_str()}");
+                    return 2;
+                },
+            }
+        }
+    } else {
+        match (read_request(args.slice(2, args.length()))) {
+            std::ok(r) => all.push(move r),
+            std::error(why) => {
+                std::println(f"animation_bake: {why.as_str()}");
+                return 2;
+            },
+        }
+    }
+    mut std::asset::registry assets = match (std::asset::registry::make(std::filesystem::path::from(args[1]), false)) {
+        std::ok(r) => move r,
+        std::error(why) => {
+            std::println(f"animation_bake: {args[1]}: {why.to_text().as_str()}");
+            return 1;
+        },
+    };
+    GLT::animation::register_animation(mut assets);
+    std::thread_pool workers = std::thread_pool::make(std::thread_pool::options{ .threads = 1 });
+    mut usize failed = 0;
+    for (request& r : all) {
+        match (bake_one(mut assets, workers, r)) {
+            std::ok(what) => std::println(f"{what.as_str()}"),
+            std::error(why) => {
+                failed += 1;
+                std::println(f"animation_bake: {r.settings.clip.as_str()} of {r.file.as_str()}: {why.as_str()}");
+            },
+        }
+    }
+    if (failed > 0) { std::println(f"{failed} of {all.length()} went wrong"); }
+    return if (failed > 0) { 1 } else { 0 };
+}

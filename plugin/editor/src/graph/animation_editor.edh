@@ -1,0 +1,80 @@
+import std;
+import app::state;
+import engine::game::services;
+import engine::render::mesh;
+import engine::animation::graph;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The animation graph editor: an animation graph (.ganimgraph) or a blend space (.gblendspace) in a window of its own with
+// the graph, a preview, the details of what is picked and the inputs and outputs.
+//
+// The graph's panel shows one thing at a time, under a path that leads back: the pose graph, a state machine (its states,
+// each with a ring to pull transitions from), a state's pose graph, a transition's condition or its own pose graph, a
+// blend space. A double click goes in.
+//
+// The preview plays the graph as it is edited, unsaved, on a mesh and a skeleton the graph names (without one: those its
+// animations were made for), with values for the inputs given in the Inputs panel; the states it is in light up.
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Whether the animation graph editor opens `path`
+    bool opens_in_animation_editor(std::str path);
+
+    // Opens the graph or blend space at `file` (absolute; `path` content-relative) in a window of its own (one that is open
+    // shows itself)
+    void open_animation(mut GLT::editor::state& st, std::str file, std::str path);
+
+    // Whether the open graph changed since it was read or saved; writing it to its file, whether it could
+    bool animation_dirty(GLT::editor::animation_document& d);
+    bool save_animation(mut GLT::editor::state& st, usize at);
+
+    // What was asked of the open graphs by keys and menus (undo, redo), before they draw
+    void animation_requests(mut GLT::editor::animation_document& d);
+
+    // Goes down to `place`, or back to the first `depth` places of the way
+    void animation_go(mut GLT::editor::animation_document& d, GLT::editor::animation_place place);
+    void animation_back(mut GLT::editor::animation_document& d, usize depth);
+
+    // The panels of the active graph (st.animations.active)
+    void animation_canvas(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+    void animation_preview(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+    void animation_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+    void animation_inputs(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+    // Keeps the preview's world of the open graph `at` in step with it, and reads back what it shows
+    void update_animation_world(mut std::ecs::world& world, mut GLT::editor::state& st, usize at, mut GLT::game::services& services,
+        std::thread_pool& workers);
+
+    // The names of the clips of the content's animation files, for the fields that pick one (looked at every few seconds
+    // while an editor of animations is open)
+    void read_clip_names(mut GLT::editor::state& st, mut GLT::game::services& services);
+
+    // A picture of a preview in the rest of `w`: a drag turns around it, the wheel comes closer; `note` while there is none
+    void preview_picture(mut std::ui::immediate::scope& w, mut GLT::editor::state& st, mut GLT::editor::mesh_preview& view, u64 id, std::str note);
+
+    // How big what an entity shows is: its mesh's bounds, else its bones' as they rest; none while neither is there
+    std::option<GLT::render::mesh_bounds> body_bounds(std::ecs::world& world, mut GLT::game::services& services, GLT::animation::shown_body& body, std::ecs::entity e);
+
+    // Places the preview's camera, ground and bounds around `body` (measured when it is another one: `bounds_for` says which it
+    // was measured for)
+    void keep_body_in_sight(mut std::ecs::world& world, mut GLT::game::services& services, GLT::animation::shown_body& body, mut GLT::editor::mesh_preview& preview,
+        mut std::string& bounds_for);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

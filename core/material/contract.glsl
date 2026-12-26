@@ -19,8 +19,16 @@
 // A renderer that asks a surface only what it lets through of a light's rays (a ray traced shadow) defines SHADOW_RAY
 // there: opacity, transmission, base_color, ior, absorption and scattering are all it reads, so a material whose
 // normal or colours cost much can leave them out (`#ifdef SHADOW_RAY`); the normal it leaves alone is the mesh's.
+// A path tracer that only lights another renderer's picture (forward_plus's ray traced shadows and reflections) defines
+// LIGHTING_RAY: a surface that lets light through is asked there for its normal and its transmission alone (where does it
+// mirror to).
 
 const float PI = 3.14159265358979;
+
+// The parameter `number` places after the vec4 or color parameter `first`, for parameters written one after another (wave_0,
+// wave_1, ...): parameter_at(wave_0, i). To go through many of them in a loop, instead of copying them into an array first: a
+// large array of a shader's own doesn't fit into a GPU's registers and is kept in slow memory
+#define parameter_at(first, number) (parameter_vectors(params).items[first##_at + (number)])
 
 // The world is cut into tiles of this many meters on each axis for the materials: camera_world is where the camera is in
 // its tile, camera_tile which tile (the camera is at camera_tile * WORLD_TILE + camera_world). Positions in the shaders
@@ -69,6 +77,9 @@ struct surface_output {
                                 // its other side instead, tinted by its colour: lit from behind it glows (path tracer).
                                 // On a blended material it makes specks in the air (rain, snow): the path tracer lays them
                                 // over the image as they are this frame, lit by the lights and the sky over them
+    float thickness;            // 0; a flat card that stands for something thick (a tree's picture): how far in front of it or
+                                // behind it (m) the thing itself may be. It doesn't stand in its own shadow, and takes the
+                                // light rays found on the thing itself
 };
 
 // What background() knows: the direction it is asked about (world space, normalized: +y is up), the angle a texel of
@@ -117,12 +128,18 @@ struct vertex_data {
     float time;
     vec3  camera_world;         // as in surface_input (read only)
     vec3  camera_tile;
+    vec3  object_position;      // where the object's origin is (as world_position: relative to the camera; read only)
+    mat3  object_axes;          // its x, y and z axes with their sizes: object_axes * p + object_position places a point of the mesh
+    vec4  viewer;               // who looks: w 1: a camera or a lamp (its shadow map) at xyz; w 0: from far away (the sun's shadow map), xyz the direction there
 };
 
 // A texel of `t` at `uv`, filtered with the parameter's sampler. sample_texture picks the mip level from the screen
 // (fragments only); sample_texture_level takes it, so vertex() can read textures too
 vec4 sample_texture(texture_slot t, vec2 uv);
 vec4 sample_texture_level(texture_slot t, vec2 uv, float level);
+
+// The mip level sample_texture reads there (0: the image as it is, one more halves it)
+float texture_level(texture_slot t, vec2 uv);
 
 // The size of `t`'s first mip level in texels
 vec2 texture_size(texture_slot t);
@@ -188,6 +205,126 @@ vec3 wind_over(wind_field w, vec3 world_position) {
 // it is seen; 1: from all around that direction): for materials with reflections of their own (water). False when the
 // world's sky is no sky material (the material shows its own idea of a sky then) and in vertex()
 bool sky_light(vec3 direction, float roughness, out vec3 light);
+
+// What rain leaves on the world, as a renderer hands it to make_wet (GLT::render::wet_world; a render feature says it,
+// frame_builder::wet_surfaces). How far something solid is from where the rain comes is in two textures around the camera, a near
+// and a far one: a point p relative to the camera is at (dot(place[0], p), dot(place[1], p)) and dot(place[2], p) meters along it
+struct wet_world {
+    vec4  amount;               // how wet what the rain gets to is, how full its puddles are, how hard it rains now (0 to 1), 1: there is any
+    vec4  place[6];             // the near texture's, then the far one's
+    uvec4 images;               // both in the renderer's tables, and the sampler
+};
+
+float puddle_noise(vec2 at, float size) {
+    vec2 cells = at / size;
+    vec2 cell = floor(cells);
+    vec2 f = fract(cells);
+    f = f * f * (3.0 - 2.0 * f);
+    float sum = 0.0;
+    for (int i = 0; i < 4; i++) {
+        vec2 corner = vec2(float(i & 1), float(i >> 1));
+        vec3 p = fract(vec3(mod(cell + corner, WORLD_TILE / size).xyx) * vec3(0.1031, 0.1030, 0.0973));
+        p += dot(p, p.yzx + 33.33);
+        vec2 share = mix(1.0 - f, f, corner);
+        sum += fract((p.x + p.y) * p.z) * share.x * share.y;
+    }
+    return sum;
+}
+
+// The noise as a pixel `spot` meters long sees it: its average where that is longer than the noise's own size (`blurred` 1), so that
+// it doesn't break up into strips far off
+float puddle_noise_far(vec2 at, float size, float spot, out float blurred) {
+    blurred = smoothstep(0.25, 1.0, spot / size);
+    return blurred >= 1.0 ? 0.5 : mix(puddle_noise(at, size), 0.5, blurred);
+}
+
+// How much of the rain gets to `p` (relative to the camera), 0 where something solid is over it; soft at the edge. `slack` meters of
+// something don't count (a steep surface covers itself between the texels)
+float rain_gets_to(wet_world w, vec3 p, float slack) {
+    for (int which = 0; which < 2; which++) {
+        vec4 one = vec4(p, 1.0);
+        vec2 at = vec2(dot(w.place[which * 3], one), dot(w.place[which * 3 + 1], one));
+        float edge = which == 0 ? 0.01 : 0.0;
+        if (all(greaterThan(at, vec2(edge))) && all(lessThan(at, vec2(1.0 - edge)))) {
+            texture_slot cover = texture_slot(which == 0 ? w.images.x : w.images.y, w.images.z);
+            float along = dot(w.place[which * 3 + 2], one) - (which == 0 ? 0.12 : 0.6) - slack;
+            vec2 texel = 1.0 / texture_size(cover);
+            float reached = 0.0;
+            for (int i = 0; i < 4; i++) {
+                reached += along <= sample_texture_level(cover, at + (vec2(float(i & 1), float(i >> 1)) - 0.5) * texel * 1.6, 0.0).x ? 0.25 : 0.0;
+            }
+            return reached;
+        }
+    }
+    return 1.0;
+}
+
+// Makes the surface `o` at `p` (surface_input's world_position) as wet as `w` has it there: darker and glossier, with puddles where
+// it is level, drops ringing in them. For renderers, after surface(), on what is opaque. `n`: the shading normal, `mesh`: the
+// mesh's; `moves`: the thing moves, so no puddles stand on it
+void make_wet(wet_world w, inout surface_output o, inout vec3 n, vec3 mesh, vec3 p, vec3 camera_world, float time, bool moves) {
+    if (w.amount.w < 0.5) {
+        return;
+    }
+    // (what faces down stays dry, an upright wall gets some)
+    float faces = smoothstep(-0.35, 0.7, mesh.y);
+    if (faces <= 0.0) {
+        return;
+    }
+    float film = w.amount.x * faces * rain_gets_to(w, p + mesh * 0.03, 0.25 * (1.0 - abs(mesh.y)));
+    if (film <= 0.004) {
+        return;
+    }
+    vec2 at = camera_world.xz + p.xz;
+    // (how much of the ground a pixel takes, along the view: about a thousandth of a radian)
+    float away = max(length(p), 1e-3);
+    float spot = 0.0012 * away / max(abs(dot(p, mesh)) / away, 0.004);
+    // (uneven while it gets wet and dries)
+    float blur_small;
+    float blur;
+    float spots = puddle_noise_far(at, 2.0, spot, blur);
+    film = clamp(film * 1.6 - (1.0 - film) * spots * 0.9, 0.0, 1.0);
+    // water fills the pores of what is rough: light goes in and doesn't come out again
+    float pores = (1.0 - o.metallic) * smoothstep(0.15, 0.65, o.roughness);
+    vec3 soaked = o.base_color * mix(vec3(0.45), vec3(0.8), o.base_color);
+    float puddle = 0.0;
+    if (!moves && w.amount.y > 0.0 && mesh.y > 0.96) {
+        float level = puddle_noise_far(at + 17.0, 2.0, spot, blur) * 0.3 + puddle_noise_far(at, 0.5, spot, blur_small) * 0.15
+            + puddle_noise_far(at, 8.0, spot, blur) * 0.55;
+        float fills = 1.0 - 0.52 * w.amount.y;
+        puddle = smoothstep(fills - 0.25 * blur, fills + 0.07 + 0.2 * blur, level + 0.12 * (1.0 - n.y)) * smoothstep(0.96, 0.992, mesh.y) * film;
+    }
+    o.base_color = mix(o.base_color, soaked, max(film, puddle) * pores);
+    o.base_color *= 1.0 - 0.35 * puddle * (1.0 - o.metallic);
+    o.roughness = mix(o.roughness, min(o.roughness, mix(0.42, 0.14, 1.0 - pores)), film * 0.85);
+    o.specular = mix(o.specular, max(o.specular, 0.5), film);
+    if (puddle > 0.0) {
+        // the puddle's own surface: level, but for the drops' rings and a breath of wind
+        vec2 slope = 0.012 * (1.0 - blur) * vec2(sin(at.x * 5.1 + at.y * 2.3 + time * 2.7), sin(at.y * 5.7 - at.x * 1.9 + time * 3.1));
+        float near = 1.0 - smoothstep(6.0, 16.0, away);
+        if (w.amount.z > 0.0 && near > 0.0) {
+            for (int layer = 0; layer < 2; layer++) {
+                vec2 q = at / 0.25 + vec2(0.37, 0.61) * float(layer);
+                vec2 cell = mod(floor(q), 4096.0);
+                vec3 own = fract(vec3(cell.xyx) * vec3(0.1031, 0.1030, 0.0973) + float(layer) * 0.31);
+                own += dot(own, own.yzx + 33.33);
+                float age = time / 0.6 + fract((own.x + own.y) * own.z);
+                vec3 drop = fract(vec3((cell + floor(age) * vec2(17.0, 59.0)).xyx) * vec3(0.1031, 0.1030, 0.0973));
+                drop += dot(drop, drop.yzx + 33.33);
+                drop = fract((drop.xxy + drop.yzz) * drop.zyx);
+                if (drop.z < w.amount.z) {
+                    float life = fract(age);
+                    vec2 from = (fract(q) - 0.35 - 0.3 * drop.xy) * 0.25;
+                    float ring = length(from) - 0.09 * sqrt(life);
+                    slope += from / max(length(from), 1e-3) * cos(ring * 330.0) * exp(-ring * ring * 6000.0) * (1.0 - life) * (1.0 - life) * 0.7 * near;
+                }
+            }
+        }
+        n = normalize(mix(n, vec3(-slope.x, 1.0, -slope.y), puddle));
+        o.roughness = mix(o.roughness, 0.05, puddle);
+        o.occlusion = mix(o.occlusion, 1.0, puddle);
+    }
+}
 
 // A tangent-space normal from a normal map's texel (0 to 1 becomes -1 to 1), its slope scaled by `strength`
 vec3 unpack_normal(vec4 texel, float strength) {

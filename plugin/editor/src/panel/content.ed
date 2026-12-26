@@ -14,6 +14,8 @@ import panel::input_editor;
 import panel::widget_editor;
 import panel::design_editor;
 import graph::editor;
+import graph::animation_editor;
+import graph::bone_map_editor;
 import panel::procmesh;
 import engine::procmesh::graph;
 import engine::render::scene;
@@ -1362,7 +1364,9 @@ namespace GLT::editor {
                         bool asset_file = path.as_str().ends_with(".gmat") || path.as_str().ends_with(".gminst")
                             || path.as_str().ends_with(".gtex") || path.as_str().ends_with(".gmesh")
                             || path.as_str().ends_with(".gpmesh") || GLT::procmesh::is_graph_path(path.as_str()) || path.as_str().ends_with(".genum")
-                            || GLT::editor::opens_in_graph_editor(path.as_str()) || GLT::editor::is_input_path(path.as_str())
+                            || GLT::editor::opens_in_graph_editor(path.as_str()) || GLT::editor::opens_in_animation_editor(path.as_str())
+                            || GLT::editor::is_bone_map_path(path.as_str())
+                            || GLT::editor::is_input_path(path.as_str())
                             || GLT::editor::is_interface_file(path.as_str());
                         if (kind == GLT::editor::asset_kind::folder) {
                             open = std::some(std::filesystem::path::from(path.as_str()));
@@ -1382,6 +1386,10 @@ namespace GLT::editor {
                             GLT::editor::open_input(mut st, path.as_str(), rel.as_str());
                         } else if (GLT::editor::opens_in_graph_editor(path.as_str())) {
                             GLT::editor::open_graph(mut st, path.as_str(), rel.as_str());
+                        } else if (GLT::editor::opens_in_animation_editor(path.as_str())) {
+                            GLT::editor::open_animation(mut st, path.as_str(), rel.as_str());
+                        } else if (GLT::editor::is_bone_map_path(path.as_str())) {
+                            GLT::editor::open_bone_map(mut st, path.as_str(), rel.as_str());
                         } else if (GLT::editor::is_widget_path(path.as_str())) {
                             GLT::editor::open_widget(mut st, path.as_str(), rel.as_str());
                         } else if (GLT::editor::is_design_path(path.as_str())) {

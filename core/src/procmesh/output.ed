@@ -3,6 +3,9 @@ import render::scene;
 import render::mesh;
 import render::shapes;
 import procmesh::collider;
+import procmesh::edits;
+import procmesh::levels;
+import procmesh::rig;
 
 // hot code: optimized in every build, debug included
 @std::optimize{ .level = std::build::optimization::speed };
@@ -18,6 +21,18 @@ namespace GLT::procmesh {
     // INTERNAL MACROS =================================================================================================
 
     // INTERNAL TYPES ==================================================================================================
+
+    // A level of a mesh on its way: its vertices (with colours: one each, or none), its triangles and the part of them
+    // each of its material slots has
+    private struct made_level {
+
+        std::darray<GLT::render::shapes::vertex>    vertices = default;
+        std::darray<GLT::render::color_vertex>      colors = default;
+        std::darray<GLT::render::skin_vertex>       skin = default;         // what moves them, when there are bones
+        std::darray<u32>                            indices = default;
+        std::darray<GLT::render::submesh>           parts = default;
+        std::darray<GLT::render::material_slot>     slots = default;
+    }
 
     // INTERNAL STATIC VARIABLES =======================================================================================
 
@@ -51,11 +66,8 @@ namespace GLT::procmesh {
         };
     }
 
-    // TEMPLATE IMPLEMENTATION =========================================================================================
-
-    // FUNCTION IMPLEMENTATION =========================================================================================
-
-    std::result<GLT::render::mesh_asset, std::string> to_mesh(std::modeling::geometry& source) {
+    // The polygons of `source` as triangles with the vertices they need (see to_mesh); every polygon of a level
+    private std::result<GLT::procmesh::made_level, std::string> make_level(std::modeling::geometry& source, std::span<GLT::procmesh::made_bone> bones) {
 
         match (source.problem()) {
             std::some(p) => return std::error(move p),
@@ -107,6 +119,8 @@ namespace GLT::procmesh {
         for (u32 i : 0..g.point_count()) { first_made.push(0xffffffff); }
         mut std::darray<u32> corner = default;            // per geometry vertex: its mesh vertex
         mut std::darray<GLT::render::color_vertex> colors = default;    // per mesh vertex, when coloured
+        std::darray<GLT::render::skin_vertex> moved = if (bones.is_empty()) { std::darray<GLT::render::skin_vertex>{} } else { GLT::procmesh::weights_of(g, bones) };
+        mut std::darray<GLT::render::skin_vertex> skin = default;       // per mesh vertex, with bones
         mut std::darray<u32> primitive_of = default;      // per geometry vertex: its primitive (for primitive colours)
         if (colored) {
             for (u32 v : 0..g.vertex_count()) { primitive_of.push(0); }
@@ -145,6 +159,7 @@ namespace GLT::procmesh {
                 found = cast::truncate<u32>(vertices.length());
                 vertices.push(made);
                 if (colored) { colors.push(GLT::render::color_vertex{ .color = tint }); }
+                if (!moved.is_empty()) { skin.push(moved[cast<usize>(q)]); }
                 made_for.push(first_made[cast<usize>(q)]);
                 first_made[cast<usize>(q)] = found;
             }
@@ -207,8 +222,92 @@ namespace GLT::procmesh {
             parts.push(GLT::render::submesh{ .first_index = first, .index_count = cast::truncate<u32>(indices.length()) - first,
                 .material_slot = cast::truncate<u32>(s) });
         }
-        GLT::render::mesh_asset mesh = GLT::render::mesh_asset::make_parts(GLT::render::topology::triangles, vertices.as_span(),
-            indices.as_span(), parts.as_span(), slots.as_span());
+        return std::ok(GLT::procmesh::made_level{ .vertices = move vertices, .colors = move colors, .skin = move skin, .indices = move indices, .parts = move parts,
+            .slots = move slots });
+    }
+
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::result<GLT::render::mesh_asset, std::string> to_mesh(std::modeling::geometry& source) {
+
+        // the pictures' cards are drawn with their own materials
+        mut std::modeling::geometry g = source.clone();
+        std::modeling::handle shows = g.find(std::modeling::owner::primitive, std::modeling::picture_name);
+        if (shows.valid() && !g.pictures.is_empty()) {
+            mut std::darray<std::string> names = default;
+            for (std::shared_ptr<std::modeling::picture>& p : g.pictures) { names.push(GLT::procmesh::picture_slot(*p)); }
+            std::modeling::handle material = g.add_text_attribute(std::modeling::owner::primitive, std::modeling::material_name, "");
+            for (u32 p : 0..g.primitive_count()) {
+                i32 picture = g.get_i32(shows, p);
+                if (picture >= 0 && cast::saturate<usize>(picture) < names.length()) { g.set_text(material, p, names[cast::saturate<usize>(picture)].as_str()); }
+            }
+        }
+
+        std::darray<GLT::procmesh::made_bone> bones = GLT::procmesh::bones_of(g);
+        std::darray<GLT::procmesh::geometry_level> levels = GLT::procmesh::levels_of(g);
+        mut std::darray<GLT::procmesh::made_level> made = default;
+        if (levels.length() == 1) { made.push(GLT::procmesh::make_level(g, bones.as_span())?); }
+        else {
+            for (GLT::procmesh::geometry_level& l : levels.as_span().slice(0, levels.length().min(cast<usize>(GLT::render::max_lods)))) {
+                std::modeling::geometry own = GLT::procmesh::level_geometry(g, l.number);
+                made.push(GLT::procmesh::make_level(own, bones.as_span())?);
+            }
+        }
+
+        // the slots of all levels, the finest's first; every one of them is a part of each level, maybe without triangles
+        mut std::darray<GLT::render::material_slot> slots = default;
+        mut bool colored = false;
+        for (GLT::procmesh::made_level& m : made) {
+            for (GLT::render::material_slot& slot : m.slots) {
+                if (!slots.any([&slot](GLT::render::material_slot& had) { return had.name.as_str() == slot.name.as_str(); })) { slots.push(slot.clone()); }
+            }
+            if (!m.colors.is_empty()) { colored = true; }
+        }
+        mut std::darray<GLT::render::shapes::vertex> vertices = default;
+        mut std::darray<GLT::render::color_vertex> colors = default;
+        mut std::darray<GLT::render::skin_vertex> skin = default;
+        mut std::darray<u32> indices = default;
+        mut std::darray<GLT::render::submesh> parts = default;
+        mut GLT::render::mesh_detail detail = default;
+        for (usize i : 0..made.length()) {
+            GLT::procmesh::made_level& m = made[i];
+            u32 base = cast::truncate<u32>(vertices.length());
+            for (GLT::render::shapes::vertex& v : m.vertices) { vertices.push(v); }
+            for (GLT::render::skin_vertex& v : m.skin) { skin.push(v); }
+            if (colored) {
+                for (usize v : 0..m.vertices.length()) {
+                    colors.push(if (v < m.colors.length()) { m.colors[v] } else { GLT::render::color_vertex{ .color = std::math::vec4::make(1.0, 1.0, 1.0, 1.0) } });
+                }
+            }
+            u32 first = cast::truncate<u32>(if (i == 0) { 0 } else { detail.lod_indices.length() });
+            for (u32 v : m.indices) { if (i == 0) { indices.push(v); } else { detail.lod_indices.push(v + base); } }
+            if (i > 0) {
+                detail.levels.push(GLT::render::lod_level{ .screen_size = levels[i].screen_size, .triangles = cast::truncate<u32>(m.indices.length() / 3),
+                    .first_range = cast::truncate<u32>(detail.lod_ranges.length()) });
+            }
+            for (usize s : 0..slots.length()) {
+                mut GLT::render::submesh part = GLT::render::submesh{ .first_index = first, .material_slot = cast::truncate<u32>(s) };
+                for (usize k : 0..m.slots.length()) {
+                    if (m.slots[k].name.as_str() == slots[s].name.as_str()) {
+                        part.first_index = first + m.parts[k].first_index;
+                        part.index_count = m.parts[k].index_count;
+                    }
+                }
+                if (i == 0) { parts.push(part); } else { detail.lod_ranges.push(part); }
+            }
+            if (i == 1) { detail.lod_vertex_start = base; }
+        }
+        if (made.length() > 1) {
+            detail.picture_level = levels[made.length() - 1].picture;
+            detail.lod.level_count = cast::truncate<u32>(made.length());
+            detail.lod.auto_screen_sizes = false;
+        }
+        mut GLT::render::mesh_asset mesh = GLT::render::mesh_asset::make_detailed(GLT::render::topology::triangles, vertices.as_span(),
+            indices.as_span(), parts.as_span(), slots.as_span(), move detail);
+        if (!bones.is_empty()) { mesh = GLT::render::mesh_asset::skinned(move mesh, skin.as_span(), GLT::procmesh::skin_of(bones.as_span()))?; }
         if (!colored) { return std::ok(move mesh); }
         return GLT::render::mesh_asset::colored(move mesh, colors.as_span());
     }
@@ -353,7 +452,14 @@ namespace GLT::procmesh {
         std::modeling::handle hy = g.find(std::modeling::owner::point, std::modeling::instance_y_name);
         std::modeling::handle hz = g.find(std::modeling::owner::point, std::modeling::instance_z_name);
 
-        // per primitive whether it belongs to an instance; one instance per asset and place
+        std::modeling::handle shared = g.find(std::modeling::owner::primitive, GLT::procmesh::instance_variants_name);
+        std::math::vec3 far_off = std::math::vec3::make(1.0e30, 1.0e30, 1.0e30);
+
+        // per primitive whether it belongs to an instance; one instance per asset and place (a copy's primitives come one
+        // after another: most are the last one's)
+        mut std::hash_map<u64, bool> seen = default;
+        mut std::math::vec3 last = far_off;
+        mut std::string last_recipe = default;
         mut std::darray<bool> taken = default;
         for (u32 p : 0..g.primitive_count()) {
             std::str recipe = g.get_text(named, p);
@@ -364,17 +470,19 @@ namespace GLT::procmesh {
             taken.push(true);
             u32 first = g.point_of(p, 0);
             std::math::vec3 place = g.get_vec3(at, first);
-            mut bool known = false;
-            for (GLT::procmesh::placed_instance& seen : out) {
-                if (seen.recipe.as_str() == recipe && std::math::distance(seen.frame.c3, place) < 1.0e-4) { known = true; }
-            }
-            if (known) { continue; }
+            if (last == place && last_recipe.as_str() == recipe) { continue; }
+            last = place;
+            last_recipe = std::string::from(recipe);
+            u64 hash = std::hash(std::format(f"{recipe} {place.x} {place.y} {place.z}"));
+            if (seen.contains(hash)) { continue; }
+            seen.insert(hash, true);
             mut std::math::vec3 x = if (hx.valid()) { g.get_vec3(hx, first) } else { std::math::vec3::make(1.0, 0.0, 0.0) };
             std::math::vec3 y = if (hy.valid()) { g.get_vec3(hy, first) } else { std::math::vec3::make(0.0, 1.0, 0.0) };
             std::math::vec3 z = if (hz.valid()) { g.get_vec3(hz, first) } else { std::math::vec3::make(0.0, 0.0, 1.0) };
             // a mirrored frame turned back into a turn: its x the other way
             if (std::math::dot(std::math::cross(x, y), z) < 0.0) { x = x * -1.0; }
-            u64 seed = std::hash(std::format(f"{recipe} {place.x} {place.y} {place.z}")) | 1;
+            u64 variants = if (shared.valid()) { cast::saturate<u64>(g.get_i32(shared, p)) } else { 0 };
+            u64 seed = if (variants == 0) { hash | 1 } else { 1 + hash % variants };
             out.push(GLT::procmesh::placed_instance{ .recipe = std::string::from(recipe),
                 .frame = std::math::mat4x3::from_columns(x, y, z, place), .seed = seed });
         }
@@ -395,6 +503,7 @@ namespace GLT::procmesh {
         }
         rest.rebuild_primitives(vertex_from.as_span(), starts.as_span(), closed.as_span(), primitive_from.as_span());
         rest.remove_attribute(std::modeling::owner::primitive, std::modeling::instance_name);
+        rest.remove_attribute(std::modeling::owner::primitive, GLT::procmesh::instance_variants_name);
         g = move rest;
         return out;
     }

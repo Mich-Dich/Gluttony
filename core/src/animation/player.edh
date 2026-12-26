@@ -1,0 +1,513 @@
+import std;
+import animation::skeleton;
+import animation::clip;
+import animation::pose;
+import animation::motion;
+import animation::blend_space;
+import animation::bone_map;
+import animation::graph;
+import animation::animator;
+import inspect::registry;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Plays animation graphs (animation::graph) on entities: the pose of a skeleton worked out from the graph and the inputs
+// the game gives it, every pass, entity by entity on the workers.
+//
+// An entity plays a graph when it has the component `animation_graph` (and a skeleton): the graph's file, and values for
+// its inputs, animations among them. While it plays a script gives it inputs and reads its outputs by name (set_input,
+// fire_input, output_of, events_passed: the script graphs' nodes use these), and game code binds a struct of its own:
+//
+//     struct fish_controls {                                       // a component of the fish
+//         f32                         speed = 0.0;                 // the graph's input `speed`
+//         GLT::animation::trigger     bite = default;              // cleared by the graph once a transition used it
+//         std::string                 swim = default;              // an animation: "life/fish/cod.ganim#swim"
+//         @GLT::animation::output{}
+//         bool                        fleeing = false;             // the graph's output: written after every pass
+//     }
+//     enum fish_event : u8 { bubble, bite }
+//
+//     GLT::animation::register_controls<fish_controls>(mut world);
+//     world.spawn(..., GLT::animation::animation_graph::play("life/fish/fish.ganimgraph"), fish_controls{ .swim = ... });
+//     for (fish_event ev : GLT::animation::events_of<fish_event>(world, fish)) { ... }
+//
+// What every entity of a graph shares is worked out once (prepared_animation: nodes, conditions and values as short
+// lists of steps, for a graph and a skeleton); an entity keeps where it is in it (graph_player). Clips are bound to a
+// skeleton once, too, through a bone map when they were made for another one. A graph, a blend space or a bone map
+// whose file changes is read again and its entities go on with the new one, in the states they were in.
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What a step of a value does. The values it works on lie on a stack
+    enum value_does : u8 {
+
+        constant = 0,                               // puts `number` there
+        input,                                      // the input `a`
+        state_seconds,                              // how long the state's part has played
+        time_left,                                  // of its animation
+        time_phase,
+        change_share,                               // of the change under way (a transition's own graph)
+        node_phase,                                 // of node `a`, in the last pass
+        node_left,
+        node_place,
+        take_part,                                  // part `a` of a vector
+        put_part,                                   // a number put into part `a` of the vector under it
+        make_vector,                                // of the `a` numbers there
+        opposite,
+        negated,
+        both,
+        either,
+        compared,                                   // `a`: 0 <, 1 <=, 2 >, 3 >=, 4 ==, 5 !=
+        add,
+        subtract,
+        multiply,
+        divide,
+        remainder,
+        called,                                     // function `a` (value_functions) of `width` values
+    }
+
+
+    // A step of a value, and a number or a vector of up to four with how many parts it has
+    struct value_step {
+
+        GLT::animation::value_does                  does = GLT::animation::value_does::constant;
+        u32                                         a = 0;
+        u32                                         width = 1;
+        std::math::vec4                             number = default;
+    }
+
+
+    struct value_number {
+
+        std::math::vec4                             parts = default;
+        u32                                         width = 1;
+    }
+
+
+    // Where a value's steps are in prepared_animation.steps
+    struct value_range {
+
+        u32                                         first = 0;
+        u32                                         count = 0;
+    }
+
+
+    // What a node does to make its pose
+    enum node_does : u8 {
+
+        rest = 0,
+        animation,
+        space,
+        machine,
+        blend,
+        truth,
+        choose,
+        layer,
+        add,
+        mirror,
+        move_bone,
+        look_at,
+        reach,
+        reach_chain,
+        wave,
+        bone_place,
+        old_pose,
+        new_pose,
+    }
+
+
+    // A pose node made ready: the nodes its poses come from (-1: the rest), its values in its kind's order, and what
+    // they name by index
+    struct prepared_node {
+
+        GLT::animation::node_does                   does = GLT::animation::node_does::rest;
+        u64                                         part = 0;               // where it is in the file: for an editor and for messages
+        u64                                         node = 0;
+        std::darray<i32>                            poses = default;
+        std::darray<GLT::animation::value_range>    values = default;
+        i32                                         thing = -1;             // the clip, the space, the machine, the mirror plan, by index
+        std::darray<u32>                            bones = default;
+        GLT::animation::bone_mask                   mask = default;
+        bool                                        own_axes = false;
+        u32                                         readers = 0;            // how many nodes take its pose
+    }
+
+
+    // An animation or a blend space a node names: written there (`text`), or what input `input` holds
+    struct prepared_name {
+
+        i32                                         input = -1;
+        std::string                                 text = default;
+        std::string                                 clip = default;         // the clip setting beside it
+        i32                                         own = -1;               // the graph's own blend space, by index
+    }
+
+
+    // What a part does beside its pose: an output set, an event sent
+    struct prepared_sink {
+
+        i32                                         output = -1;
+        u32                                         event = 0;
+        u32                                         number = 0;             // which event sender it is (graph_player.sent)
+        GLT::animation::value_range                 value = default;
+        GLT::animation::value_range                 when = default;
+    }
+
+
+    struct prepared_part {
+
+        u64                                         id = 0;
+        i32                                         pose = -1;              // the node its pose comes from
+        GLT::animation::value_range                 enter = default;        // a condition's
+        bool                                        asks = false;           // the condition says something (it isn't left at false)
+        std::darray<u32>                            triggers = default;     // the trigger inputs the condition reads
+        std::darray<GLT::animation::prepared_sink>  sinks = default;
+        u32                                         first_node = 0;
+        u32                                         node_count = 0;
+    }
+
+
+    struct prepared_way {
+
+        u64                                         id = 0;
+        i32                                         condition = -1;         // parts, by index
+        i32                                         mix = -1;
+        GLT::animation::value_range                 seconds = default;
+        bool                                        when_done = false;
+        bool                                        keep_phase = false;
+        GLT::animation::change_look                 look = GLT::animation::change_look::crossfade;
+        GLT::animation::change_curve                curve = GLT::animation::change_curve::ease;
+        i32                                         event = -1;
+    }
+
+
+    struct prepared_state {
+
+        u64                                         id = 0;
+        i32                                         part = -1;
+        i32                                         on_enter = -1;
+        i32                                         on_leave = -1;
+    }
+
+
+    struct prepared_machine {
+
+        u64                                         id = 0;
+        u32                                         entry = 0;
+        std::darray<GLT::animation::prepared_state> states = default;
+        std::darray<GLT::animation::prepared_way>   ways = default;
+        std::darray<std::fsm::way>                  steps = default;        // the same for the follower
+        bool                                        smooth = false;         // a way keeps the motion going
+    }
+
+
+    // A graph made ready to play on a skeleton. Shared, read-only
+    struct prepared_animation {
+
+        std::shared_ptr<GLT::animation::animation_graph_file> graph;
+        std::shared_ptr<GLT::animation::skeleton_asset> skeleton;
+        GLT::animation::pose                        rest;
+        std::darray<std::math::quat>                rest_turns;             // in the body's space
+        std::darray<GLT::animation::value_step>     steps;
+        std::darray<GLT::animation::prepared_node>  nodes;
+        std::darray<GLT::animation::prepared_part>  parts;
+        std::darray<GLT::animation::prepared_machine> machines;
+        std::darray<GLT::animation::prepared_name>  clips;
+        std::darray<GLT::animation::prepared_name>  spaces;
+        std::darray<GLT::animation::mirror_plan>    mirrors;
+        std::darray<std::string>                    event_names;
+        std::darray<std::math::vec4>                defaults;               // by input
+        std::darray<std::string>                    texts;                  // by input: an animation's or a text's default
+        u32                                         main;
+        u32                                         senders;
+        i32                                         root;                   // the root bone (-1: none) and where its parent rests
+        std::math::mat4x3                           root_above;
+        std::darray<GLT::animation::graph_finding>  problems;               // what was left out, and why
+
+        static GLT::animation::prepared_animation make(std::shared_ptr<GLT::animation::animation_graph_file> graph,
+            std::shared_ptr<GLT::animation::skeleton_asset> skeleton);
+
+        // Input, output and event `name` by index
+        std::option<usize> input_index(std::str name);
+        std::option<usize> output_index(std::str name);
+    }
+
+
+    // A clip on a skeleton: which of its tracks moves which bone, or how it is put on a skeleton it wasn't made for.
+    // Shared, read-only
+    struct bound_clip {
+
+        std::shared_ptr<GLT::animation::animation_asset> set;
+        usize                                       clip;
+        GLT::animation::clip_binding                binding;                // to the skeleton, or to the plan's source
+        std::option<std::shared_ptr<GLT::animation::retarget_plan>> plan;
+        GLT::animation::pose                        source_rest;            // of the plan's source
+        i32                                         root_track;             // the track that moves the root bone (-1: none)
+        std::math::mat4x3                           root_above;
+        f32                                         root_size;              // how much its way over the ground counts
+        std::math::transform                        root_first;             // the root bone in the first frame
+    }
+
+
+    // A blend space with its animations bound
+    struct bound_space {
+
+        std::shared_ptr<GLT::animation::blend_space> space;
+        std::darray<std::option<std::shared_ptr<GLT::animation::bound_clip>>> clips;
+    }
+
+
+    // A file of animations read (a graph, a blend space, a bone map): what it holds or why it can't be read, and when it was
+    // written
+    struct read_file {
+
+        std::option<std::shared_ptr<GLT::animation::animation_graph_file>> graph = std::none;
+        std::option<std::shared_ptr<GLT::animation::blend_space>> space = std::none;
+        std::option<std::shared_ptr<GLT::animation::bone_map>> map = std::none;
+        std::string                                 problem = default;
+        i64                                         written = 0;
+        u64                                         version = 1;
+        bool                                        held = false;           // an editor's, not the file's (show_graph)
+    }
+
+
+    // A struct type game code gives its graphs' inputs with (register_controls)
+    struct controls_type {
+
+        u64                                         type = 0;
+        std::static_str                             name = "";
+        std::fn_ptr<bool(std::ecs::world&, std::ecs::entity)> has;
+        std::fn_ptr<void(std::ecs::world&, std::ecs::entity, mut GLT::animation::graph_player&)> give;
+        std::fn_ptr<void(mut std::ecs::world&, std::ecs::entity, GLT::animation::graph_player&)> take;
+    }
+
+
+    // What the graphs of a world share: the files read, the graphs prepared, the clips bound, the controls' types
+    @std::ecs::resource
+    struct animation_files {
+
+        std::filesystem::path                       root = default;
+        std::hash_map<std::string, GLT::animation::read_file> files = default;
+        std::hash_map<std::string, std::shared_ptr<GLT::animation::prepared_animation>> prepared = default;
+        std::hash_map<std::string, std::option<std::shared_ptr<GLT::animation::bound_clip>>> clips = default;
+        std::darray<GLT::animation::controls_type>  controls = default;
+        std::darray<std::string>                    told = default;         // the problems the log has
+        f64                                         clock = 0.0;
+        f64                                         looked = -10.0;         // when the files were looked at last
+        bool                                        fresh = false;          // show_graph gave one
+    }
+
+
+    // Where a node of an entity's graph is
+    struct node_progress {
+
+        bool                                        fresh = true;           // it starts with the next pass
+        f32                                         phase = 0.0;
+        f32                                         left = 0.0;
+        f32                                         share = 0.0;            // blend by truth, choose: how far the change is
+        u32                                         chosen = 0;
+        u32                                         before = 0;
+        std::math::vec3                             place = default;        // a blend space's smoothed position; a bone's place
+        std::darray<u32>                            cursors = default;
+    }
+
+
+    // The time of a part that makes poses: since it was entered, and of the animation seen most in it
+    struct part_clock {
+
+        f32                                         seconds = 0.0;
+        f32                                         left = 0.0;
+        f32                                         phase = 0.0;
+        f32                                         weight = 0.0;
+        f32                                         start = -1.0;           // the phase its animations start at (-1: their own)
+        bool                                        timed = false;          // an animation says `left` and `phase`
+    }
+
+
+    // A pose on its way through the graph, with its way over the ground
+    struct moving_pose {
+
+        GLT::animation::pose                        pose = default;
+        GLT::animation::root_motion                 root = default;
+    }
+
+
+    struct machine_progress {
+
+        std::fsm::follower                          at = default;
+        bool                                        started = false;
+        bool                                        frozen = false;         // the change under way starts from `from`, not from its state
+        GLT::animation::pose                        from = default;
+        GLT::animation::pose                        last = default;         // what was seen in the last pass, and the one before
+        GLT::animation::pose                        before = default;
+        f32                                         step = 0.0;             // seconds between the two
+        GLT::animation::inertia                     inertia = default;
+    }
+
+
+    // An event of a pass: which (graph_player.event_names), and the number that came with it
+    struct graph_event {
+
+        u32                                         event = 0;
+        f32                                         value = 0.0;
+    }
+
+
+    // A trigger in game code's controls: fired by the game, cleared once a transition used it
+    struct trigger {
+
+        bool                                        set = false;
+
+        void fire() mut;
+        bool is_set();
+    }
+
+
+    // On a field of game code's controls: an output of the graph, written after every pass (`name`: its name when it isn't
+    // the field's); and an input's name when it isn't the field's
+    annotation(std::meta::target::field) struct output {
+
+        std::static_str                             name = "";
+    }
+
+
+    annotation(std::meta::target::field) struct input_named {
+
+        std::static_str                             name;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers the component types of this module in `world`
+    void register_player_components(mut std::ecs::world& world);
+
+    // Plays the graphs of every entity that has one and a pose, `seconds` on while `running`. The application calls it once
+    // per pass for every session, after sample_animations; `changes` are the assets that changed this pass
+    void play_animation_graphs(mut std::ecs::world& world, mut std::asset::registry& assets, std::span<std::asset::change> changes,
+        std::thread_pool& workers, f32 seconds, bool running);
+
+    // Gives input `name` of `e`'s graph a value, as a graph's value (a number, a truth, a vector; a text for an animation
+    // or a blend space); false when it has no such input. An entity whose graph isn't read yet gets it then
+    bool set_input(mut std::ecs::world& world, std::ecs::entity e, std::str name, std::graph::value& value);
+
+    // Fires the trigger `name`: a transition that asks for it is taken as soon as it may
+    bool fire_input(mut std::ecs::world& world, std::ecs::entity e, std::str name);
+
+    // What output `name` of `e`'s graph holds
+    std::option<std::graph::value> output_of(std::ecs::world& world, std::ecs::entity e, std::str name);
+
+    // The events of `e`'s graph in the last pass, by name, each with its number
+    std::darray<(std::string, f32)> events_passed(std::ecs::world& world, std::ecs::entity e);
+
+    // The states `e`'s graph is in, by machine (its id, the state's, the transition's under way or 0, and how far that is):
+    // what an editor shows
+    std::darray<(u64, u64, u64, f32)> states_of(std::ecs::world& world, std::ecs::entity e);
+
+    // Plays `graph` wherever the file `path` is named, until the file itself is read again (`none`): an editor shows what isn't
+    // saved yet
+    void show_graph(mut std::ecs::world& world, std::str path, std::option<GLT::animation::animation_graph_file> graph);
+
+    // The same for a bone map
+    void show_map(mut std::ecs::world& world, std::str path, GLT::animation::bone_map& map);
+
+    // What is wrong with the graph `e` plays, as it was made ready for its skeleton (a bone it hasn't got, a value that
+    // isn't one)
+    std::darray<GLT::animation::graph_finding> problems_of(std::ecs::world& world, std::ecs::entity e);
+
+    // A clip of the text an animation is written as ("life/fish/cod.ganim#swim") bound to a skeleton, through the bone map
+    // `map` when it was made for another one; none when it isn't there (`problem` says why)
+    std::option<std::shared_ptr<GLT::animation::bound_clip>> bind_clip(mut std::ecs::world& world, mut std::asset::registry& assets,
+        std::shared_ptr<GLT::animation::skeleton_asset>& skeleton, std::str skeleton_path, std::str text, std::str map,
+        std::option<usize> root, mut std::string& problem);
+
+    // `clip` at `phase` (0 to 1) into `out`; `cursors` as sample_from takes them
+    void sample_bound(GLT::animation::bound_clip& clip, GLT::animation::pose& rest, f32 phase, mut std::darray<u32>& cursors, mut GLT::animation::pose& out);
+
+    // One pass of a player into `out` (what play_animation_graphs does for each entity, without a world)
+    GLT::animation::root_motion step_player(mut GLT::animation::graph_player& player, f32 seconds, mut GLT::animation::pose& out);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // Makes the struct T (a component) controls of animation graphs: its fields give the inputs of their names every pass
+    // (f32, i32, bool, trigger, vec2, vec3, and a std::string for an animation or a blend space); those with @output get
+    // what the graph's outputs hold after it. A field the graph has no input for is left alone
+    template<type T>
+    void register_controls(mut std::ecs::world& world);
+
+    // The events of the last pass (the graph's, or the animator's) as the alternatives of the payload-free enum E of the
+    // same names; others are left out
+    template<type E>
+    std::darray<E> events_of(std::ecs::world& world, std::ecs::entity e);
+
+    // COMPONENTS ======================================================================================================
+
+    // Plays an animation graph on the entity's skeleton
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.animation_graph" }
+    struct animation_graph {
+
+        @GLT::inspect::asset{ .extensions = "ganimgraph" }
+        std::string                                 graph = default;        // content-relative
+        // values for its inputs in place of the graph's own, as written (an animation: "life/fish/cod.ganim#swim")
+        @std::ui::label{ .text = "Inputs" }
+        @std::graph::parameter_values{ .of = "graph" }
+        std::darray<std::graph::setting>            inputs = default;
+        @std::ui::label{ .text = "Bone map" }
+        @GLT::inspect::asset{ .extensions = "gbonemap" }
+        std::string                                 bone_map = default;     // for animations made for another skeleton ("": bones of the same name)
+        @std::ui::label{ .text = "Root motion" }
+        bool                                        root_motion = false;    // the root bone's way over the ground moves the entity
+
+        // The graph of the file `path`
+        static GLT::animation::animation_graph play(std::str path);
+
+        // The same with input `name` at `text` (as written)
+        GLT::animation::animation_graph with(std::str name, std::str text);
+    }
+
+
+    // Where an entity's graph is (not saved)
+    @std::ecs::transient
+    struct graph_player {
+
+        std::string                                 key = default;          // what `prepared` was made from
+        std::option<std::shared_ptr<GLT::animation::prepared_animation>> prepared = std::none;
+        std::string                                 bone_map = default;
+        std::string                                 skeleton = default;     // the skeleton's path
+        std::darray<std::math::vec4>                values = default;       // by input
+        std::darray<std::string>                    texts = default;
+        std::darray<(std::string, std::graph::value)> waiting = default;    // set before the graph was there
+        std::darray<std::math::vec4>                outputs = default;
+        std::darray<std::string>                    event_names = default;  // the graph's, then the bound clips'
+        std::darray<GLT::animation::graph_event>    events = default;
+        std::darray<u32>                            used = default;         // the trigger inputs used up in the pass
+        bool                                        rebind = true;          // an animation or a blend space changed
+        std::darray<std::option<std::shared_ptr<GLT::animation::bound_clip>>> clips = default;      // by prepared name
+        std::darray<std::option<std::shared_ptr<GLT::animation::bound_space>>> spaces = default;
+        std::darray<GLT::animation::node_progress>  nodes = default;
+        std::darray<GLT::animation::part_clock>     clocks = default;       // by part
+        std::darray<GLT::animation::machine_progress> machines = default;
+        std::darray<bool>                           sent = default;         // by event sender: whether it was true
+        std::darray<GLT::animation::moving_pose>    spare = default;        // working poses
+        std::darray<GLT::animation::moving_pose>    shared = default;       // by node read more than once: this pass's pose
+        std::darray<u64>                            shared_in = default;
+        std::darray<GLT::animation::moving_pose>    mixing = default;       // the two poses a transition's own graph mixes
+        f32                                         share = 0.0;
+        u64                                         passes = 0;
+        bool                                        wants_root = false;
+        GLT::animation::root_motion                 root = default;         // of the last pass
+    }
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

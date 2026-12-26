@@ -86,6 +86,7 @@ void main() {
     o.absorption = vec3(0.0);
     o.scattering = vec3(0.0);
     o.translucency = 0.0;
+    o.thickness = 0.0;
     pt_footprint = 0.0;
     surface(i, o);
 

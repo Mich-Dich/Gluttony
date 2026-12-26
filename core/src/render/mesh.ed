@@ -1,5 +1,6 @@
 
 import std;
+import render::material;
 import render::scene;
 import render::shapes;
 
@@ -72,6 +73,30 @@ namespace GLT::render {
     }
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The materials `slots` are named after, "" for a slot that isn't; empty when none is
+    private std::darray<std::string> own_materials(std::span<GLT::render::material_slot> slots) {
+
+        mut std::darray<std::string> out = default;
+        if (!slots.any([](GLT::render::material_slot& slot) { return GLT::render::names_material(slot.name.as_str()); })) { return out; }
+        for (GLT::render::material_slot& slot : slots) { out.push(if (GLT::render::names_material(slot.name.as_str())) { slot.name.clone() } else { std::string{} }); }
+        return out;
+    }
+
+
+    // A copy of `g`, to change before it is shared
+    private GLT::render::geometry_data copy_of(GLT::render::geometry_data& g) {
+
+        mut GLT::render::geometry_data built = GLT::render::geometry_data::build(g.get_topology());
+        for (GLT::render::stream& st : g.get_streams()) { built.add_raw_stream(st.clone()); }
+        if (!g.get_indices().is_empty()) { built.set_indices(g.get_indices()); }
+        built.set_submeshes(g.get_submeshes());
+        built.set_detail(g.get_detail().clone());
+        built.set_materials(g.get_materials());
+        if (g.get_patch_size() != 0) { built.set_patch_size(g.get_patch_size()); }
+        return built;
+    }
+
 
     // The geometry of the mesh `m` refers to, loading it when it isn't; none (with the reason) when it can't be
     private std::result<std::shared_ptr<GLT::render::geometry_data>, std::string> geometry_of(
@@ -338,6 +363,8 @@ namespace GLT::render {
             mut std::darray<GLT::render::material_slot> kept = default;
             for (GLT::render::material_slot& s : slots) { kept.push(s.clone()); }
             if (kept.is_empty()) { kept.push(GLT::render::material_slot{ .name = std::string::from("default") }); }
+            std::darray<std::string> drawn_with = GLT::render::own_materials(kept.as_span());
+            built.set_materials(drawn_with.as_span());
             auto position = [](GLT::render::shapes::vertex& v) { return v.position; };
             return GLT::render::mesh_asset{
                 .data = built.share(),
@@ -376,12 +403,31 @@ namespace GLT::render {
             built.set_submeshes(g.get_submeshes());
             built.set_detail(g.get_detail().clone());
             if (g.get_patch_size() != 0) { built.set_patch_size(g.get_patch_size()); }
+            built.set_materials(g.get_materials());
             return std::ok(GLT::render::mesh_asset{
                 .data = built.share(),
                 .slots = base.slots.clone(),
                 .bounds = base.bounds,
                 .skin = std::some(move skin)
             });
+        }
+
+
+        static GLT::render::mesh_asset with_detail(GLT::render::mesh_asset& base, GLT::render::mesh_detail detail) {
+
+            mut GLT::render::geometry_data built = GLT::render::copy_of(*base.data);
+            built.set_detail(move detail);
+            return GLT::render::mesh_asset{ .data = built.share(), .slots = base.slots.clone(), .bounds = base.bounds, .skin = base.skin.clone() };
+        }
+
+
+        static GLT::render::mesh_asset with_slots(GLT::render::mesh_asset& base, std::span<GLT::render::material_slot> slots) {
+
+            mut GLT::render::geometry_data built = GLT::render::copy_of(*base.data);
+            std::darray<std::string> own = GLT::render::own_materials(slots);
+            built.set_materials(own.as_span());
+            return GLT::render::mesh_asset{ .data = built.share(), .slots = std::darray<GLT::render::material_slot>::from(slots), .bounds = base.bounds,
+                .skin = base.skin.clone() };
         }
 
 
@@ -402,6 +448,7 @@ namespace GLT::render {
             built.set_submeshes(g.get_submeshes());
             built.set_detail(g.get_detail().clone());
             if (g.get_patch_size() != 0) { built.set_patch_size(g.get_patch_size()); }
+            built.set_materials(g.get_materials());
             return std::ok(GLT::render::mesh_asset{
                 .data = built.share(),
                 .slots = base.slots.clone(),
@@ -486,6 +533,7 @@ namespace GLT::render {
                 detail.lod_vertex_start = header.lod_vertex_start;
                 detail.cluster_levels = header.cluster_levels;
                 detail.levels = GLT::render::chunk_values<GLT::render::lod_level>(mut in, "lod_levels", ctx.path())?;
+                if (in.has("picture_level")) { in.read("picture_level", mut detail.picture_level)?; }
                 detail.lod_ranges = GLT::render::chunk_values<GLT::render::submesh>(mut in, "lod_ranges", ctx.path())?;
                 detail.lod_indices = GLT::render::chunk_values<u32>(mut in, "lod_indices", ctx.path())?;
                 detail.clusters = GLT::render::chunk_values<GLT::render::cluster>(mut in, "clusters", ctx.path())?;
@@ -589,6 +637,7 @@ namespace GLT::render {
                 .cluster_levels = d.cluster_levels
             });
             GLT::render::write_values<GLT::render::lod_level>(mut out, "lod_levels", d.levels.as_span());
+            if (d.picture_level) { out.write("picture_level", d.picture_level); }
             GLT::render::write_values<GLT::render::submesh>(mut out, "lod_ranges", d.lod_ranges.as_span());
             GLT::render::write_values<u32>(mut out, "lod_indices", d.lod_indices.as_span());
             GLT::render::write_values<GLT::render::cluster>(mut out, "clusters", d.clusters.as_span());

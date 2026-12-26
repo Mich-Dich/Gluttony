@@ -1,0 +1,71 @@
+import std;
+import engine::world::area;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Lightning: where and when it flashes in the weather (the world's around the camera, an area's anywhere in it, so a storm
+// far away flashes too), how bright a flash is at a moment, and the entities that show it: the bolts and the light they throw
+// on the world. What it does to the clouds is the render feature's (shader/cloud_flash.comp)
+
+namespace sky {
+
+    // CONSTANTS =======================================================================================================
+
+    compile_time std::static_str bolt_name = "sky:bolt";
+
+    // So many flashes at the same time, at most
+    compile_time usize most_flashes = 3;
+
+    // TYPES ===========================================================================================================
+
+    // A flash of lightning: a few strokes along one channel, within half a second
+    struct flash {
+
+        std::math::vec3<f64>                        from = default;         // in the cloud
+        std::math::vec3<f64>                        to = default;           // on the ground, or in the cloud again
+        bool                                        lands = false;          // a bolt one sees, from the cloud to the ground
+        f32                                         size = 1.0;             // how bright it is among flashes, about 1
+        f64                                         age = 0.0;              // s since its first stroke
+        std::array<f32, 5>                          strokes = default;      // when each begins (s; the first at 0)
+        u32                                         count = 1;              // of them
+        u32                                         number = 0;             // of the flash: what its bolt looks like
+    }
+
+
+    // The lightning of a world
+    struct thunder {
+
+        std::darray<sky::flash>                     flashes = default;
+        u64                                         random = 88172645463325252;
+        u32                                         number = 0;             // of flashes so far
+    }
+
+    // COMPONENTS ======================================================================================================
+
+    // Marks the entities that show lightning (GLT::prefab::made_at_run_time)
+    @std::ecs::persist{ .name = "sky.flash_shown" }
+    struct flash_shown {
+
+        u32                                         which = 0;              // 0: the light, from 1 on the bolts
+    }
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // How bright `f` is at its age (0: dark)
+    f32 brightness_of(sky::flash& f);
+
+    // `t` moved on by `seconds`: flashes pass, and new ones come as often as the weather says, `rate` a minute in the world's
+    // weather (within some kilometers of `eye`, from clouds at the height `base`) and as often as each of `areas` has them (their
+    // values: sky::as_values)
+    void thunder_on(mut sky::thunder& t, f32 rate, f32 base, GLT::area::field& areas, std::math::vec3<f64> eye, f32 ground, f64 seconds);
+
+    // How much light the flashes throw into the air around `eye` (0 to about 1)
+    f32 flash_at(sky::thunder& t, std::math::vec3<f64> eye);
+
+    // Makes and moves the entities that show `t`, `bright` times as bright; `there`: the world
+    // has a weather
+    void show_lightning(mut std::ecs::world& world, sky::thunder& t, f32 bright, bool there);
+
+}

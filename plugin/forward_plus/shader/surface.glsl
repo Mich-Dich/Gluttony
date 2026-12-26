@@ -14,6 +14,26 @@ draw_instance this_instance() {
     return pc.instances.items[v_instance];
 }
 
+// A surface as a material finds it before it says what it is, `lit` (0: nothing of it is) of its light
+surface_output plain_surface(float lit) {
+    surface_output o;
+    o.base_color = vec3(lit);
+    o.metallic = 0.0;
+    o.roughness = 0.5;
+    o.specular = 0.5 * lit;
+    o.emissive = vec3(0.0);
+    o.opacity = 1.0;
+    o.normal = vec3(0.0, 0.0, 1.0);
+    o.occlusion = 1.0;
+    o.transmission = 0.0;
+    o.ior = 1.5;
+    o.absorption = vec3(0.0);
+    o.scattering = vec3(0.0);
+    o.translucency = 0.0;
+    o.thickness = 0.0;
+    return o;
+}
+
 // The material's surface; `n` the shading normal (world space, facing the viewer on two-sided back faces)
 surface_output evaluate_surface(out vec3 n) {
     params = this_instance().material;
@@ -48,20 +68,7 @@ surface_output evaluate_surface(out vec3 n) {
     i.camera_world = f.camera_world.xyz;
     i.camera_tile = f.camera_tile.xyz;
 
-    surface_output o;
-    o.base_color = vec3(1.0);
-    o.metallic = 0.0;
-    o.roughness = 0.5;
-    o.specular = 0.5;
-    o.emissive = vec3(0.0);
-    o.opacity = 1.0;
-    o.normal = vec3(0.0, 0.0, 1.0);
-    o.occlusion = 1.0;
-    o.transmission = 0.0;
-    o.ior = 1.5;
-    o.absorption = vec3(0.0);
-    o.scattering = vec3(0.0);
-    o.translucency = 0.0;
+    surface_output o = plain_surface(1.0);
     surface(i, o);
 
     // the tangent frame: the mesh's tangents, else one from the texture coordinates' derivatives
@@ -96,5 +103,8 @@ surface_output evaluate_surface(out vec3 n) {
             n = normalize(t * tn.x + b * tn.y + geometric * tn.z);
         }
     }
+#if !defined(MATERIAL_BLEND_TRANSLUCENT) && !defined(MATERIAL_BLEND_ADDITIVE) && !defined(MATERIAL_UNLIT)
+    make_wet(f.wet, o, n, geometric, v_world, f.camera_world.xyz, f.time, (this_instance().flags & DRAW_MOVES) != 0u);
+#endif
     return o;
 }

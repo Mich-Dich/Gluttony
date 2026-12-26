@@ -1,0 +1,411 @@
+import std;
+import app::state;
+import engine::game::services;
+import engine::physics::body;
+import engine::procmesh::component;
+import engine::procmesh::export;
+import engine::procmesh::graph;
+import engine::procmesh::levels;
+import engine::procmesh::recipe;
+import engine::render::mesh;
+import engine::render::scene;
+import engine::script::script;
+import ui::skin;
+import ui::widgets;
+
+
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The path the mesh is written to first: the graph's own with .gmesh; where it was exported in variants before, that
+    // with a # (and how many there are)
+    private (std::string, u32) usual_target(std::asset::registry& assets, std::str path) {
+
+        mut usize dot = path.length();
+        for (usize i : 0..path.length()) { if (path.byte(i) == 46) { dot = i; } }
+        std::str stem = path.slice(0, dot);
+        mut u32 variants = 0;
+        while (variants < 64 && std::filesystem::exists(assets.root() / std::format(f"{stem}_{variants + 1}.gmesh").as_str())) { variants += 1; }
+        if (variants > 0) { return (std::format(f"{stem}_#.gmesh"), variants); }
+        return (std::format(f"{stem}.gmesh"), 1);
+    }
+
+
+    // `target` with a # for the variants' numbers when there are several, without one when there is one
+    private std::string fitting_target(std::str target, u32 variants) {
+
+        bool numbered = target.contains("#");
+        if (variants > 1 && !numbered) {
+            std::str stem = if (target.ends_with(".gmesh")) { target.slice(0, target.length() - 6) } else { target };
+            return std::format(f"{stem}_#.gmesh");
+        }
+        if (variants <= 1 && numbered) {
+            mut std::string out = default;
+            for (usize i : 0..target.length()) {
+                bool dash = target.byte(i) == 95 && i + 1 < target.length() && target.byte(i + 1) == 35;
+                if (target.byte(i) != 35 && !dash) { out.push_str(target.slice(i, i + 1)); }
+            }
+            return out;
+        }
+        return std::string::from(target);
+    }
+
+
+    // Builds the seeds from `first` on (`count` of them) on a thread and sends the mesh of each, numbered from 1
+    private void start_build_run(mut GLT::editor::mesh_export_document& e, mut GLT::procmesh::generator_registry& generators, u32 count) {
+
+        GLT::procmesh::generator_table table = e.table.clone();
+        std::darray<GLT::script::field_value> values = e.values.clone();
+        GLT::procmesh::export_settings settings = e.settings.clone();
+        u64 first = e.first_seed;
+        e.run += 1;
+        u64 run = e.run;
+        std::shared_ptr<GLT::procmesh::build_watch> watch = generators.begin_build();
+        std::channel<GLT::editor::mesh_export_result> channel = std::channel<GLT::editor::mesh_export_result>::unbounded();
+        std::channel_sender<GLT::editor::mesh_export_result> sender = channel.sender();
+        e.results = std::some(channel.receiver());
+        e.channel = std::some(move channel);
+        std::shared_ptr<std::atomic<bool>> cancel = std::shared_ptr<std::atomic<bool>>::make(std::atomic<bool>::make(false));
+        e.cancel = std::some(cancel.clone());
+        e.left = count;
+        e.thread = std::some(std::thread::spawn(std::thread::options{ .name = "mesh export" }, [move table, move values, move settings, first, count, run,
+            move watch, move sender, move cancel]() {
+            for (u32 k : 0..count) {
+                if ((*cancel).load(std::memory_order::relaxed)) { break; }
+                std::trace::zone traced = std::trace::begin("mesh export: build");
+                mut GLT::procmesh::context ctx = GLT::procmesh::context::make(first + cast<u64>(k));
+                ctx.watch = std::some(watch.clone());
+                ctx.cancel = std::some(cancel.clone());
+                ctx.time_limit = 120.0;
+                std::result<std::modeling::geometry, std::string> built = GLT::procmesh::run(table, values.as_span(), mut ctx);
+                std::result<GLT::procmesh::mesh_export, std::string> made = match (built) {
+                    std::ok(g) => GLT::procmesh::make_export(g, settings),
+                    std::error(why) => std::error(why.clone()),
+                };
+                if (sender.send(GLT::editor::mesh_export_result{ .run = run, .number = k + 1, .made = move made }).is_error()) { break; }
+            }
+            GLT::procmesh::end_build(watch);
+        }));
+    }
+
+
+    // Ends the thread that runs, if one does
+    private void end_run(mut GLT::editor::mesh_export_document& e) {
+
+        if (e.cancel is std::some(flag)) { (*flag).store(true, std::memory_order::relaxed); }
+        match (std::take(mut e.thread)) {
+            std::some(t) => (move t).join(),
+            std::none => {},
+        }
+        e.cancel = std::none;
+        e.results = std::none;
+        e.channel = std::none;
+        e.left = 0;
+    }
+
+
+    // What the thread sent since the last frame: the mesh the window shows, or the next variant to write
+    private void take_results(mut GLT::editor::state& st, mut GLT::game::services& services, mut GLT::editor::mesh_export_document& e) {
+
+        mut std::option<GLT::editor::mesh_export_result> got = std::none;
+        if (mut e.results is std::some(r)) {
+            match (r.try_receive()) {
+                std::ok(one) => { got = std::some(move one); },
+                std::error(_) => {},
+            }
+        }
+        mut GLT::editor::mesh_export_result result = match (move got) {
+            std::some(one) => move one,
+            std::none => return,
+        };
+        if (result.run != e.run) { return; }
+        e.left -= 1;
+        u32 number = result.number;
+        std::result<GLT::procmesh::mesh_export, std::string> arrived = std::replace(mut result.made, std::error(std::string{}));
+        match (move arrived) {
+            std::ok(made) => {
+                if (e.writing) {
+                    std::string path = GLT::procmesh::variant_mesh(e.target.as_str(), cast<u64>(number));
+                    match (GLT::procmesh::write_export(mut services.assets, path.as_str(), made)) {
+                        std::ok(files) => {
+                            e.written += 1;
+                            e.files += files.length();
+                        },
+                        std::error(why) => { e.problem = why.clone(); },
+                    }
+                } else {
+                    e.problem = std::string{};
+                    // the distances typed in stay; the others as worked out
+                    while (e.settings.distances.length() + 1 < made.levels.length()) { e.settings.distances.push(0.0); }
+                    e.ready = std::some(move made);
+                }
+            },
+            std::error(why) => { e.problem = why.clone(); },
+        }
+        if (e.left == 0) {
+            GLT::editor::end_run(mut e);
+            if (e.writing) {
+                e.writing = false;
+                e.done = e.problem.is_empty();
+                st.content.refresh();
+            }
+        }
+    }
+
+
+    // A line of the levels' table: its name, its triangles, from where on it is seen
+    private void level_line(mut std::ui::immediate::scope& w, GLT::editor::state& st, mut GLT::editor::mesh_export_document& e, usize i, u32 whole) {
+
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        GLT::procmesh::geometry_level l = match (e.ready) {
+            std::some(made) => made.levels[i],
+            std::none => return,
+        };
+        mut std::ui::immediate::scope item = w.id(i);
+        mut std::ui::immediate::scope row = item.row();
+        std::ui::rect r = row.allocate(std::ui::vec2{ .x = (300.0 * k).round(), .y = (28.0 * k).round() });
+        {
+            mut std::ui::painter p = row.painter();
+            std::string name = if (i == 0) { std::string::from("Level 0") } else { std::format(f"Level {i}") };
+            p.text(std::ui::vec2{ .x = r.x, .y = r.y + 6.0 * k }, name.as_str(), GLT::editor::ui_strong(13.0, t.text));
+            std::string says = if (l.picture) { std::string::from("a picture on a card") }
+                else { std::format(f"{l.triangles} triangles · {cast::round<f32>(l.triangles) * 100.0 / cast::round<f32>(whole.max(1)):.0} %") };
+            p.text(std::ui::vec2{ .x = r.x + 74.0 * k, .y = r.y + 7.0 * k }, says.as_str(), GLT::editor::ui_text(12.0, t.muted));
+        }
+        if (i == 0) {
+            std::ui::rect close = row.allocate(std::ui::vec2{ .x = (170.0 * k).round(), .y = (28.0 * k).round() });
+            mut std::ui::painter p = row.painter();
+            p.text(std::ui::vec2{ .x = close.x, .y = close.y + 6.0 * k }, "seen up close", GLT::editor::ui_text(13.0, t.muted));
+            return;
+        }
+        // (0 on the way in: worked out; what the mesh got is shown)
+        bool own = i - 1 < e.settings.distances.length() && e.settings.distances[i - 1] > 0.0;
+        mut f32 from = if (own) { e.settings.distances[i - 1] } else { (l.distance * 10.0).round() / 10.0 };
+        if (row.width(std::ui::px((190.0 * k).round())).number("from (m)", mut from, 0.0, 100000.0)) {
+            e.settings.distances[i - 1] = from.max(0.0);
+            GLT::editor::apply_distances(mut e);
+        }
+        row.tooltip("From how many meters away this level is drawn (0: worked out; a level never comes before the finer one). To keep a distance with the graph, set it in its lod node");
+        if (own) {
+            if (row.icon_button(std::ui::icon::undo, "Work it out: where its triangles (or its picture's pixels) are too small to tell")) {
+                e.settings.distances[i - 1] = 0.0;
+                e.stale = true;
+            }
+        }
+    }
+
+
+    // The distances typed in, put into the mesh the window shows
+    private void apply_distances(mut GLT::editor::mesh_export_document& e) {
+
+        std::darray<f32> distances = e.settings.distances.clone();
+        f32 hidden = e.settings.hidden_from;
+        if (mut e.ready is std::some(made)) { GLT::procmesh::set_distances(mut made, distances.as_span(), hidden); }
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void start_mesh_export(mut GLT::editor::state& st, mut GLT::game::services& services, usize at) {
+
+        if (st.procmesh.open[at].is_terrain) {
+            GLT::editor::notify(mut st, "A terrain is made tile by tile where the player is: it isn't one mesh to export", true);
+            return;
+        }
+        GLT::editor::procmesh_document& d = st.procmesh.open[at];
+        std::string path = d.path.clone();
+        std::darray<GLT::script::field_value> values = d.values.clone();
+        u64 seed = if (d.is_graph) { d.graph.seed } else { d.recipe.seed };
+        std::result<GLT::procmesh::generator_table, std::string> table = if (d.is_graph) {
+            GLT::procmesh::graph_table_in(d.graph, path.as_str(), services.generators, d.workers.clone(), services.assets.root().clone())
+        } else {
+            match (services.generators.find(d.recipe.generator.as_str())) {
+                std::some(found) => std::ok(found.clone()),
+                std::none => std::error(std::format(f"the game code has no recipe {d.recipe.generator.as_str()}")),
+            }
+        };
+        match (table) {
+            std::ok(found) => {
+                (std::string target, u32 variants) = GLT::editor::usual_target(services.assets, path.as_str());
+                mut GLT::editor::mesh_export_document e = GLT::editor::mesh_export_document{ .path = path.clone(), .table = found.clone(),
+                    .values = move values, .first_seed = seed.max(1), .target = move target, .variants = variants };
+                // as it was exported last in this session
+                if (st.procmesh.exported.get(path) is std::some(before)) {
+                    e.settings = before.settings.clone();
+                    e.target = before.target.clone();
+                    e.variants = before.variants;
+                }
+                st.procmesh.exporting = std::some(move e);
+            },
+            std::error(why) => { GLT::editor::notify(mut st, std::format(f"It can't be exported: {why.as_str()}").as_str(), true); },
+        }
+    }
+
+
+    void stop_mesh_export(mut GLT::editor::state& st) {
+
+        if (mut st.procmesh.exporting is std::some(e)) { GLT::editor::end_run(mut e); }
+        st.procmesh.exporting = std::none;
+    }
+
+
+    void mesh_export_window(mut std::ui::immediate::frame& f, mut GLT::editor::state& st, mut GLT::game::services& services, std::ui::vec2 size) {
+
+        if (st.procmesh.exporting.is_none()) { return; }
+        std::ui::styled::tokens t = st.tokens;
+        f32 k = t.density;
+        mut GLT::editor::mesh_export_document e = (std::take(mut st.procmesh.exporting)).expect("an export");
+        GLT::editor::take_results(mut st, mut services, mut e);
+        if (e.stale && !e.writing) {
+            GLT::editor::end_run(mut e);
+            e.stale = false;
+            GLT::editor::start_build_run(mut e, mut services.generators, 1);
+        }
+        mut bool close = st.input.escape && !e.writing;
+        mut bool go = false;
+        bool building = !e.writing && e.left > 0;
+
+        // the editor behind it dimmed: the window has the mouse
+        {
+            std::ui::rect all = std::ui::rect{ .width = size.x, .height = size.y };
+            mut std::ui::immediate::scope back = f.panel(std::hash("mesh export backdrop"), all, 1000000000, 0.0, false);
+            back.interact(std::hash("mesh export backdrop"), all);
+            mut std::ui::painter p = back.painter();
+            p.list.fill(all, t.base.with_alpha(0.6), 0.0);
+        }
+        f32 width = (640.0 * k).round().min(size.x - 40.0);
+        f32 height = (690.0 * k).round().min(size.y - 40.0);
+        std::ui::rect area = std::ui::rect{ .x = ((size.x - width) * 0.5).round(), .y = ((size.y - height) * 0.5).round(),
+            .width = width, .height = height };
+        mut std::ui::immediate::scope w = f.panel(std::hash("mesh export window"), area, 1000000001, (16.0 * k).round());
+        {
+            mut std::ui::painter p = w.painter();
+            std::ui::styled::outline(mut p, area, t.line_strong, (8.0 * k).round(), 1.0);
+        }
+        w.heading(std::format(f"Export {e.path.as_str()}").as_str());
+        w.muted(f"Written as a normal static mesh asset: nothing runs the graph again where it stands.");
+        std::ui::styled::gap(mut w, 8.0);
+        {
+            mut std::ui::immediate::scope body = w.scroll((w.available_height() - (52.0 * k).round()).max(120.0));
+            bool was = body.set_inert(e.writing);
+            if (body.input_text("Mesh", mut e.target)) { e.done = false; }
+            body.tooltip("Where in the content it goes; a # is the number of the variant");
+            mut u32 variants = e.variants;
+            if (body.number("Variants", mut variants, 1, 64)) {
+                e.variants = variants;
+                e.target = GLT::editor::fitting_target(e.target.as_str(), variants);
+                e.done = false;
+            }
+            body.tooltip("How many different ones: each is built with a seed of its own, so a wood isn't the same tree over and over. An instance node picks among them by the # in the mesh's name");
+            mut u64 first = e.first_seed;
+            if (body.number("First seed", mut first, 1, 1000000)) {
+                e.first_seed = first;
+                e.stale = true;
+            }
+            body.tooltip("The first variant's seed; the others count on from it");
+
+            std::ui::styled::gap(mut body, 8.0);
+            body.heading("Levels of detail");
+            (usize count, u32 whole, bool made_by_graph) = match (e.ready) {
+                std::some(made) => (made.levels.length(), made.levels[0].triangles, made.levels.length() > 1),
+                std::none => (0, 0, false),
+            };
+            for (usize i : 0..count) { GLT::editor::level_line(mut body, st, mut e, i, whole); }
+            if (count == 0 && e.problem.is_empty()) { body.muted(f"Building it…"); }
+            if (count > 0) {
+                mut f32 hidden = e.settings.hidden_from;
+                if (body.number("Hidden from (m)", mut hidden, 0.0, 100000.0)) {
+                    e.settings.hidden_from = hidden.max(0.0);
+                    GLT::editor::apply_distances(mut e);
+                }
+                body.tooltip("From there on it isn't drawn at all (0: it is always drawn)");
+                if (!made_by_graph || e.settings.made_levels > 0) {
+                    mut u32 more = e.settings.made_levels;
+                    if (body.number("Levels to make", mut more, 0, 5)) {
+                        e.settings.made_levels = more;
+                        e.stale = true;
+                    }
+                    body.tooltip("The graph has no levels of its own (lod nodes): make this many by taking triangles away, 40 % left each time");
+                }
+                body.muted(f"The distances are for a camera with a field of view of 60 degrees; one that sees less gets the finer level farther out.");
+            }
+
+            std::ui::styled::gap(mut body, 8.0);
+            body.heading("With it");
+            if (body.toggle("Collider pieces", mut e.settings.colliders)) { e.stale = true; }
+            body.tooltip("What the graph's collider nodes make, beside the mesh (.colliders): instances of it collide with them");
+            if (body.toggle("Pictures for far away", mut e.settings.pictures)) { e.stale = true; }
+            body.tooltip("The level that shows billboards, with its textures and a material");
+            if (e.ready is std::some(made)) {
+                mut std::string has = std::format(f"{made.radius * 2.0:.2} m across, {made.mesh.slots.length()} material slot{if (made.mesh.slots.length() == 1) { "" } else { "s" }}");
+                if (!made.colliders.is_empty()) { has.push_str(std::format(f", {made.colliders.length()} collider piece{if (made.colliders.length() == 1) { "" } else { "s" }}").as_str()); }
+                if (!made.sockets.is_empty()) { has.push_str(std::format(f", {made.sockets.length()} socket{if (made.sockets.length() == 1) { "" } else { "s" }}").as_str()); }
+                for (std::shared_ptr<std::modeling::picture>& p : made.pictures) {
+                    has.push_str(std::format(f", pictures {(*p).width} x {(*p).height}{if ((*p).is_atlas()) { std::format(f" from {(*p).views.length()} sides") } else { std::string{} }}").as_str());
+                }
+                body.muted(f"{has.as_str()}");
+                if (made.left_out > 0) { body.text(f"Its {made.left_out} instances and hanging pieces stay behind: they are things of their own, not part of one mesh."); }
+            }
+            body.set_inert(was);
+        }
+
+        // what happens, and the buttons
+        std::ui::styled::gap(mut w, 8.0);
+        {
+            mut std::ui::immediate::scope bar = w.row();
+            if (!e.problem.is_empty()) { bar.text(f"{e.problem.as_str()}"); }
+            else if (e.writing) { bar.muted(f"{e.written} of {e.variants} written…"); }
+            else if (e.done) { bar.text(f"Exported {e.written} mesh{if (e.written == 1) { "" } else { "es" }} ({e.files} files)"); }
+            else if (building && e.ready.is_some()) { bar.muted(f"Building it…"); }
+            bar.spacer();
+            if (e.writing) {
+                if (GLT::editor::button(mut bar, t, std::ui::icon::close, "Stop", false, std::hash("mesh export stop"))) {
+                    GLT::editor::end_run(mut e);
+                    e.writing = false;
+                    e.problem = std::format(f"Stopped after {e.written} of {e.variants}");
+                }
+            } else {
+                if (GLT::editor::button(mut bar, t, std::ui::icon::close, if (e.done) { "Close" } else { "Cancel" }, false, std::hash("mesh export cancel"))) { close = true; }
+                bool can = e.ready.is_some() && !building;
+                if (GLT::editor::button(mut bar, t, std::ui::icon::checkmark, if (e.done) { "Export again" } else { "Export" }, can, std::hash("mesh export go")) && can) { go = true; }
+            }
+        }
+        if (go) {
+            e.target = GLT::editor::fitting_target(e.target.as_str(), e.variants);
+            if (!e.target.ends_with(".gmesh")) { e.target.push_str(".gmesh"); }
+            st.procmesh.exported.insert(e.path.clone(), GLT::editor::exported_before{ .target = e.target.clone(), .variants = e.variants, .settings = e.settings.clone() });
+            e.problem = std::string{};
+            e.done = false;
+            e.writing = true;
+            e.written = 0;
+            e.files = 0;
+            u32 count = e.variants;
+            GLT::editor::start_build_run(mut e, mut services.generators, count);
+        }
+        if (close) { GLT::editor::end_run(mut e); }
+        else { st.procmesh.exporting = std::some(move e); }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

@@ -1,0 +1,422 @@
+import std;
+import render::scene;
+import world::naming;
+import world::space;
+
+
+
+namespace GLT::area {
+
+    // CONSTANTS =======================================================================================================
+
+    // So many versions of one component are kept apart while others lie between them
+    private compile_time usize most_versions = 4;
+
+    // The rows of a layer in packed::areas (material/area.glsl's AREA_ROWS)
+    private compile_time usize rows = 9;
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // How many corners lie between two of an outline's points
+    private usize steps_between(usize points) { return (GLT::area::most_corners / points).clamp(1, 12); }
+
+
+    private bool same_values(std::array<f32, 16>& a, std::array<f32, 16>& b) {
+
+        for (usize i : 0..GLT::area::most_values) {
+            if (a[i] != b[i]) { return false; }
+        }
+        return true;
+    }
+
+
+    private std::array<f32, 16> between(std::array<f32, 16>& a, std::array<f32, 16>& b, f32 share) {
+
+        mut std::array<f32, 16> out = default;
+        for (usize i : 0..GLT::area::most_values) { out[i] = std::math::lerp(a[i], b[i], share); }
+        return out;
+    }
+
+
+    // The place of the last layer of `e`
+    private std::option<usize> top_layer_of(GLT::area::field& f, std::ecs::entity e) {
+
+        mut std::option<usize> found = std::none;
+        for (usize i : 0..f.layers.length()) {
+            if (f.layers[i].place == e) { found = std::some(i); }
+        }
+        return found;
+    }
+
+
+    // Makes the layers `under` and `over` of one component one, in the place of `under`: it gives what the two gave
+    private void join(mut GLT::area::field& f, usize under, usize over) {
+
+        GLT::area::layer top = f.layers.remove(over);
+        mut GLT::area::layer& both = f.layers[under];
+        f32 above = GLT::area::strength_of(top);
+        both.values = GLT::area::between(both.values, top.values, if (above > 0.0) { above / above.max(GLT::area::strength_of(both)) } else { 0.0 });
+        both.grown = both.grown.max(top.grown);
+        both.rises = true;
+        both.seconds = 0.0;                 // (it stays as it is until it is covered)
+    }
+
+
+    // `ask` changed: its new layer goes on top of all. What it was before stays where it is until the new one is all there
+    private void put_on_top(mut GLT::area::field& f, GLT::area::asked& ask, bool at_once) {
+
+        mut std::darray<usize> before = default;
+        for (usize i : 0..f.layers.length()) {
+            if (f.layers[i].place == ask.place) {
+                f.layers[i].rises = true;
+                f.layers[i].seconds = 0.0;
+                before.push(i);
+            }
+        }
+        // one that changes all the time doesn't leave more and more behind
+        usize count = before.length();
+        if (count >= 2) {
+            if (before[count - 1] == before[count - 2] + 1) { GLT::area::join(mut f, before[count - 2], before[count - 1]); }
+            else if (count >= GLT::area::most_versions) { GLT::area::join(mut f, before[0], before[1]); }
+        }
+        f.layers.push(GLT::area::layer{ .place = ask.place, .shape = ask.shape.clone(), .values = ask.values,
+            .grown = if (at_once || ask.seconds <= 0.0) { 1.0 } else { 0.0 }, .seconds = ask.seconds });
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_areas(mut std::ecs::world& world) { world.register_component<GLT::area::outline_point>(); }
+
+
+    GLT::area::shape shape_of(mut std::ecs::world& world, std::ecs::entity place, GLT::area::edge& e) {
+
+        mut GLT::area::shape s = GLT::area::shape{ .filled = e.filled, .width = e.width.max(0.0), .transition = e.transition.max(0.01) };
+        std::math::vec3<f64> at = match (world.find<GLT::render::transform>(place)) {
+            std::some(t) => GLT::world::frame_of(world, place).to_world(t.world.c3).at,
+            std::none => std::math::vec3<f64>::zero(),
+        };
+        s.middle = std::math::vec2<f64>::make(at.x, at.z);
+        if (e.form == GLT::area::form::outline) {
+            mut std::darray<(f32, std::math::vec2)> points = default;
+            if (world.find<std::ecs::children>(place) is std::some(under)) {
+                for (std::ecs::entity child : under.list) {
+                    match (world.find<GLT::area::outline_point>(child)) {
+                        std::some(p) => {
+                            match (world.find<GLT::render::transform>(child)) {
+                                std::some(t) => {
+                                    std::math::vec3<f64> there = GLT::world::frame_of(world, child).to_world(t.world.c3).at - at;
+                                    // (of two with the same number the one made first)
+                                    points.push((p.order + cast::round<f32>(points.length()) * 1.0e-4, std::math::vec2::make(cast::round<f32>(there.x), cast::round<f32>(there.z))));
+                                },
+                                std::none => {},
+                            }
+                        },
+                        std::none => {},
+                    }
+                }
+            }
+            points.sort_by([]((f32, std::math::vec2)& a, (f32, std::math::vec2)& b) { return a.0 < b.0; });
+            usize count = points.length().min(GLT::area::most_corners);
+            if (count >= 3) {
+                usize steps = GLT::area::steps_between(count);
+                for (usize i : 0..count) {
+                    std::math::vec2 before = points[(i + count - 1) % count].1;
+                    std::math::vec2 from = points[i].1;
+                    std::math::vec2 to = points[(i + 1) % count].1;
+                    std::math::vec2 after = points[(i + 2) % count].1;
+                    for (usize step : 0..steps) {
+                        std::math::vec2 corner = std::math::catmull_rom(before, from, to, after, cast::round<f32>(step) / cast::round<f32>(steps));
+                        s.reach = s.reach.max(std::math::length(corner));
+                        s.corners.push(corner);
+                    }
+                }
+            }
+        }
+        if (s.corners.is_empty()) {
+            s.radius = e.radius.max(0.01);
+            s.reach = s.radius;
+        }
+        s.reach += s.transition + if (s.filled) { 0.0 } else { s.width };
+        return s;
+    }
+
+
+    void add_points(mut std::ecs::world& world, std::ecs::entity place, f32 radius) {
+
+        mut std::darray<std::ecs::entity> under = default;
+        if (world.find<std::ecs::children>(place) is std::some(known)) { under = known.list.clone(); }
+        for (std::ecs::entity child : under) {
+            if (world.has<GLT::area::outline_point>(child)) { return; }
+        }
+        compile_time u32 points = 6;
+        for (u32 i : 0..points) {
+            f32 turn = cast::round<f32>(i) / cast::round<f32>(points) * 2.0 * std::math::pi;
+            std::math::mat4x3 local = std::math::mat4x3::translation(std::math::vec3::make(std::math::cos(std::math::rad(turn)) * radius, 0.0,
+                std::math::sin(std::math::rad(turn)) * radius));
+            std::math::mat4x3 parent = match (world.find<GLT::render::transform>(place)) {
+                std::some(t) => t.world,
+                std::none => std::math::mat4x3::identity(),
+            };
+            std::ecs::entity point = world.spawn(GLT::render::transform{ .local = local, .world = parent * local },
+                GLT::area::outline_point{ .order = cast::round<f32>(i + 1) }, GLT::world::name{ .text = std::format(f"Outline point {i + 1}") });
+            world.set_parent(point, place);
+            if (world.find<GLT::world::member>(place) is std::some(m)) {
+                GLT::world::member known = m;
+                world.add(point, known);        // (saved with the same region)
+            }
+        }
+    }
+
+
+    f32 distance_to(GLT::area::shape& s, std::math::vec2<f64> at) {
+
+        std::math::vec2 p = (at - s.middle).to<f32>();
+        mut f32 away = 0.0;
+        if (s.corners.is_empty()) { away = std::math::length(p) - s.radius; }
+        else {
+            mut f32 nearest = 1.0e18;
+            mut bool inside = false;
+            usize count = s.corners.length();
+            for (usize i : 0..count) {
+                std::math::vec2 a = s.corners[i];
+                std::math::vec2 b = s.corners[(i + 1) % count];
+                std::math::vec2 along = b - a;
+                std::math::vec2 from = p - a;
+                f32 share = (std::math::dot(from, along) / std::math::dot(along, along).max(1.0e-6)).clamp(0.0, 1.0);
+                std::math::vec2 off = from - along * share;
+                nearest = nearest.min(std::math::dot(off, off));
+                if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) { inside = !inside; }
+            }
+            away = std::math::sqrt(nearest) * if (inside) { -1.0 } else { 1.0 };
+        }
+        return if (s.filled) { away } else { away.abs() - s.width };
+    }
+
+
+    f32 share_at(GLT::area::shape& s, std::math::vec2<f64> at) {
+
+        std::math::vec2<f64> off = at - s.middle;
+        if (std::math::dot(off, off) >= cast<f64>(s.reach) * cast<f64>(s.reach)) { return 0.0; }
+        return 1.0 - std::math::smoothstep(0.0, s.transition, GLT::area::distance_to(s, at));
+    }
+
+
+    f32 agreement(GLT::area::field& f, GLT::area::layer& a, GLT::area::layer& b) {
+
+        if (a.place == b.place) { return 1.0; }
+        mut f32 most = 0.0;
+        for (usize i : 0..GLT::area::most_values) {
+            if (f.spans[i] > 0.0) { most = most.max((a.values[i] - b.values[i]).abs() / f.spans[i]); }
+        }
+        return 1.0 - std::math::smoothstep(GLT::area::alike, GLT::area::different, most);
+    }
+
+
+    f32 strength_of(GLT::area::layer& l) { return l.grown * l.grown * (3.0 - 2.0 * l.grown); }
+
+
+    std::darray<(std::ecs::entity, u64)> follow(mut GLT::area::field& f, std::darray<GLT::area::asked> asks, f32 seconds, bool at_once) {
+
+        mut std::darray<(std::ecs::entity, u64)> noted = default;
+        mut std::darray<GLT::area::asked> now = move asks;
+        bool first = !f.begun;
+        f.begun = true;
+        for (GLT::area::asked& a : now) { f.changes = f.changes.max(a.changed); }
+        // the areas of a world that begins lie in the order they were changed in when it was saved
+        if (first) { now.sort_by([](GLT::area::asked& a, GLT::area::asked& b) { return a.changed < b.changed; }); }
+
+        // what goes: components that are gone or switched off
+        for (mut GLT::area::layer& l : f.layers) {
+            mut bool stays = false;
+            for (GLT::area::asked& a : now) {
+                if (a.place == l.place && a.on) {
+                    stays = true;
+                    l.shape = a.shape.clone();
+                }
+            }
+            if (!stays && l.rises) {
+                l.rises = false;
+                for (GLT::area::asked& k : f.known) {
+                    if (k.place == l.place) { l.seconds = k.seconds; }
+                }
+            }
+            if (!stays && at_once) { l.grown = 0.0; }
+        }
+
+        // what comes or is another now
+        for (mut GLT::area::asked& a : now) {
+            mut bool as_before = false;
+            for (GLT::area::asked& k : f.known) {
+                if (k.place == a.place) {
+                    as_before = k.on == a.on && GLT::area::same_values(k.values, a.values);
+                    a.changed = k.changed;
+                }
+            }
+            if (as_before || !a.on) { continue; }
+            if (!first) {
+                f.changes += 1;
+                a.changed = f.changes;
+                noted.push((a.place, a.changed));
+            }
+            GLT::area::put_on_top(mut f, a, at_once || first);
+        }
+
+        // time: layers grow, those that go shrink. One that is all there takes what is left of the same component under it
+        for (mut GLT::area::layer& l : f.layers) {
+            f32 step = if (l.seconds > 0.0) { seconds / l.seconds } else if (l.rises) { 0.0 } else { 1.0 };
+            l.grown = (l.grown + if (l.rises) { step } else { -step }).clamp(0.0, 1.0);
+        }
+        mut usize i = 0;
+        while (i < f.layers.length()) {
+            bool gone = !f.layers[i].rises && f.layers[i].grown <= 0.0;
+            bool covered = match (GLT::area::top_layer_of(f, f.layers[i].place)) {
+                std::some(top) => top != i && f.layers[top].grown >= 1.0,
+                std::none => false,
+            };
+            if (gone || covered) { f.layers.remove(i); } else { i += 1; }
+        }
+        while (f.layers.length() > GLT::area::most_layers) { f.layers.remove(0); }
+        f.known = move now;
+        return noted;
+    }
+
+
+    std::array<f32, 32> shares_at(GLT::area::field& f, std::math::vec2<f64> at, mut f32& without) {
+
+        mut std::array<f32, 32> shares = default;
+        without = 1.0;
+        usize count = f.layers.length().min(GLT::area::most_layers);
+        // from the top down: a layer gets what others over it leave, and of what those like it give already only what it has more
+        for (usize down : 0..count) {
+            usize i = count - 1 - down;
+            f32 here = GLT::area::strength_of(f.layers[i]) * GLT::area::share_at(f.layers[i].shape, at);
+            if (here <= 0.0) { continue; }
+            mut f32 covered = 0.0;
+            mut f32 given = 0.0;
+            for (usize j : i + 1..count) {
+                if (shares[j] <= 0.0) { continue; }
+                f32 one = GLT::area::agreement(f, f.layers[i], f.layers[j]);
+                given += shares[j] * one;
+                covered += shares[j] * (1.0 - one);
+            }
+            shares[i] = (here * (1.0 - covered) - given).max(0.0);
+            without -= shares[i];
+        }
+        without = without.max(0.0);
+        return shares;
+    }
+
+
+    bool reaches(GLT::area::field& f, std::math::vec2<f64> at) {
+
+        for (GLT::area::layer& l : f.layers) {
+            std::math::vec2<f64> off = at - l.shape.middle;
+            if (l.grown > 0.0 && std::math::dot(off, off) < cast<f64>(l.shape.reach) * cast<f64>(l.shape.reach)) { return true; }
+        }
+        return false;
+    }
+
+
+    std::array<f32, 16> values_at(GLT::area::field& f, std::math::vec2<f64> at, std::array<f32, 16> without) {
+
+        if (!GLT::area::reaches(f, at)) { return without; }
+        mut f32 left = 1.0;
+        std::array<f32, 32> shares = GLT::area::shares_at(f, at, mut left);
+        mut std::array<f32, 16> out = default;
+        for (usize k : 0..GLT::area::most_values) { out[k] = without[k] * left; }
+        for (usize i : 0..f.layers.length().min(GLT::area::most_layers)) {
+            if (shares[i] <= 0.0) { continue; }
+            for (usize k : 0..GLT::area::most_values) { out[k] += f.layers[i].values[k] * shares[i]; }
+        }
+        return out;
+    }
+
+
+    GLT::area::packed pack(GLT::area::field& f, std::math::vec2<f64> origin, f32 half) {
+
+        mut GLT::area::packed out = default;
+        mut std::darray<usize> which = default;
+        for (usize down : 0..f.layers.length()) {
+            GLT::area::layer& l = f.layers[f.layers.length() - 1 - down];
+            f64 near = cast<f64>(half) + cast<f64>(l.shape.reach);
+            std::math::vec2<f64> off = l.shape.middle - origin;
+            if (l.grown > 0.0 && std::math::abs(off.x) < near && std::math::abs(off.y) < near && which.length() < GLT::area::most_packed) {
+                which.push(f.layers.length() - 1 - down);
+            }
+        }
+        usize count = which.length();
+        mut usize corner = 0;
+        for (usize i : 0..count) {
+            GLT::area::layer& l = f.layers[which[count - 1 - i]];
+            usize row = i * GLT::area::rows;
+            std::math::vec2 middle = (l.shape.middle - origin).to<f32>();
+            out.areas[row] = std::math::vec4::make(middle.x, middle.y, l.shape.radius, l.shape.reach);
+            out.areas[row + 1] = std::math::vec4::make(if (l.shape.filled) { 1.0 } else { 0.0 }, l.shape.width, l.shape.transition, GLT::area::strength_of(l));
+            out.areas[row + 2] = std::math::vec4::make(cast::round<f32>(corner), cast::round<f32>(l.shape.corners.length()), 0.0, 0.0);
+            for (std::math::vec2 c : l.shape.corners) {
+                std::math::vec4 two = out.area_corners[corner / 2];
+                out.area_corners[corner / 2] = if (corner % 2 == 0) { std::math::vec4::make(c.x, c.y, 0.0, 0.0) } else { std::math::vec4::make(two.x, two.y, c.x, c.y) };
+                corner += 1;
+            }
+            for (usize k : 0..4) {
+                out.areas[row + 3 + k] = std::math::vec4::make(l.values[k * 4], l.values[k * 4 + 1], l.values[k * 4 + 2], l.values[k * 4 + 3]);
+            }
+            for (usize half_row : 0..2) {
+                mut std::array<f32, 4> pairs = default;
+                for (usize j : half_row * 8..half_row * 8 + 8) {
+                    if (j >= count) { continue; }
+                    f32 share = std::math::round(GLT::area::agreement(f, l, f.layers[which[count - 1 - j]]) * 255.0);
+                    pairs[(j % 8) / 2] += share * if (j % 2 == 0) { 1.0 } else { 256.0 };
+                }
+                out.areas[row + 7 + half_row] = std::math::vec4::make(pairs[0], pairs[1], pairs[2], pairs[3]);
+            }
+        }
+        out.area_count = std::math::vec4::make(cast::round<f32>(count), 0.0, 0.0, 0.0);
+        return out;
+    }
+
+
+    std::static_str glsl() { return std::embed_text("../../material/area.glsl"); }
+
+
+    void draw(mut GLT::render::debug_batch& lines, GLT::area::shape& s, f32 height, std::math::vec4 color) {
+
+        std::math::vec4 faint = std::math::vec4::make(color.x, color.y, color.z, color.w * 0.4);
+        // the edge, and where the transition ends: outwards along the corners' own way out
+        mut std::darray<std::math::vec2> line = s.corners.clone();
+        if (line.is_empty()) {
+            for (u32 i : 0..64) {
+                std::math::radians turn = std::math::rad(cast::round<f32>(i) / 64.0 * 2.0 * std::math::pi);
+                line.push(std::math::vec2::make(std::math::cos(turn), std::math::sin(turn)) * s.radius);
+            }
+        }
+        usize count = line.length();
+        mut f32 area = 0.0;
+        for (usize i : 0..count) { area += line[i].x * line[(i + 1) % count].y - line[(i + 1) % count].x * line[i].y; }
+        f32 outwards = if (area >= 0.0) { 1.0 } else { -1.0 };
+        std::math::vec3 at = std::math::vec3::make(cast::round<f32>(s.middle.x), height, cast::round<f32>(s.middle.y));
+        std::array<f32, 4> off = [0.0 - s.width - s.transition, 0.0 - s.width, s.width, s.width + s.transition];
+        for (usize i : 0..count) {
+            std::math::vec2 a = line[i];
+            std::math::vec2 b = line[(i + 1) % count];
+            std::math::vec2 along_a = std::math::normalize_or_zero(b - line[(i + count - 1) % count]);
+            std::math::vec2 along_b = std::math::normalize_or_zero(line[(i + 2) % count] - a);
+            std::math::vec2 out_a = std::math::vec2::make(along_a.y, 0.0 - along_a.x) * outwards;
+            std::math::vec2 out_b = std::math::vec2::make(along_b.y, 0.0 - along_b.x) * outwards;
+            if (s.filled) {
+                GLT::render::debug_line(mut lines, at + std::math::vec3::make(a.x, 0.0, a.y), at + std::math::vec3::make(b.x, 0.0, b.y), color);
+                std::math::vec2 far_a = a + out_a * s.transition;
+                std::math::vec2 far_b = b + out_b * s.transition;
+                GLT::render::debug_line(mut lines, at + std::math::vec3::make(far_a.x, 0.0, far_a.y), at + std::math::vec3::make(far_b.x, 0.0, far_b.y), faint);
+            } else {
+                for (usize k : 0..4) {
+                    std::math::vec2 there_a = a + out_a * off[k];
+                    std::math::vec2 there_b = b + out_b * off[k];
+                    GLT::render::debug_line(mut lines, at + std::math::vec3::make(there_a.x, 0.0, there_a.y),
+                        at + std::math::vec3::make(there_b.x, 0.0, there_b.y), if (k == 1 || k == 2) { color } else { faint });
+                }
+            }
+        }
+    }
+
+}

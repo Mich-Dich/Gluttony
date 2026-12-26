@@ -463,6 +463,7 @@ namespace GLT::editor {
         made.set_indices(g.get_indices());
         made.set_submeshes(g.get_submeshes());
         made.set_detail(move detail);
+        made.set_materials(g.get_materials());
         return made.share();
     }
 

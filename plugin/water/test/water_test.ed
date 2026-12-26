@@ -10,6 +10,9 @@ import shore;
 import buoyancy;
 import wake;
 import follow;
+import places;
+import spindrift;
+import engine::world::area;
 import engine::render::follow;
 import engine::world::space;
 import engine::script::graph;
@@ -1029,7 +1032,7 @@ void material_values() {
     std::math::vec3<f64> center = std::math::vec3<f64>::make(1.0e6 + 10.5, -2.0, 4096.0 * 3.0 + 7.25);
     std::darray<GLT::render::parameter_override> values = water::material_values(o, s, center, water::clipmap::layout_for(o.size, o.detail, o.resolution), 100.0,
         std::math::vec3::unit_y(), std::math::vec3::make(4.0, 3.8, 3.4));
-    run_time check (values.length() == 12 + 8 + 22 + 16) else f"every parameter ({values.length()})";
+    run_time check (values.length() == 12 + 8 + 22 + 16 + 4) else f"every parameter ({values.length()})";
     run_time check (values[0].name.as_str() == "area") else "area first";
     match (values[0].value) {
         GLT::render::parameter_value::vector(area) => {
@@ -1092,6 +1095,70 @@ void volumes() {
     run_time check (GLT::render::under_water(v, std::math::vec3<f64>::make(50.0, -3.0, -20.0))) else "under the surface";
     run_time check (!GLT::render::under_water(v, std::math::vec3<f64>::make(50.0, 8.0, -20.0))) else "above it";
     run_time check (!GLT::render::under_water(v, std::math::vec3<f64>::make(500.0, -3.0, -20.0))) else "beside the square";
+}
+
+
+// A storm in a calm sea, by components: its waves are a storm's in the middle and the calm sea's outside, without a jump in
+// between or while it comes; the renderers' surface has it as the plugin's has, and the land's shelter counts for both
+void other_seas_in_places() {
+
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::render::register_components(mut world);
+    world.register_component<water::sea_area>();
+    std::ecs::entity storm = world.spawn(water::sea_area{ .edge = GLT::area::edge{ .radius = 300.0, .transition = 200.0 }, .blend = 10.0 },
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(1000.0, 0.0, 0.0)) });
+    mut water::sea_places places = default;
+    water::follow_areas(mut world, mut places, 0.1, false);
+    water::ocean o = water::with_preset(water::ocean{ .size = 4096.0 }, water::preset::calm_lagoon);
+    water::sea_form form = water::form_with(o, places);
+    run_time check (form.swell && form.breaker_height == 3.5) else "the calm sea has the storm's waves, without a height";
+    mut water::sea s = water::sea_of(o, form);
+    water::sea own = water::sea_of(o, form);
+    water::sea rough = water::sea_of(water::with_sea(o, water::as_values(world.get<water::sea_area>(storm))), form);
+    for (usize i : 0..s.waves.length()) { run_time check (s.waves[i].n == rough.waves[i].n && s.waves[i].start == rough.waves[i].start) else "one by one the same waves"; }
+    run_time check (rough.usual > s.usual * 6.0) else f"higher ones ({s.usual} m, {rough.usual} m)";
+    mut water::places_drawn kept = default;
+    std::math::vec3<f64> center = std::math::vec3<f64>::make(500.0, 0.0, 0.0);
+    s.places = water::places_of(places, mut kept, o, s, own, form, std::math::vec2<f64>::make(center.x, center.z), 2048.0);
+    run_time check (s.places.is_some() && kept.seas.length() == 1) else "one place";
+    GLT::render::water_volume v = water::volume_of(o, s, center, 21.0);
+    mut f64 highest = 0.0;
+    for (u32 i : 0..60) {
+        f64 x = 900.0 + cast::round<f64>(i) * 3.3;
+        f64 z = cast::round<f64>(i) * 2.1 - 60.0;
+        f64 there = water::sample(s, x, z, 21.0).height;
+        highest = highest.max(std::math::abs(there));
+        run_time check (std::math::abs(there - water::sample(rough, x, z, 21.0).height) < 1.0e-3) else "in the middle it is the storm's sea";
+        run_time check (std::math::abs(there - GLT::render::water_height(v, x, z)) < 0.01) else "for the renderers too";
+        run_time check (water::sample(s, x - 1000.0, z, 21.0).height == water::sample(own, x - 1000.0, z, 21.0).height) else "and outside the ocean's own";
+    }
+    run_time check (highest > 1.5) else f"high waves ({highest})";
+    // over the transition, a step at a time (the storm's steepest slopes are under one in one, a breaking crest a little more)
+    mut f64 before = water::sample(s, 450.0, 7.0, 21.0).height;
+    for (u32 i : 1..600) {
+        f64 x = 450.0 + cast::round<f64>(i) * 0.5;
+        f64 now = water::sample(s, x, 7.0, 21.0).height;
+        run_time check (std::math::abs(now - before) < 1.2) else f"no step at {x} ({before} to {now})";
+        run_time check (std::math::abs(now - GLT::render::water_height(v, x, 7.0)) < 0.02) else "both surfaces in the transition";
+        before = now;
+    }
+    // a second one that comes over it, calm: slowly, and what an outline reaches is in the texture
+    world.spawn(water::sea_area{ .preset = water::preset::calm_lagoon, .edge = GLT::area::edge{ .form = GLT::area::form::outline, .radius = 150.0, .transition = 50.0 }, .blend = 10.0 },
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(1000.0, 0.0, 0.0)) });
+    before = water::sample(s, 1000.0, 5.0, 21.0).height;
+    for (u32 i : 0..102) {
+        water::follow_areas(mut world, mut places, 0.1, true && i == 0);
+        s.places = water::places_of(places, mut kept, o, s, own, form, std::math::vec2<f64>::make(center.x, center.z), 2048.0);
+        f64 now = water::sample(s, 1000.0, 5.0, 21.0).height;
+        run_time check (i == 0 || std::math::abs(now - before) < 0.5) else f"no jump while it comes ({before} to {now})";
+        before = now;
+    }
+    run_time check (std::math::abs(before - water::sample(own, 1000.0, 5.0, 21.0).height) < 0.05) else "calm in the storm's eye";
+    std::shared_ptr<GLT::render::water_places> both = s.places.clone().expect("two places");
+    run_time check (water::draw_outlines(mut kept, *both)) else "an outline is drawn";
+    run_time check (!water::draw_outlines(mut kept, *both)) else "once";
+    usize middle = (cast<usize>(water::places_texels) / 2 * cast<usize>(water::places_texels) + cast<usize>(water::places_texels) / 2) * 4;
+    run_time check (kept.texels[middle + 1] == 255 && kept.texels[1] == 0) else "all of it in the middle, none in a corner";
 }
 
 
@@ -1235,6 +1302,10 @@ void code() {
         std::println(f"{p.file.as_str()}:{p.line}: {p.message.as_str()}");
     }
     run_time check (!broken) else "the water material compiles";
+    library.add_material(water::spindrift_name, GLT::render::parse_material(water::spindrift_text(std::embed_text("../shader/water.material")).as_str()).expect("it reads"));
+    for (GLT::render::source_problem& p : library.problems(water::spindrift_name)) { std::println(f"{p.file.as_str()}:{p.line}: {p.message.as_str()}"); }
+    run_time check (!(*library.find(water::spindrift_name)).broken()) else "the spray's compiles, with the water's waves";
+    run_time check (water::spray_of(9.0) == 0.0 && water::spray_of(30.0) == 1.0) else "spray in a gale only";
 }
 
 
@@ -1464,7 +1535,7 @@ void a_graph_places_the_square() {
 
     mut GLT::inspect::registry inspectors = GLT::inspect::registry::make();
     GLT::inspect::register_component<water::stir::area>(mut inspectors);
-    std::graph::library library = GLT::script::script_library_of(inspectors);
+    std::graph::library library = GLT::script::script_library_of(inspectors, std::filesystem::path{});
     std::str text = "// The nodes of Storm Keeper's player graph that place its square of stirred water\nscript {\n}\nparameter water_step {\n    type = i64;\n    value = 8;\n}\nparameter water_behind {\n    type = f32;\n    value = 0;\n}\nnode 70 on_update at (60, 2040) {\n}\nnode 71 find_child_with at (360, 2300) {\n    component = \"Stirred water area\";\n}\nnode 72 branch at (360, 2040) {\n}\nnode 73 get_component at (660, 2300) {\n    component = \"Stirred water area\";\n}\nnode 74 get_global_location at (660, 2220) {\n}\nnode 77 get_axes at (660, 2140) {\n}\nnode 75 formula at (960, 2200) {\n    formula = round(($a - $c * $water_behind) / ($b * $water_step)) * ($b * $water_step);\n}\nnode 76 set_global_location at (960, 2040) {\n}\nstep 70 -> 72;\nstep 72 -> 76;\nlink 71.1 -> 72.0;\nlink 71 -> 73.0;\nlink 74 -> 75.0;\nlink 73.2 -> 75.1;\nlink 77 -> 75.2;\nlink 71 -> 76.0;\nlink 75 -> 76.location;\n";
     std::graph::document document = std::graph::read_document(text).expect("the graph reads");
     std::darray<std::graph::finding> findings = std::graph::check(document, library);
@@ -1972,6 +2043,7 @@ i32 main() {
     sea_runs_up_land();
     presets_and_look();
     volumes();
+    other_seas_in_places();
     breakers();
     wakes();
     code();

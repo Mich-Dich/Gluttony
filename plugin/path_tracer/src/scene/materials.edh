@@ -31,11 +31,18 @@ namespace path_tracer {
         GLT::render::material_reports&                              reports;
         std::shared_ptr<GLT::render::material_instance>             fallback;
         u64                                                         frame = 0;
+        f32                                                         focal = 1.0;        // the camera projection's height (level_shown)
+        f32                                                         smallest = 0.0;     // what is smaller on the screen isn't traced
+        bool                                                        lighting = false;   // another renderer's lighting (the contract's LIGHTING_RAY)
     }
 
     // STATIC VARIABLES ================================================================================================
 
     // FUNCTION DECLARATION ============================================================================================
+
+    // The table index of the texture a render feature published as `name`, taken into the table when it isn't there yet (none: no
+    // feature did)
+    std::option<u32> published_index(mut path_tracer::render_state& s, std::str name);
 
     // A shader of the renderer that runs no material (ray generation, miss, metering, finishing), compiled: the header,
     // s.device_defines, the contract and common.glsl when `traced`, then `body`

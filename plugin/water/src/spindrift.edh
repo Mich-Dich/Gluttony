@@ -1,0 +1,35 @@
+import std;
+import engine::render::material;
+import ocean;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The spray a strong wind blows off the crests: one mesh of quads around the camera that shader/spindrift.glsl lets fly from the
+// wave tips. It costs nothing until the wind that makes some sea's waves is a gale
+
+namespace water {
+
+    // CONSTANTS =======================================================================================================
+
+    compile_time std::static_str spindrift_name = "water:spindrift";
+
+    // COMPONENTS ======================================================================================================
+
+    // Marks the entity that shows it (GLT::prefab::made_at_run_time)
+    @std::ecs::persist{ .name = "water.spindrift_shown" }
+    struct spindrift_shown { }
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // How much spray a wind of `speed` m/s takes off the crests: none under a near gale, all of it in a storm
+    f32 spray_of(f32 speed);
+
+    // The material's text: `surface` is water.material's, whose parameters and waves it has
+    std::string spindrift_text(std::str surface);
+
+    // Shows the spray of the sea whose material has `values` (none: of no sea) around `eye`, or hides it
+    void show_spindrift(mut std::ecs::world& world, std::option<std::darray<GLT::render::parameter_override>> values, std::math::vec3 eye);
+
+}

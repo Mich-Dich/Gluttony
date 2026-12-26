@@ -1,0 +1,319 @@
+import std;
+import engine::render::material;
+import engine::render::scene;
+import engine::render::water;
+import engine::world::area;
+import engine::world::space;
+import ocean;
+import spindrift;
+
+
+
+@std::optimize{ .level = std::build::optimization::speed };
+
+
+
+namespace water {
+
+    // CONSTANTS =======================================================================================================
+
+    private compile_time std::static_str edges_layer = "sea areas";
+
+    // So many seas are kept for areas' values (each is made once, however long its area takes to come)
+    private compile_time usize most_seas = 12;
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The sea of the numbers `values` in the ocean `o`, made when it isn't known yet
+    private usize known_sea(mut water::places_drawn& kept, water::ocean& o, std::array<f32, 16>& values, water::sea_form form) {
+
+        water::ocean there = water::with_sea(o, values);
+        for (usize i : 0..kept.seas.length()) {
+            if (water::same_waves(kept.seas[i].0, there) && kept.seas[i].0.breaker_height == there.breaker_height &&
+                (kept.seas[i].1.swell_waves > 0) == form.swell && kept.seas[i].1.breakers.is_empty() == (form.breaker_height <= 0.0)) { return i; }
+        }
+        if (kept.seas.length() >= water::most_seas) { kept.seas.remove(0); }
+        water::sea made = water::sea_of(there, form);
+        kept.seas.push((there, move made));
+        return kept.seas.length() - 1;
+    }
+
+
+    // An outline as a number, to tell it from another
+    private u64 outline_key(GLT::area::shape& s) {
+
+        mut u64 key = 1469598103934665603;
+        std::array<f32, 4> numbers = [s.width, s.transition, s.reach, if (s.filled) { 1.0 } else { 0.0 }];
+        for (f32 n : numbers) { key = std::stable_hash::step(key, cast<u64>(unsafe { cast::reinterpret<u32>(n) })); }
+        for (std::math::vec2 c : s.corners) {
+            key = std::stable_hash::step(key, cast<u64>(unsafe { cast::reinterpret<u32>(c.x) }));
+            key = std::stable_hash::step(key, cast<u64>(unsafe { cast::reinterpret<u32>(c.y) }));
+        }
+        return key | 1;
+    }
+
+
+    private void give(mut std::darray<GLT::render::parameter_override>& values, std::string name, std::math::vec4 v) {
+
+        values.push(GLT::render::parameter_override{ .name = move name, .value = GLT::render::parameter_value::vector(v) });
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::array<f32, 16> as_values(water::sea_area& a) {
+
+        mut std::array<f32, 16> out = default;
+        out[0] = a.wind_speed.max(0.0);
+        out[1] = std::math::log(a.fetch.max(0.1));
+        out[2] = a.choppiness.clamp(0.0, 1.0);
+        out[3] = a.swell_height.max(0.0);
+        out[4] = a.breaking.clamp(0.0, 1.0);
+        out[5] = a.breaker_height.max(0.0);
+        out[6] = a.foam.clamp(0.0, 1.0);
+        out[7] = a.foam_start.clamp(0.0, 1.0);
+        out[8] = a.roughness.clamp(0.02, 1.0);
+        return out;
+    }
+
+
+    std::array<f32, 16> value_spans() {
+
+        return [30.0, 6.0, 1.0, 5.0, 1.0, 5.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    }
+
+
+    water::ocean with_sea(water::ocean o, std::array<f32, 16>& values) {
+
+        mut water::ocean out = o;
+        out.wind_speed = values[0];
+        out.fetch = std::math::exp(values[1]);
+        out.choppiness = values[2];
+        out.swell_height = values[3];
+        out.breaking = values[4];
+        out.breaker_height = values[5];
+        out.foam = values[6];
+        out.foam_start = values[7];
+        out.roughness = values[8];
+        return out;
+    }
+
+
+    water::sea_area settled(water::sea_area a, water::preset before) {
+
+        if (a.preset == water::preset::custom) { return a; }
+        water::ocean ready = water::with_preset(water::ocean{}, a.preset);
+        mut water::sea_area out = a;
+        out.wind_speed = ready.wind_speed;
+        out.fetch = ready.fetch;
+        out.choppiness = ready.choppiness;
+        out.swell_height = ready.swell_height;
+        out.breaking = ready.breaking;
+        out.breaker_height = ready.breaker_height;
+        out.foam = ready.foam;
+        out.foam_start = ready.foam_start;
+        out.roughness = ready.roughness;
+        std::array<f32, 16> has = water::as_values(a);
+        std::array<f32, 16> should = water::as_values(out);
+        mut bool same = true;
+        for (usize i : 0..16) { if (has[i] != should[i]) { same = false; } }
+        if (same || a.preset != before) { return out; }
+        mut water::sea_area own = a;
+        own.preset = water::preset::custom;
+        return own;
+    }
+
+
+    void follow_areas(mut std::ecs::world& world, mut water::sea_places& p, f32 seconds, bool edited) {
+
+        mut std::darray<std::ecs::entity> list = default;
+        world.each([mut &list](std::ecs::entity e, water::sea_area& a) { list.push(e); });
+        if (list.is_empty() && p.areas.layers.is_empty()) {
+            p.areas.begun = true;
+            return;
+        }
+        mut std::darray<(std::ecs::entity, water::preset)> presets = default;
+        mut std::darray<GLT::area::asked> asks = default;
+        p.areas.spans = water::value_spans();
+        for (std::ecs::entity e : list) {
+            mut water::preset before = water::preset::custom;
+            for ((std::ecs::entity, water::preset)& known : p.presets) {
+                if (known.0 == e) { before = known.1; }
+            }
+            water::sea_area asked = world.get<water::sea_area>(e);
+            water::sea_area a = water::settled(asked, before);
+            std::array<f32, 16> values = water::as_values(a);
+            std::array<f32, 16> had = water::as_values(asked);
+            mut bool same = a.preset == asked.preset;
+            for (usize i : 0..16) { if (values[i] != had[i]) { same = false; } }
+            if (!same) { world.get_mut<water::sea_area>(e) = a; }
+            presets.push((e, a.preset));
+            if (edited && a.edge.form == GLT::area::form::outline) { GLT::area::add_points(mut world, e, a.edge.radius); }
+            asks.push(GLT::area::asked{
+                .place = e,
+                .shape = GLT::area::shape_of(mut world, e, a.edge),
+                .values = values,
+                .seconds = if (edited) { a.blend.min(1.0) } else { a.blend },
+                .on = a.active,
+                .changed = a.changed
+            });
+        }
+        p.presets = move presets;
+        for ((std::ecs::entity, u64) noted : GLT::area::follow(mut p.areas, move asks, seconds, false)) {
+            world.get_mut<water::sea_area>(noted.0).changed = noted.1;
+        }
+    }
+
+
+    water::sea_form form_with(water::ocean& o, water::sea_places& p) {
+
+        mut water::sea_form form = water::form_of(o);
+        // (an area that is switched off counts too: the ocean's waves stay the same when it is switched on)
+        for (GLT::area::asked& a : p.areas.known) {
+            form.swell = form.swell || a.values[3] > 0.0;
+            if (a.values[4] > 0.0) { form.breaker_height = form.breaker_height.max(a.values[5]); }
+        }
+        for (GLT::area::layer& l : p.areas.layers) {
+            form.swell = form.swell || l.values[3] > 0.0;
+            if (l.values[4] > 0.0) { form.breaker_height = form.breaker_height.max(l.values[5]); }
+        }
+        return form;
+    }
+
+
+    std::option<std::shared_ptr<GLT::render::water_places>> places_of(water::sea_places& p, mut water::places_drawn& kept, water::ocean& o,
+        water::sea& now, water::sea& wanted, water::sea_form form, std::math::vec2<f64> center, f64 half) {
+
+        // the last changed ones that reach the ocean
+        mut std::darray<usize> which = default;
+        for (usize down : 0..p.areas.layers.length()) {
+            GLT::area::layer& l = p.areas.layers[p.areas.layers.length() - 1 - down];
+            f64 near = half + cast<f64>(l.shape.reach);
+            if (l.grown > 0.0 && std::math::abs(l.shape.middle.x - center.x) < near && std::math::abs(l.shape.middle.y - center.y) < near &&
+                which.length() < GLT::render::most_places) { which.push(p.areas.layers.length() - 1 - down); }
+        }
+        if (which.is_empty()) { return std::none; }
+        mut f32 own_ripples = 0.0;
+        for (water::wave& w : now.ripples) { own_ripples += w.amplitude; }
+        mut GLT::render::water_places out = GLT::render::water_places{ .usual = now.usual, .room = water::shore_room };
+        usize count = which.length();
+        for (usize i : 0..count) {
+            GLT::area::layer& l = p.areas.layers[which[count - 1 - i]];
+            usize sea = water::known_sea(mut kept, o, l.values, form);
+            water::sea& there = kept.seas[sea].1;
+            mut GLT::render::water_place place = GLT::render::water_place{ .shape = l.shape.clone(), .strength = GLT::area::strength_of(l),
+                .chop = there.chop, .breaking = there.breaking, .usual = there.usual };
+            for (usize k : 0..now.waves.length().min(there.waves.length())) {
+                // (a wave of the ocean that sinks to turn with the wind sinks here too)
+                f32 full = wanted.waves[k].amplitude;
+                f32 up = if (full > 1.0e-4) { (now.waves[k].amplitude / full).clamp(0.0, 1.0) } else { 1.0 };
+                place.heights.push(there.waves[k].amplitude * up);
+            }
+            mut f32 ripples = 0.0;
+            for (water::wave& w : there.ripples) { ripples += w.amplitude; }
+            place.ripples = ripples / own_ripples.max(1.0e-6);
+            for (usize j : i + 1..count) { place.agrees[j] = GLT::area::agreement(p.areas, l, p.areas.layers[which[count - 1 - j]]); }
+            kept.looks[i] = std::math::vec4::make(l.values[6], l.values[7], l.values[8], l.values[2]);
+            kept.winds[i] = l.values[0];
+            out.list.push(move place);
+        }
+        return std::some(std::shared_ptr<GLT::render::water_places>::make(move out));
+    }
+
+
+    bool draw_outlines(mut water::places_drawn& kept, GLT::render::water_places& places) {
+
+        mut bool drawn = false;
+        usize side = cast<usize>(water::places_texels);
+        for (usize i : 0..places.list.length().min(GLT::render::most_places)) {
+            GLT::area::shape& s = places.list[i].shape;
+            if (s.corners.is_empty()) { continue; }
+            u64 key = water::outline_key(s);
+            if (kept.outlines[i] == key) { continue; }
+            // (its number only: one that moves to another channel has its texels there already)
+            mut std::option<usize> had = std::none;
+            for (usize other : 0..kept.outlines.length()) { if (kept.outlines[other] == key) { had = std::some(other); } }
+            if (kept.texels.is_empty()) { kept.texels.resize(side * side * 4, 0); }
+            match (had) {
+                std::some(other) => { for (usize t : 0..side * side) { kept.texels[t * 4 + i] = kept.texels[t * 4 + other]; } },
+                std::none => {
+                    f64 step = 2.0 * cast<f64>(s.reach) / cast::round<f64>(side);
+                    for (usize z : 0..side) {
+                        for (usize x : 0..side) {
+                            std::math::vec2<f64> at = s.middle + std::math::vec2<f64>::make((cast::round<f64>(x) + 0.5) * step - cast<f64>(s.reach),
+                                (cast::round<f64>(z) + 0.5) * step - cast<f64>(s.reach));
+                            kept.texels[(z * side + x) * 4 + i] = cast::saturate<u8>(std::math::round(GLT::area::share_at(s, at) * 255.0));
+                        }
+                    }
+                },
+            }
+            kept.outlines[i] = key;
+            drawn = true;
+        }
+        return drawn;
+    }
+
+
+    void add_place_values(mut std::darray<GLT::render::parameter_override>& values, GLT::render::water_places& places, water::places_drawn& kept,
+        std::str texture) {
+
+        usize count = places.list.length().min(GLT::render::most_places);
+        usize waves = places.list[0].heights.length();
+        for (usize i : 0..count) {
+            GLT::render::water_place& p = places.list[i];
+            std::math::vec2<f64> tile = std::math::vec2<f64>::make(std::math::floor(p.shape.middle.x / water::tile), std::math::floor(p.shape.middle.y / water::tile));
+            std::math::vec2 inside = (p.shape.middle - tile * water::tile).to<f32>();
+            mut f32 heights = 0.0;
+            for (f32 h : p.heights) { heights += h; }
+            water::give(mut values, std::format(f"place_{i}_at"), std::math::vec4::make(inside.x, inside.y, if (p.shape.corners.is_empty()) { p.shape.radius } else { -1.0 }, p.shape.reach));
+            water::give(mut values, std::format(f"place_{i}_edge"), std::math::vec4::make(cast::round<f32>(tile.x), cast::round<f32>(tile.y),
+                if (p.shape.filled) { -1.0 } else { p.shape.width }, p.shape.transition));
+            water::give(mut values, std::format(f"place_{i}_sea"), std::math::vec4::make(p.strength, p.chop, p.breaking, p.usual));
+            water::give(mut values, std::format(f"place_{i}_look"), kept.looks[i]);
+            water::give(mut values, std::format(f"place_{i}_more"), std::math::vec4::make(p.ripples, heights, water::spray_of(kept.winds[i]), 0.0));
+            water::give(mut values, std::format(f"place_{i}_agrees"), std::math::vec4::make(p.agrees[0], p.agrees[1], p.agrees[2], p.agrees[3]));
+        }
+        for (usize k : 0..waves) {
+            mut std::array<f32, 4> of = default;
+            for (usize i : 0..count) { of[i] = places.list[i].heights[k]; }
+            water::give(mut values, std::format(f"wave_places_{k}"), std::math::vec4::make(of[0], of[1], of[2], of[3]));
+        }
+        water::give(mut values, std::string::from("places"), std::math::vec4::make(cast::round<f32>(count), 0.0, 0.0, 0.0));
+        values.push(GLT::render::parameter_override{ .name = std::string::from("place_outlines"),
+            .value = GLT::render::parameter_value::texture(std::string::from(texture)) });
+    }
+
+
+    void draw_edges(mut std::ecs::world& world, bool edited) {
+
+        mut std::darray<GLT::render::debug_batch> batches = default;
+        if (edited) {
+            mut std::darray<std::ecs::entity> list = default;
+            world.each([mut &list](std::ecs::entity e, water::sea_area& a) { if (a.show_edge) { list.push(e); } });
+            if (!list.is_empty()) {
+                mut GLT::render::debug_batch lines = GLT::render::debug_batch{ .on_top = true };
+                for (std::ecs::entity e : list) {
+                    water::sea_area a = world.get<water::sea_area>(e);
+                    f64 height = match (world.find<GLT::render::transform>(e)) {
+                        std::some(t) => GLT::world::frame_of(world, e).to_world(t.world.c3).at.y,
+                        std::none => 0.0,
+                    };
+                    std::math::vec4 color = if (a.active) { std::math::vec4::make(0.2, 1.0, 0.75, 0.95) } else { std::math::vec4::make(0.6, 0.6, 0.6, 0.6) };
+                    GLT::area::draw(mut lines, GLT::area::shape_of(mut world, e, a.edge), cast::round<f32>(height), color);
+                }
+                batches.push(move lines);
+            }
+        }
+        if (batches.is_empty()) {
+            // (nothing to draw: the layer is only touched when it has something)
+            mut bool drawn = false;
+            if (world.has_resource<GLT::render::debug_draw>()) {
+                for (GLT::render::debug_layer& l : world.resource<GLT::render::debug_draw>().layers) {
+                    if (l.name.as_str() == water::edges_layer && !l.batches.is_empty()) { drawn = true; }
+                }
+            }
+            if (!drawn) { return; }
+        }
+        GLT::render::set_debug_layer(mut world, water::edges_layer, move batches);
+    }
+
+}

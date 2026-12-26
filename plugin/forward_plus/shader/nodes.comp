@@ -28,10 +28,12 @@ void main() {
         return;
     }
     if (n.leaf != 0u) {
-        for (uint first = 0u; first < n.count; first += 64u) {
+        // (no group is that big: a count that is, is no count, and would keep the GPU here until the driver gives it up)
+        uint clusters = min(n.count, 1u << 16u);
+        for (uint first = 0u; first < clusters; first += 64u) {
             uint at = atomicAdd(pc.hierarchy.work_dispatch.x, 1u);
             if (at < pc.hierarchy.work_capacity) {
-                pc.work.items[at] = cluster_work(entry.x, n.first - r.debug_base + first, min(64u, n.count - first), 0u);
+                pc.work.items[at] = cluster_work(entry.x, n.first - r.debug_base + first, min(64u, clusters - first), 0u);
             } else {
                 atomicAdd(pc.hierarchy.overflow, 1u);
             }
@@ -40,10 +42,11 @@ void main() {
     }
     uint next = depth + 1u;
     if (next >= 16u) {
-        atomicAdd(pc.hierarchy.overflow, n.count);
+        atomicAdd(pc.hierarchy.overflow, 1u);
         return;
     }
-    for (uint k = 0u; k < n.count; k++) {
+    uint children = min(n.count, 1u << 10u);
+    for (uint k = 0u; k < children; k++) {
         uint at = atomicAdd(pc.hierarchy.dispatch[next].w, 1u);
         if (at < pc.hierarchy.segments[next].y) {
             pc.hierarchy.entries[pc.hierarchy.segments[next].x + at] = uvec2(entry.x, n.first + k);

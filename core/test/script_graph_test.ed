@@ -35,7 +35,7 @@ i32 main() {
     GLT::inspect::register_component<GLT::procmesh::procedural_mesh>(mut inspectors);
     GLT::inspect::register_component<GLT::physics::rigid_body>(mut inspectors);
     GLT::inspect::register_component<GLT::render::camera_boom>(mut inspectors);
-    std::graph::library lib = GLT::script::script_library_of(inspectors);
+    std::graph::library lib = GLT::script::script_library_of(inspectors, std::filesystem::path{});
     std::darray<std::graph::finding> found = std::graph::check(doc, lib);
     for (std::graph::finding& f : found) { std::println(f"finding at {f.node}: {f.message.as_str()}"); }
     run_time check (found.is_empty()) else "a good script graph has no findings";
@@ -125,7 +125,7 @@ i32 main() {
     GLT::script::run_script_graphs(mut world, folder.clone(), no_code, 0.016, true);
     run_time check (world.resource<GLT::script::graph_files>().runs.get(pair).expect("its runs").length() == 1) else "a switched off graph stops";
 
-    std::graph::library script_lib = GLT::script::script_library_of(inspectors);
+    std::graph::library script_lib = GLT::script::script_library_of(inspectors, std::filesystem::path{});
     run_time check (script_lib.parts_of("vec3<f32>").length() == 3 && script_lib.parts_of("f32").is_empty()) else "a vector's parts";
 
     // what set_procedural_mesh takes: a graph recipe's parameters, an Edax recipe's values while its code isn't loaded

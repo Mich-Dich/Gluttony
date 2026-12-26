@@ -18,6 +18,9 @@
 // that curls over, and it crashes into white water that stays behind for a while (breaker_at, breaker_shift; core's
 // GLT::render::breaker_at is the same life on the CPU, so what floats rides the leaning crest).
 //
+// In places the sea can be another one (place_*: a storm's around an island, src/places): the same waves with other heights,
+// foam and lean, mixed over the place's transition (sea_here; core's GLT::render::places_over mixes the same way on the CPU).
+//
 // A boat's wake comes from the plugin too (water::wake): where its bow was (wake_trail_*: the V of waves it leaves, the
 // churned water between them, the pile of water at the bow) and the water its propeller threw back (wake_wash_*: foam
 // that boils and spreads).
@@ -41,7 +44,7 @@ parameters {
     color   glow_color = (0.0, 0.30, 0.24, 1)           { group = "Look"; description = "Light through thin water: crests with the sun behind them"; }
     color   sky_horizon = (0.36, 0.52, 0.78, 1)         { group = "Look"; description = "What the water reflects towards the horizon"; }
     color   sky_zenith = (0.16, 0.34, 0.72, 1)          { group = "Look"; description = "What the water reflects overhead"; }
-    vec4    look = (0.35, 0.08, 0.6, 0)                 { group = "Look"; description = "Glow, roughness, foam"; }
+    vec4    look = (0.35, 0.08, 0.6, 22)                { group = "Look"; description = "Glow, roughness, foam, from which wave on they come the longest first (set by the plugin)"; }
     vec4    absorption = (0.40, 0.075, 0.055, 0)        { group = "Look"; description = "Light taken per meter (rgb)"; }
     vec4    sun = (0.3, 0.6, 0.7, 4)                    { group = "Light (set by the plugin)"; description = "Towards the sun (xyz), its intensity"; }
     color   sun_color = (1, 0.95, 0.85, 1)              { group = "Light (set by the plugin)"; }
@@ -148,72 +151,196 @@ parameters {
     vec4    ripple_13 = (0, 0, 0, 0)              { group = "Waves (set by the plugin)"; }
     vec4    ripple_14 = (0, 0, 0, 0)              { group = "Waves (set by the plugin)"; }
     vec4    ripple_15 = (0, 0, 0, 0)              { group = "Waves (set by the plugin)"; }
+    vec4    ripple_rest_0 = (0, 0, 0, 0)          { group = "Waves (set by the plugin)"; description = "How steep ripples 0 to 3 and those after each are, squared and added up"; }
+    vec4    ripple_rest_1 = (0, 0, 0, 0)          { group = "Waves (set by the plugin)"; description = "How steep ripples 4 to 7 and those after each are, squared and added up"; }
+    vec4    ripple_rest_2 = (0, 0, 0, 0)          { group = "Waves (set by the plugin)"; description = "How steep ripples 8 to 11 and those after each are, squared and added up"; }
+    vec4    ripple_rest_3 = (0, 0, 0, 0)          { group = "Waves (set by the plugin)"; description = "How steep ripples 12 to 15 and those after each are, squared and added up"; }
+    vec4    spray = (0, 0, 0, 0)                        { group = "Placement (set by the plugin)"; description = "How much spray the wind takes off the crests (0 to 1), how fast it blows (m/s)"; }
+    vec4    places = (0, 0, 0, 0)                       { group = "Other seas in places (set by the plugin)"; description = "In how many places the sea is another one"; }
+    texture place_outlines = "engine:grey"             { group = "Other seas in places (set by the plugin)"; usage = linear; wrap = clamp; description = "For places with an outline (a channel each): how much of the place is where, over the square it reaches"; }
+    vec4    place_0_at = (0, 0, 0, 0)                 { group = "Other seas in places (set by the plugin)"; description = "The place's middle (x, z) in its tile, its radius (m; under 0: it has an outline), how far it reaches (m)"; }
+    vec4    place_0_edge = (0, 0, -1, 1)              { group = "Other seas in places (set by the plugin)"; description = "The middle's tiles (x, z), how far a ring goes to either side (m; under 0: it is filled), its transition (m)"; }
+    vec4    place_0_sea = (0, 0, 0, 0)                { group = "Other seas in places (set by the plugin)"; description = "How much of it is there now, how far its crests lean, the share of its breakers that break, how high its waves usually stand (m)"; }
+    vec4    place_0_look = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; description = "Its foam, where that starts, its roughness, its choppiness"; }
+    vec4    place_0_more = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; description = "Its ripples (times the ocean's), its waves' heights added up, how much spray the wind takes off its crests"; }
+    vec4    place_0_agrees = (0, 0, 0, 0)             { group = "Other seas in places (set by the plugin)"; description = "How much of it is one with each of the places after it"; }
+    vec4    place_1_at = (0, 0, 0, 0)                 { group = "Other seas in places (set by the plugin)"; description = "The place's middle (x, z) in its tile, its radius (m; under 0: it has an outline), how far it reaches (m)"; }
+    vec4    place_1_edge = (0, 0, -1, 1)              { group = "Other seas in places (set by the plugin)"; description = "The middle's tiles (x, z), how far a ring goes to either side (m; under 0: it is filled), its transition (m)"; }
+    vec4    place_1_sea = (0, 0, 0, 0)                { group = "Other seas in places (set by the plugin)"; description = "How much of it is there now, how far its crests lean, the share of its breakers that break, how high its waves usually stand (m)"; }
+    vec4    place_1_look = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; description = "Its foam, where that starts, its roughness, its choppiness"; }
+    vec4    place_1_more = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; description = "Its ripples (times the ocean's), its waves' heights added up, how much spray the wind takes off its crests"; }
+    vec4    place_1_agrees = (0, 0, 0, 0)             { group = "Other seas in places (set by the plugin)"; description = "How much of it is one with each of the places after it"; }
+    vec4    place_2_at = (0, 0, 0, 0)                 { group = "Other seas in places (set by the plugin)"; description = "The place's middle (x, z) in its tile, its radius (m; under 0: it has an outline), how far it reaches (m)"; }
+    vec4    place_2_edge = (0, 0, -1, 1)              { group = "Other seas in places (set by the plugin)"; description = "The middle's tiles (x, z), how far a ring goes to either side (m; under 0: it is filled), its transition (m)"; }
+    vec4    place_2_sea = (0, 0, 0, 0)                { group = "Other seas in places (set by the plugin)"; description = "How much of it is there now, how far its crests lean, the share of its breakers that break, how high its waves usually stand (m)"; }
+    vec4    place_2_look = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; description = "Its foam, where that starts, its roughness, its choppiness"; }
+    vec4    place_2_more = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; description = "Its ripples (times the ocean's), its waves' heights added up, how much spray the wind takes off its crests"; }
+    vec4    place_2_agrees = (0, 0, 0, 0)             { group = "Other seas in places (set by the plugin)"; description = "How much of it is one with each of the places after it"; }
+    vec4    place_3_at = (0, 0, 0, 0)                 { group = "Other seas in places (set by the plugin)"; description = "The place's middle (x, z) in its tile, its radius (m; under 0: it has an outline), how far it reaches (m)"; }
+    vec4    place_3_edge = (0, 0, -1, 1)              { group = "Other seas in places (set by the plugin)"; description = "The middle's tiles (x, z), how far a ring goes to either side (m; under 0: it is filled), its transition (m)"; }
+    vec4    place_3_sea = (0, 0, 0, 0)                { group = "Other seas in places (set by the plugin)"; description = "How much of it is there now, how far its crests lean, the share of its breakers that break, how high its waves usually stand (m)"; }
+    vec4    place_3_look = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; description = "Its foam, where that starts, its roughness, its choppiness"; }
+    vec4    place_3_more = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; description = "Its ripples (times the ocean's), its waves' heights added up, how much spray the wind takes off its crests"; }
+    vec4    place_3_agrees = (0, 0, 0, 0)             { group = "Other seas in places (set by the plugin)"; description = "How much of it is one with each of the places after it"; }
+    vec4    wave_places_0 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_1 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_2 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_3 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_4 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_5 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_6 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_7 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_8 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_9 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_10 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_11 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_12 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_13 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_14 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_15 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_16 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_17 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_18 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_19 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_20 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
+    vec4    wave_places_21 = (0, 0, 0, 0)               { group = "Other seas in places (set by the plugin)"; }
 }
 
 const int WAVES = 22;
 const int RIPPLES = 16;
 const int BREAKERS = 2;
+const int BREAKER_VECTORS = 3;                      // the parameters of a breaker train, and of a place with another sea
+const int PLACE_VECTORS = 6;
 const int TRAIL = 12;
 const int WASH = 12;
 const float TAU = 6.28318530718;
 const float WAVE_UNIT = TAU / WORLD_TILE;           // a wave number of 1: one wave across a tile
 
-// The waves, each with what the shore leaves of it (`shares`: of the swell, the first ones, and of the others; shore_at)
-void load_waves(out vec4 w[WAVES], vec2 shares) {
-    w = vec4[WAVES](
-        params.wave_0, params.wave_1, params.wave_2, params.wave_3,
-        params.wave_4, params.wave_5, params.wave_6, params.wave_7,
-        params.wave_8, params.wave_9, params.wave_10, params.wave_11,
-        params.wave_12, params.wave_13, params.wave_14, params.wave_15,
-        params.wave_16, params.wave_17, params.wave_18, params.wave_19,
-        params.wave_20, params.wave_21);
-    int swell_waves = int(params.shore_shape.y + 0.5);
-    for (int i = 0; i < WAVES; i++) {
-        w[i].z *= i < swell_waves ? shares.x : shares.y;
+// The sea at the place that is worked out: the ocean's own, or what the places make of it there. sea_here sets them, before
+// anything else is asked
+float sea_open;                 // how much of the ocean's own sea is there
+vec4  sea_places;               // and of each place's
+float sea_heights;              // the waves' heights added up (m)
+float sea_usual;                // how high they usually stand (m)
+float sea_chop;                 // how far crests lean
+float sea_choppiness;
+float sea_ripples;              // times the ripples
+float sea_breaking;             // the share of the breakers' lobes that break, of the places' part
+float sea_foam;
+float sea_foam_start;
+float sea_roughness;
+float sea_spray;                // how much spray the wind takes off the crests
+float sea_age = 0.0;            // the waves are asked for as they were that many seconds ago (the spray's: when it left)
+
+// How much of a place's area is at `at` (camera relative), channel `which` of the outlines being its own
+float place_share(vec4 place, vec4 edge, vec2 at, vec3 camera, vec3 camera_tile, int which) {
+    vec2 off = at + (camera.xz - place.xy) + (camera_tile.xz - edge.xy) * WORLD_TILE;
+    if (dot(off, off) >= place.w * place.w) {
+        return 0.0;
     }
+    if (place.z < 0.0) {
+        return sample_texture_level(params.place_outlines, off / (2.0 * place.w) + 0.5, 0.0)[which];
+    }
+    float away = length(off) - place.z;
+    if (edge.z >= 0.0) {
+        away = abs(away) - edge.z;
+    }
+    return 1.0 - smoothstep(0.0, max(edge.w, 0.01), away);
 }
 
-void load_ripples(out vec4 w[RIPPLES]) {
-    w = vec4[RIPPLES](
-        params.ripple_0, params.ripple_1, params.ripple_2, params.ripple_3,
-        params.ripple_4, params.ripple_5, params.ripple_6, params.ripple_7,
-        params.ripple_8, params.ripple_9, params.ripple_10, params.ripple_11,
-        params.ripple_12, params.ripple_13, params.ripple_14, params.ripple_15);
-}
-
-void load_trail(out vec4 t[TRAIL]) {
-    t = vec4[TRAIL](
-        params.wake_trail_0, params.wake_trail_1, params.wake_trail_2, params.wake_trail_3,
-        params.wake_trail_4, params.wake_trail_5, params.wake_trail_6, params.wake_trail_7,
-        params.wake_trail_8, params.wake_trail_9, params.wake_trail_10, params.wake_trail_11);
-}
-
-void load_wash(out vec4 b[WASH]) {
-    b = vec4[WASH](
-        params.wake_wash_0, params.wake_wash_1, params.wake_wash_2, params.wake_wash_3,
-        params.wake_wash_4, params.wake_wash_5, params.wake_wash_6, params.wake_wash_7,
-        params.wake_wash_8, params.wake_wash_9, params.wake_wash_10, params.wake_wash_11);
-}
-
-// Wave `index` of `w`, picked by comparing instead of indexing with a number known only at run time: an array indexed
-// that way has to be kept in memory a lane can address, which is slow on some GPUs (Intel's put it in scratch memory)
-vec4 wave_at(vec4 w[WAVES], int index) {
-    vec4 picked = vec4(0.0);
-    for (int i = 0; i < WAVES; i++) {
-        if (i == index) {
-            picked = w[i];
+void sea_here(vec2 at, vec3 camera, vec3 camera_tile) {
+    sea_open = 1.0;
+    sea_places = vec4(0.0);
+    sea_heights = params.shape.y;
+    sea_usual = params.shore_room.y;
+    sea_chop = params.shape.z;
+    sea_choppiness = params.foam_shape.w;
+    sea_ripples = 1.0;
+    sea_breaking = 0.0;
+    sea_foam = params.look.z;
+    sea_foam_start = params.shape.w;
+    sea_roughness = params.look.y;
+    sea_spray = params.spray.x;
+    int count = int(params.places.x + 0.5);
+    if (count == 0) {
+        return;
+    }
+    // (from the last changed one down: each gets what the ones over it leave, those that are alike are one)
+    for (int i = count - 1; i >= 0; i--) {
+        float here = parameter_at(place_0_sea, i * PLACE_VECTORS).x
+            * place_share(parameter_at(place_0_at, i * PLACE_VECTORS), parameter_at(place_0_edge, i * PLACE_VECTORS), at, camera, camera_tile, i);
+        if (here > 0.0) {
+            vec4 agrees = parameter_at(place_0_agrees, i * PLACE_VECTORS);
+            float given = dot(sea_places, agrees);
+            float covered = dot(sea_places, vec4(1.0) - agrees);
+            float share = max(here * (1.0 - covered) - given, 0.0);
+            sea_places += share * vec4(equal(ivec4(0, 1, 2, 3), ivec4(i)));
+            sea_open -= share;
         }
     }
-    return picked;
+    sea_open = max(sea_open, 0.0);
+    if (sea_open >= 1.0) {
+        return;
+    }
+    sea_heights *= sea_open;
+    sea_usual *= sea_open;
+    sea_chop *= sea_open;
+    sea_choppiness *= sea_open;
+    sea_ripples = sea_open;
+    sea_foam *= sea_open;
+    sea_foam_start *= sea_open;
+    sea_roughness *= sea_open;
+    sea_spray *= sea_open;
+    for (int i = 0; i < count; i++) {
+        float share = dot(sea_places, vec4(equal(ivec4(0, 1, 2, 3), ivec4(i))));
+        if (share <= 0.0) {
+            continue;
+        }
+        vec4 sea = parameter_at(place_0_sea, i * PLACE_VECTORS);
+        vec4 look = parameter_at(place_0_look, i * PLACE_VECTORS);
+        vec4 more = parameter_at(place_0_more, i * PLACE_VECTORS);
+        sea_chop += share * sea.y;
+        sea_breaking += share * sea.z;
+        sea_usual += share * sea.w;
+        sea_foam += share * look.x;
+        sea_foam_start += share * look.y;
+        sea_roughness += share * look.z;
+        sea_choppiness += share * look.w;
+        sea_ripples += share * more.x;
+        sea_heights += share * more.y;
+        sea_spray += share * more.z;
+    }
 }
 
-// The phase wave numbers `n` have at the camera's place in its tile, exactly: the whole meters in integers (mod a tile),
-// the rest in floats
+// Wave `index` with what the shore leaves of it (`shares`: of the swell, the first `swell_waves`, and of the others; land_at) and
+// as high as the sea is there. Read where it is needed, one at a time: all waves together in an array are more numbers than a
+// GPU has registers for, and what doesn't fit goes to slow memory for every pixel
+vec4 wave_at(int index, vec2 shares, int swell_waves) {
+    vec4 w = parameter_at(wave_0, index);
+    float height = w.z * sea_open;
+    // (asked of the ocean, not of the place: a GPU reads memory far quicker where all pixels do)
+    if (params.places.x > 0.5) {
+        height += dot(parameter_at(wave_places_0, index), sea_places);
+    }
+    w.z = height * (index < swell_waves ? shares.x : shares.y);
+    // (as it was `sea_age` seconds ago: a wave turns as fast as deep water lets it)
+    if (sea_age > 0.0) {
+        w.w -= sqrt(9.81 * length(w.xy) * WAVE_UNIT) * sea_age;
+    }
+    return w;
+}
+
+// The phase wave numbers `n` have at a place in the camera's tile, exactly: its whole meters (`whole`) in integers (mod a tile),
+// the rest (`rest`) in floats
+float phase_from(vec2 n, ivec2 whole, vec2 rest) {
+    ivec2 cycles = ivec2(n) * whole;
+    return (float((cycles.x + cycles.y) & 4095) + dot(n, rest)) * WAVE_UNIT;
+}
+
+// The same at the camera
 float camera_phase(vec2 n, vec3 camera) {
-    ivec2 whole = ivec2(floor(camera.xz));
-    ivec2 ni = ivec2(n);
-    int cycles = (ni.x * whole.x + ni.y * whole.y) & 4095;
-    return (float(cycles) + dot(n, camera.xz - vec2(whole))) * WAVE_UNIT;
+    vec2 whole = floor(camera.xz);
+    return phase_from(n, ivec2(whole), camera.xz - whole);
 }
 
 // How far the small waves and the ripples are read off their place, at a world position (x, z, meters): a sheet that is
@@ -311,7 +438,7 @@ vec4 shore_at(vec2 at, vec2 center) {
 // How much of the waves water has room for where they feel `depth` meters of it: a wave can't be higher than the water
 // under it lets it be, so they give way as it gets shallow (water::shore::calm_of on the CPU)
 float shore_room(float depth) {
-    return clamp(depth / max(params.shore_room.y * params.shore_room.x, 0.2), 0.0, 1.0);
+    return clamp(depth / max(sea_usual * params.shore_room.x, 0.2), 0.0, 1.0);
 }
 
 // What the land does to the waves at a place (water::shore's map; core's GLT::render::water_over reads the same numbers)
@@ -369,55 +496,68 @@ land_point land_at(vec4 shore, vec2 at, vec2 center) {
     return land;
 }
 
-// The waves at `at` (camera relative, before they move it): how far they move it, how much they squeeze it together
-// (the crests, 1 = folding over), and how the surface runs there along x and along z (its normal is their cross
-// product). Waves under `smallest` meters long are left out, fading in from twice that; waves under 5 m long are read
-// `bend` (bend_of) off their place, all the way under 2.5 m (the plugin's water::sample leaves that out: they are a
-// few centimeters high). `land` (land_at) turns them: each wave runs as far behind as its lag says, along its own
+// The waves at `at` (camera relative, before they move it): how far they move it, `drawn`: how that changes along the
+// surface (the move along x per meter of x, along z per meter of z, and across, which is the same both ways), and
+// `rises`: how the surface goes up along x and along z. Waves under `smallest` meters long are left out, fading in from
+// twice that, and those over `longest`, fading out up to twice that (what the mesh has already); waves under 5 m long
+// are read `bend` (bend_of) off their place, all the way under 2.5 m (the plugin's water::sample leaves that out: they
+// are a few centimeters high). `land` (land_at) turns them: each wave runs as far behind as its lag says, along its own
 // way plus the lag's slope, and where a wall throws waves back the wave in the wall's mirror lifts the surface too
-vec3 swell(vec4 w[WAVES], land_point land, vec2 at, vec2 bend, vec3 camera, float smallest, out float squeeze, out vec3 along_x, out vec3 along_z) {
-    float chop = params.shape.z;
-    vec3 moved = vec3(0.0);
-    along_x = vec3(1.0, 0.0, 0.0);
-    along_z = vec3(0.0, 0.0, 1.0);
-    squeeze = 0.0;
+vec3 swell(land_point land, vec2 at, vec2 bend, vec3 camera, float smallest, float longest, out vec3 drawn, out vec2 rises) {
+    // (what doesn't change from wave to wave is worked out here, once)
     int swell_waves = int(params.shore_shape.y + 0.5);
+    vec2 whole = floor(camera.xz);
+    ivec2 whole_meters = ivec2(whole);
+    vec2 rest = camera.xz - whole;
+    vec2 from = at + land.steady;
+    float bigger = 1.0 / smallest;
     float to_wall = length(land.wall);
     vec2 wall_way = land.wall / max(to_wall, 1e-6);
+    bool thrown = land.thrown > 0.0 && to_wall > 0.0;
+    float thrown_from = 1.0 / params.shore_turns.w;
+    int ordered = int(params.look.w + 0.5);
+    float smaller = 1.0 / longest;
+    vec3 moved = vec3(0.0);
+    drawn = vec3(0.0);
+    rises = vec2(0.0);
     for (int i = 0; i < WAVES; i++) {
-        if (w[i].z <= 0.0) {
+        vec4 w = wave_at(i, land.shares, swell_waves);
+        if (w.z <= 0.0) {
             continue;
         }
-        vec2 open_k = w[i].xy * WAVE_UNIT;
+        bool first = i < swell_waves;
+        vec2 open_k = w.xy * WAVE_UNIT;
         float open_kl = length(open_k);
-        vec2 k = open_k + open_kl * (i < swell_waves ? land.turn.xy : land.turn.zw);
-        float kl = max(length(k), 1e-6);
-        float fade = smoothstep(smallest, smallest * 2.0, TAU / kl);
-        if (fade <= 0.0) {
+        // (those that follow are shorter, whatever the land makes of them: from far away most of them end here)
+        if (i >= ordered && TAU < 0.25 * smallest * open_kl) {
+            break;
+        }
+        vec2 k = open_k + open_kl * (first ? land.turn.xy : land.turn.zw);
+        float per_kl = inversesqrt(max(dot(k, k), 1e-12));
+        float wave_length = TAU * per_kl;
+        vec2 fade = clamp(wave_length * vec2(bigger, -smaller) + vec2(-1.0, 2.0), 0.0, 1.0);
+        fade *= fade * (3.0 - 2.0 * fade);
+        float a = w.z * fade.x * fade.y;
+        if (a <= 0.0) {
             continue;
         }
-        vec2 d = k / kl;
-        float a = w[i].z * fade;
-        float phase = camera_phase(w[i].xy, camera) + dot(open_k, at + land.steady + bend * (1.0 - smoothstep(2.5, 5.0, TAU / open_kl)))
-            + open_kl * (i < swell_waves ? land.lag.x : land.lag.y) - w[i].w;
-        float c = cos(phase);
-        float s = sin(phase);
-        float q = chop * a;
-        moved += vec3(-d.x * q * s, a * c, -d.y * q * s);
-        squeeze += q * kl * c;
-        along_x += vec3(-q * kl * d.x * d.x * c, -a * kl * d.x * s, -q * kl * d.x * d.y * c);
-        along_z += vec3(-q * kl * d.x * d.y * c, -a * kl * d.y * s, -q * kl * d.y * d.y * c);
-        float back = a * land.thrown * smoothstep(params.shore_turns.w, params.shore_turns.w * 2.0, TAU / kl);
-        if (back > 0.0 && to_wall > 0.0) {
+        float phase = phase_from(w.xy, whole_meters, rest) + dot(open_k, from + bend * (1.0 - smoothstep(2.5, 5.0, TAU / open_kl)))
+            + open_kl * (first ? land.lag.x : land.lag.y) - w.w;
+        float up = a * cos(phase);
+        float along = a * sin(phase);
+        moved += vec3(-per_kl * along * k, up).xzy;
+        drawn -= (up * per_kl) * k.xyx * k.xyy;
+        rises -= along * k;
+        if (thrown) {
+            float back = a * land.thrown * smoothstep(1.0, 2.0, wave_length * thrown_from);
             float towards_wall = dot(k, wall_way);
             float mirrored = phase + 2.0 * towards_wall * to_wall;
-            vec2 back_k = k - 2.0 * towards_wall * wall_way;
-            float back_s = back * sin(mirrored);
             moved.y += back * cos(mirrored);
-            along_x.y -= back_k.x * back_s;
-            along_z.y -= back_k.y * back_s;
+            rises -= (back * sin(mirrored)) * (k - 2.0 * towards_wall * wall_way);
         }
     }
+    moved.xz *= sea_chop;
+    drawn *= sea_chop;
     return moved;
 }
 
@@ -468,7 +608,13 @@ void breaker_life(vec4 pa, vec4 pb, vec4 pc, vec2 at, vec3 camera, vec3 camera_t
     uint seed = uint(pc.w);
     float across = smoothstep(-0.2, 0.6, cos(lobe_phase));
     float size = 0.7 + 0.3 * breaker_pick(lobe, group, seed + 77u);
-    strength = breaker_pick(group, lobe, seed) < pb.w ? size * across : 0.0;
+    float pick = breaker_pick(group, lobe, seed);
+    strength = pick < pb.w ? size * across : 0.0;
+    if (sea_open < 1.0) {
+        // (between two seas a lobe that only one of them has fades)
+        float share = pb.w * sea_open + sea_breaking;
+        strength = size * across * smoothstep(pick - 0.05, pick + 0.05, share);
+    }
 }
 
 // Train `pa`, `pb`, `pc` (breaker_<i>, _b, _c) at `at` (camera relative, before the waves move it), as `land` (land_at)
@@ -486,6 +632,12 @@ breaker_point breaker_at(vec4 pa, vec4 pb, vec4 pc, vec4 carrier, land_point lan
     p.k = max(length(kv), 1e-6);
     p.way = kv / p.k;
     p.fade = smoothstep(smallest, smallest * 2.0, TAU / p.k);
+    if (p.fade <= 0.0) {
+        p.strength = 0.0;
+        p.steep = 0.0;
+        group_phase = lobe_phase = behind = 0.0;
+        return p;
+    }
     p.share = of_swell ? land.shares.x : land.shares.y;
     float phase = camera_phase(carrier.xy, camera) + dot(open_k, at + land.steady) + open_kl * lag - carrier.w;
     p.phase = phase - TAU * floor(phase / TAU + 0.5);
@@ -537,20 +689,20 @@ float breaker_lips(float k, float cell) {
 }
 
 // All breakers at `at`: how far they move the point
-vec3 breakers_shift(vec4 w[WAVES], land_point land, vec2 at, vec3 camera, vec3 camera_tile, float smallest, float cell) {
+vec3 breakers_shift(land_point land, vec2 at, vec3 camera, vec3 camera_tile, float smallest, float cell) {
     vec3 moved = vec3(0.0);
-    vec4 pa[BREAKERS] = vec4[BREAKERS](params.breaker_0, params.breaker_1);
-    vec4 pb[BREAKERS] = vec4[BREAKERS](params.breaker_0_b, params.breaker_1_b);
-    vec4 pc[BREAKERS] = vec4[BREAKERS](params.breaker_0_c, params.breaker_1_c);
     for (int b = 0; b < BREAKERS; b++) {
-        if (pa[b].x < 0.0) {
+        vec4 pa = parameter_at(breaker_0, b * BREAKER_VECTORS);
+        if (pa.x < 0.0) {
             continue;
         }
-        vec4 carrier = wave_at(w, int(pa[b].x));
+        vec4 pb = parameter_at(breaker_0_b, b * BREAKER_VECTORS);
+        vec4 pc = parameter_at(breaker_0_c, b * BREAKER_VECTORS);
+        vec4 carrier = wave_at(int(pa.x), land.shares, int(params.shore_shape.y + 0.5));
         float group_phase;
         float lobe_phase;
         float behind;
-        breaker_point p = breaker_at(pa[b], pb[b], pc[b], carrier, land, at, camera, camera_tile, smallest, group_phase, lobe_phase, behind);
+        breaker_point p = breaker_at(pa, pb, pc, carrier, land, at, camera, camera_tile, smallest, group_phase, lobe_phase, behind);
         moved += breaker_shift(p, breaker_lips(p.k, cell));
     }
     return moved;
@@ -581,16 +733,16 @@ float wake(vec2 p, float time, out float foam) {
 
     if (points >= 2) {
         // the nearest place the bow has been: how far aside of it, how long ago, how far back along the trail
-        vec4 t[TRAIL];
-        load_trail(t);
         float nearest = 1e9;
         float along = 0.0;
         float age = 0.0;
         float speed = 0.0;
         float walked = 0.0;
         for (int j = 0; j + 1 < points; j++) {
-            vec2 a = t[j].xy;
-            vec2 ab = t[j + 1].xy - a;
+            vec4 from = parameter_at(wake_trail_0, j);
+            vec4 next = parameter_at(wake_trail_0, j + 1);
+            vec2 a = from.xy;
+            vec2 ab = next.xy - a;
             float len2 = max(dot(ab, ab), 1e-6);
             float s = clamp(dot(p - a, ab) / len2, 0.0, 1.0);
             vec2 to = p - (a + ab * s);
@@ -599,8 +751,8 @@ float wake(vec2 p, float time, out float foam) {
             if (d < nearest) {
                 nearest = d;
                 along = walked + s * len;
-                age = mix(t[j].z, t[j + 1].z, s);
-                speed = mix(t[j].w, t[j + 1].w, s);
+                age = mix(from.z, next.z, s);
+                speed = mix(from.w, next.w, s);
             }
             walked += len;
         }
@@ -634,15 +786,14 @@ float wake(vec2 p, float time, out float foam) {
 
     // the propeller's wash: patches of white water that boil and spread
     if (patches > 0) {
-        vec4 b[WASH];
-        load_wash(b);
         float white = 0.0;
         for (int j = 0; j < patches; j++) {
-            vec2 q = p - b[j].xy;
+            vec4 patch_of = parameter_at(wake_wash_0, j);
+            vec2 q = p - patch_of.xy;
             // (ragged: the patch reaches further out here and less far there, and that changes)
             float around = atan(q.y, q.x);
-            float ragged = b[j].z * (1.0 + 0.25 * sin(around * 3.0 + float(j) * 1.7 + time * 1.3) + 0.15 * sin(around * 7.0 - float(j) * 2.9 - time * 2.1));
-            float g = b[j].w * exp(-dot(q, q) / max(ragged * ragged, 1e-4));
+            float ragged = patch_of.z * (1.0 + 0.25 * sin(around * 3.0 + float(j) * 1.7 + time * 1.3) + 0.15 * sin(around * 7.0 - float(j) * 2.9 - time * 2.1));
+            float g = patch_of.w * exp(-dot(q, q) / max(ragged * ragged, 1e-4));
             white += g;
             height += 0.10 * g * sin(time * 7.0 + float(j) * 2.4 + dot(q, vec2(3.1, 2.3)));
         }
@@ -666,6 +817,9 @@ vec2 ring_placement(float height) {
     float whole = min(floor(steps), 12.0);
     return vec2(exp2(whole), clamp((steps - whole - 0.5) / 0.4, 0.0, 1.0));
 }
+
+// ---- the drawn surface ------------------------------------------------------------------------------------------------
+// (what is above this line is spindrift.glsl's too: src/spindrift)
 
 void vertex(inout vertex_data v) {
     vec3 camera = v.camera_world;
@@ -713,14 +867,13 @@ void vertex(inout vertex_data v) {
     float smallest = length(vec3(at, level)) * 16.0 / max(params.shape.x, 4.0);
     // (cells grow towards the ring's edge, where every other vertex is gone)
     float cells = cell * (1.0 + morph);
-    float squeeze;
-    vec3 along_x;
-    vec3 along_z;
-    vec4 w[WAVES];
+    vec3 drawn;
+    vec2 rises;
+    sea_here(at, camera, v.camera_tile);
     land_point land = land_at(shore_at(at, placed.xz), at, placed.xz);
-    load_waves(w, land.shares);
-    vec3 moved = swell(w, land, at, bend_of(at + camera.xz + v.camera_tile.xz * WORLD_TILE, v.time), camera, smallest, squeeze, along_x, along_z);
-    moved += breakers_shift(w, land, at, camera, v.camera_tile, smallest, cells);
+    vec3 moved = swell(land, at, bend_of(at + camera.xz + v.camera_tile.xz * WORLD_TILE, v.time), camera, smallest, 1e9, drawn, rises);
+    float up = moved.y;
+    moved += breakers_shift(land, at, camera, v.camera_tile, smallest, cells);
     // the stirred water's waves are a meter and more long: where the cells are small enough to show them
     float stirred_here;
     moved.y += stirred_at(at, camera, v.camera_tile, stirred_here).x * (1.0 - smoothstep(0.75, 2.5, cells));
@@ -729,7 +882,10 @@ void vertex(inout vertex_data v) {
     moved.y += wake(at + moved.xz - square, v.time, white) * (1.0 - smoothstep(0.75, 2.5, cells)) * drawn_wake_share(stirred_here);
     v.world_position = vec3(at.x + moved.x, level + moved.y, at.y + moved.z);
     v.uv = at;
-    v.color = vec4(squeeze, moved.y / max(params.shape.y, 1e-3), cells, 1.0);
+    // (what surface() needs of the waves the mesh has: their slopes, so it only adds the ones too short for the mesh. The
+    // tangent still is one: along x, as the waves draw the surface)
+    v.color = vec4(rises, cells, up);
+    v.world_tangent = vec4(1.0 + drawn.x, drawn.y, drawn.z, 1.0);
 }
 
 // A hash of a lattice point (repeating every 4096 cells), 0 to 1 on x and y
@@ -748,16 +904,35 @@ vec3 drop_numbers(vec3 p) {
     return fract((p.xxy + p.yxx) * p.zyx);
 }
 
-// The slope of the rings rain drops leave on the water at `p` (meters, in the camera's tile of the world): in every cell of a
-// grid one drop after another, each at a spot of its own that keeps its ring inside the cell, three grids over each other.
-// `share` is how many of the drops there are (0 to 1). Rings smaller than a few pixels aren't drawn: what they would do to
-// the reflections comes back as `hidden` (the square of their slope)
-vec2 rain_rings(vec2 p, float time, float share, float pixel, inout float hidden) {
+// Rain on the water at `p` (x, z, meters): the slope of the rings its drops leave, `share` (0 to 1) of all there can be at a time.
+// `white`: the small crowns the drops throw up, 0 to 1. Rings too small to see (a pixel covers `pixel` meters) add to `hidden`, the
+// roughness they come to; crowns further off are specks that come and go, and further still an even paleness
+vec2 rain_rings(vec2 p, float time, float share, float pixel, inout float hidden, out float white) {
     const float CELL = 0.5;
     const float REACH = 0.2;
     vec2 slope = vec2(0.0);
+    white = 0.0;
     float drawn = 1.0 - smoothstep(0.01, 0.035, pixel);
+    float crowns = 1.0 - smoothstep(0.008, 0.02, pixel);
     hidden += share * 0.004 * (1.0 - drawn);
+    if (crowns < 1.0) {
+        // (each cell some pixels large, in steps of two so that a coming camera doesn't make them swim)
+        float level = floor(log2(max(pixel * 5.0, 0.12)));
+        float size = exp2(level);
+        for (int layer = 0; layer < 2; layer++) {
+            vec2 q = p / size + vec2(0.37, 0.61) * float(layer);
+            vec2 cell = floor(q);
+            float own = drop_numbers(vec3(cell, float(layer) * 11.0)).x;
+            float beat = time * 7.0 + own * 9.0;
+            vec3 drop = drop_numbers(vec3(cell + floor(beat) * vec2(17.0, 59.0), 5.0 + float(layer)));
+            if (drop.z < 0.3 * share) {
+                float away = length(q - cell - 0.25 - 0.5 * drop.xy);
+                white = max(white, (1.0 - smoothstep(0.08, 0.24, away)) * (1.0 - fract(beat)));
+            }
+        }
+        // (the larger the cell, the smaller the part of it a drop makes white)
+        white = white * (1.0 - crowns) * mix(0.6, 0.04, smoothstep(0.1, 1.6, size)) + 0.04 * share * smoothstep(0.1, 0.6, pixel);
+    }
     if (drawn <= 0.0) {
         return slope;
     }
@@ -776,6 +951,11 @@ vec2 rain_rings(vec2 p, float time, float share, float pixel, inout float hidden
         float ring = away - REACH * sqrt(life);
         // two crests that run outwards and thin out
         slope += from / max(away, 1e-3) * (cos(ring * 210.0) * exp(-ring * ring * 1800.0) * (1.0 - life) * (1.0 - life) * 0.9);
+        // the crown where it fell: a white ring that opens and is gone in a tenth of a second, and the drop that jumps up in its middle
+        float crown = 0.012 + 0.16 * life;
+        float opened = exp(-pow((away - crown) / 0.008, 2.0)) * (1.0 - smoothstep(0.08, 0.2, life));
+        float jumped = (1.0 - smoothstep(0.006, 0.014, away)) * smoothstep(0.1, 0.16, life) * (1.0 - smoothstep(0.25, 0.4, life));
+        white = max(white, max(opened, jumped) * crowns);
     }
     return slope * drawn;
 }
@@ -860,6 +1040,12 @@ void surface(surface_input i, inout surface_output o) {
     o.absorption = params.absorption.rgb;
     o.scattering = 2.0 * params.absorption.rgb * params.water_color.rgb / max(vec3(1.0) - params.water_color.rgb, vec3(0.05));
 #else
+#ifdef LIGHTING_RAY
+    // rays that light another renderer's picture ask where the water mirrors to: its waves and ripples, none of its foam,
+    // breakers and wakes (there it hardly mirrors)
+    o.transmission = 1.0;
+    o.ior = 1.333;
+#endif
     vec3 camera = i.camera_world;
     vec2 at = i.uv;                                 // where the waves moved this point from, camera relative
     // about how many meters a pixel covers here (a 60 degree view 720 pixels high, stretched where the view grazes the
@@ -874,53 +1060,61 @@ void surface(surface_input i, inout surface_output o) {
     vec2 bend = pixel * 3.0 < 5.0 ? bend_of(world, i.time) : vec2(0.0);
 
     // how the swell's surface runs here; what is too small to see roughens the surface instead
-    float squeeze;
-    vec3 along_x;
-    vec3 along_z;
-    vec4 w[WAVES];
+    vec3 drawn;
+    vec2 rises;
+    sea_here(at, camera, i.camera_tile);
     vec4 shore = shore_at(at, square_of(camera, i.camera_tile).xz);
     float room = shore_room(shore.z);
     land_point land = land_at(shore, at, square_of(camera, i.camera_tile).xz);
-    load_waves(w, land.shares);
-    vec3 moved = swell(w, land, at, bend, camera, pixel * 3.0, squeeze, along_x, along_z);
-
-    // the breakers, as the mesh has them: how they bend the surface (from their moves a step along x and along z), the
-    // white water on their lips and faces and what a crest that broke left behind, and how thin their lips are
+    // (the waves shorter than about four cells of the mesh there, as vertex() has it)
     float mesh_smallest = length(vec3(at, square_of(camera, i.camera_tile).y)) * 16.0 / max(params.shape.x, 4.0);
+#if defined(PATH_TRACED) || defined(LIGHTING_RAY)
+    vec3 moved = swell(land, at, bend, camera, pixel * 3.0, 1e9, drawn, rises);
+#else
+    // the long waves come with the mesh (between its corners they are as good as straight), only the others are added up
+    vec3 moved = swell(land, at, bend, camera, pixel * 3.0, mesh_smallest, drawn, rises);
+    moved.y += i.color.w;
+    rises += i.color.xy;
+    drawn += vec3(i.world_tangent.x - 1.0, i.world_tangent.yz);
+#endif
+    float squeeze = -(drawn.x + drawn.y);
+    vec3 along_x = vec3(1.0 + drawn.x, rises.x, drawn.z);
+    vec3 along_z = vec3(drawn.z, rises.y, 1.0 + drawn.y);
+
+    // the breakers, as the mesh has them: how they bend the surface (from their moves a step on along their way), the
+    // white water on their lips and faces and what a crest that broke left behind, and how thin their lips are
+#ifndef LIGHTING_RAY
     float cells = i.color.z;
     float step_size = clamp(pixel, 0.02, 0.5);
     float white_water = 0.0;                        // foam of breakers, 0 to 1
     float dense = 0.0;                              // of it, what has no holes yet
     float thin = 0.0;                               // lips with light coming through
-    vec4 pa[BREAKERS] = vec4[BREAKERS](params.breaker_0, params.breaker_1);
-    vec4 pb[BREAKERS] = vec4[BREAKERS](params.breaker_0_b, params.breaker_1_b);
-    vec4 pc[BREAKERS] = vec4[BREAKERS](params.breaker_0_c, params.breaker_1_c);
     for (int b = 0; b < BREAKERS; b++) {
-        if (pa[b].x < 0.0) {
+        vec4 pa = parameter_at(breaker_0, b * BREAKER_VECTORS);
+        if (pa.x < 0.0) {
             continue;
         }
-        vec4 carrier = wave_at(w, int(pa[b].x));
+        vec4 pb = parameter_at(breaker_0_b, b * BREAKER_VECTORS);
+        vec4 pc = parameter_at(breaker_0_c, b * BREAKER_VECTORS);
+        vec4 carrier = wave_at(int(pa.x), land.shares, int(params.shore_shape.y + 0.5));
         float group_phase;
         float lobe_phase;
         float behind;
-        breaker_point p = breaker_at(pa[b], pb[b], pc[b], carrier, land, at, camera, i.camera_tile, mesh_smallest, group_phase, lobe_phase, behind);
+        breaker_point p = breaker_at(pa, pb, pc, carrier, land, at, camera, i.camera_tile, mesh_smallest, group_phase, lobe_phase, behind);
+        // (too far away for the mesh to show it: no white water either)
+        if (p.fade <= 0.0) {
+            continue;
+        }
         float lips = breaker_lips(p.k, cells);
         if (p.strength * p.steep * p.fade > 0.0) {
-            float unused_a;
-            float unused_b;
-            float unused_c;
             vec3 here = breaker_shift(p, lips);
-            // (a step on the waves are as much further behind as the lag's slope says)
-            land_point land_x = land;
-            land_x.lag += vec2(land.turn.x, land.turn.z) * step_size;
-            land_point land_z = land;
-            land_z.lag += vec2(land.turn.y, land.turn.w) * step_size;
-            vec3 step_x = breaker_shift(breaker_at(pa[b], pb[b], pc[b], carrier, land_x, at + vec2(step_size, 0.0), camera, i.camera_tile,
-                mesh_smallest, unused_a, unused_b, unused_c), lips);
-            vec3 step_z = breaker_shift(breaker_at(pa[b], pb[b], pc[b], carrier, land_z, at + vec2(0.0, step_size), camera, i.camera_tile,
-                mesh_smallest, unused_a, unused_b, unused_c), lips);
-            along_x += (step_x - here) / step_size;
-            along_z += (step_z - here) / step_size;
+            // (the crest is a wall across its way: how it bends the surface is how it changes a step on along that way, its
+            // phase alone; how strong it is changes over tens of meters)
+            breaker_point ahead = p;
+            ahead.phase += p.k * step_size;
+            vec3 change = (breaker_shift(ahead, lips) - here) / step_size;
+            along_x += change * p.way.x;
+            along_z += change * p.way.y;
             moved += here;
         }
         // white water: on the lip as it goes over, then down the face and ahead of the crest once it crashes
@@ -937,7 +1131,7 @@ void surface(surface_input i, inout surface_output o) {
             float turned = since + float(c) * TAU;
             float strength_then;
             float life_then;
-            breaker_life(pa[b], pb[b], pc[b], at, camera, i.camera_tile, group_phase, lobe_phase, behind, pc[b].z * turned / TAU,
+            breaker_life(pa, pb, pc, at, camera, i.camera_tile, group_phase, lobe_phase, behind, pc.z * turned / TAU,
                 strength_then, life_then);
             // (where the ground breaks the train every crest that passed here broke as this one does)
             strength_then = mix(strength_then, p.along, p.ashore);
@@ -951,15 +1145,19 @@ void surface(surface_input i, inout surface_output o) {
         dense = max(dense, max(on_lip, on_face * (1.0 - smoothstep(0.2, 0.7, p.phase))) * p.fade);
         thin = max(thin, p.strength * p.steep * p.fade * top);
     }
+#endif
 
     // the wake: its foam, and how it tilts the surface
+#ifndef LIGHTING_RAY
     vec3 placed = square_of(camera, i.camera_tile);
     vec2 on_square = i.world_position.xz - placed.xz;
     float wake_foam;
     float wake_height = wake(on_square, i.time, wake_foam);
     // (the stirred water: where it is, the wake drawn from the boat's trail gives way to it)
+#endif
     float stirred_here;
     vec4 stirred = stirred_at(at, camera, i.camera_tile, stirred_here);
+#ifndef LIGHTING_RAY
     float wake_share = drawn_wake_share(stirred_here);
     wake_foam *= wake_share;
     if (params.wake_bounds.w > 0.5 && wake_share > 0.0) {
@@ -969,80 +1167,97 @@ void surface(surface_input i, inout surface_output o) {
         along_z.y += (wake(on_square + vec2(0.0, wake_step), i.time, unused) - wake_height) / wake_step * wake_share;
     }
 
-    // the stirred water: how it tilts the surface, and its foam with the wake's
+    wake_foam = max(wake_foam, stirred.w);
+#endif
+
+    // the stirred water: how it tilts the surface (its foam is with the wake's)
     along_x.y += stirred.y;
     along_z.y += stirred.z;
-    wake_foam = max(wake_foam, stirred.w);
 
     // the ripples' slopes on top, read on the bent sheet too. The wind comes in gusts that roughen the water in patches
     // drifting with it, with calmer, glossier water between them
     vec3 n = normalize(cross(along_z, along_x));
-    vec4 r[RIPPLES];
-    load_ripples(r);
-    for (int j = 0; j < RIPPLES; j++) {
-        r[j].z *= land.shares.y;
-    }
     vec2 slope = vec2(0.0);
     float hidden = 0.0;
+#ifdef LIGHTING_RAY
+    float gust = 0.92;
+#else
     float gust = mix(0.55, 1.3, smoothstep(0.3, 0.7, 0.6 * value_noise(world * 0.019 - wind * (i.time * 0.11))
         + 0.4 * value_noise(world * 0.071 - wind * (i.time * 0.19) + vec2(31.7, 5.3))));
+#endif
     vec2 bent = at + bend;
     // rain beats the small waves flat, and leaves its rings
     float raining = clamp(params.rain / 25.0, 0.0, 1.0);
     float beaten = 1.0 - 0.45 * sqrt(raining);
+    float splashed = 0.0;
+#ifndef LIGHTING_RAY
     if (params.rain > 0.0) {
-        slope += rain_rings(at + camera.xz, i.time, sqrt(raining), pixel, hidden);
+        // (it falls in sheets that sweep over the sea with the wind)
+        float sheet = mix(0.35, 1.25, value_noise(world * 0.021 - wind * (i.time * 0.16)) * 0.6 + value_noise(world * 0.006 - wind * (i.time * 0.05) + 7.3) * 0.4);
+        slope += rain_rings(at + camera.xz, i.time, min(sqrt(raining) * sheet, 1.0), pixel, hidden, splashed);
     }
-    for (int k = 0; k < RIPPLES; k++) {
-        if (r[k].z <= 0.0) {
+#endif
+    // (what doesn't change from ripple to ripple is worked out here, once)
+    float rippled = land.shares.y * sea_ripples * gust * beaten;
+    float bigger = 1.0 / (pixel * 3.0);
+    vec2 whole = floor(camera.xz);
+    ivec2 whole_meters = ivec2(whole);
+    vec2 rest = camera.xz - whole;
+    for (int k = 0; k < RIPPLES && rippled > 0.0; k++) {
+        vec4 r = parameter_at(ripple_0, k);
+        vec2 kv = r.xy * WAVE_UNIT;
+        float per_kl = inversesqrt(max(dot(kv, kv), 1e-12));
+        // (how it rises along its way, times how long its wave number is: the slope along x and z in one go)
+        float height = r.z * rippled;
+        float seen = TAU * per_kl * bigger;
+        // (this one and those that follow, all of them shorter, are too small to see: they roughen the water)
+        if (seen < 0.6) {
+            hidden += 0.5 * rippled * rippled * parameter_at(ripple_rest_0, k >> 2)[k & 3];
+            break;
+        }
+        float fade = smoothstep(1.0, 2.0, seen);
+        hidden += 0.5 * height * height * dot(kv, kv) * (1.0 - fade * fade);
+        if (height * fade <= 0.0) {
             continue;
         }
-        vec2 kv = r[k].xy * WAVE_UNIT;
-        float kl = length(kv);
-        float steep = r[k].z * kl * gust * beaten;
-        float fade = smoothstep(pixel * 3.0, pixel * 6.0, TAU / kl);
-        hidden += 0.5 * steep * steep * (1.0 - fade * fade);
-        if (fade <= 0.0) {
-            continue;
-        }
-        float phase = camera_phase(r[k].xy, camera) + dot(kv, bent) - r[k].w;
-        slope += (kv / kl) * (steep * fade * sin(phase));
+        slope += kv * (height * fade * sin(phase_from(r.xy, whole_meters, rest) + dot(kv, bent) - r.w));
     }
     n = normalize(n + vec3(slope.x, 0.0, slope.y));
 
-    vec3 v = i.view_direction;
-    vec3 to_sun = normalize(params.sun.xyz);
-    vec3 sunlight = params.sun_color.rgb * params.sun.w;
-    float glow = params.look.x;
-    float rough = sqrt(params.look.y * params.look.y + hidden);
+#ifdef LIGHTING_RAY
+    if (!i.front_facing) {
+        n = -n;
+    }
+#else
+
     // how high this point is, from the waves at this pixel: towards the highest crests
-    float height_share = moved.y / max(params.shape.y, 1e-3);
+    float height_share = moved.y / max(sea_heights, 1e-3);
     float crest = max(smoothstep(-0.25, 0.6, height_share), thin);
 
     // foam where the crests are steep and high (from the waves at this pixel, so far crests foam too): a coverage that
     // eats into the pattern, so foam breaks into patches and streaks instead of fading as a whole
     // how close the crest is to folding over, as a share of the sharpest it can get, and how high it is
-    float breaking = squeeze / max(params.foam_shape.w, 0.05) + 0.3 * height_share;
-    float coverage = clamp(smoothstep(params.shape.w - 0.4, params.shape.w + 0.3, breaking) * params.look.z * 1.4, 0.0, 1.0);
+    float breaking = squeeze / max(sea_choppiness, 0.05) + 0.3 * height_share;
+    float coverage = clamp(smoothstep(sea_foam_start - 0.4, sea_foam_start + 0.3, breaking) * sea_foam * 1.4, 0.0, 1.0);
     // The surf: where the water has no room for the waves they break, the more the shallower it gets, and their white
     // water runs in to the land in lines (along the distance to it, uneven along the shore). As much as the land's
     // shelter leaves of the sea there, so a harbour has none; from far away the lines are one band
     float surf = 0.0;
     if (params.shore_shape.x > 0.5 && room < 1.0) {
-        float line_length = 4.0 + 3.0 * params.shape.y;
+        float line_length = 4.0 + 3.0 * sea_heights;
         float lines = 0.5 + 0.5 * sin(shore.w * TAU / line_length + i.time * 1.3 + 5.0 * value_noise(world * 0.07));
         float seen = mix(smoothstep(0.25, 0.9, lines), 0.55, smoothstep(line_length * 0.15, line_length * 0.5, pixel));
-        surf = clamp(max(shore.x, shore.y) * 1.5, 0.0, 1.0) * (1.0 - room) * mix(0.45, 1.0, seen) * smoothstep(0.0, 0.3, params.shape.y);
+        surf = clamp(max(shore.x, shore.y) * 1.5, 0.0, 1.0) * (1.0 - room) * mix(0.45, 1.0, seen) * smoothstep(0.0, 0.3, sea_heights);
     }
     // What runs on over the land, and the last meters before it, is white water too: it tumbles up the ground and
     // back. As much as there is left of the sea there (before a steep shore nearly all of it, on a flat beach little)
     if (params.shore_shape.x > 0.5) {
         float ashore = (1.0 - smoothstep(0.5, 5.0, shore.w)) * clamp(max(land.shares.x, land.shares.y) * 2.5, 0.0, 1.0)
-            * smoothstep(0.0, 0.3, params.shape.y);
+            * smoothstep(0.0, 0.3, sea_heights);
         surf = max(surf, ashore * (0.7 + 0.3 * value_noise(world * 0.6 + vec2(i.time * 0.9, -i.time * 0.4))));
     }
     // the breakers' white water, the wake's and the surf (they go with the foam's amount, a little is enough for all)
-    float amount = clamp(params.look.z * 5.0, 0.0, 1.0);
+    float amount = clamp(sea_foam * 5.0, 0.0, 1.0);
     coverage = max(coverage, max(max(white_water, wake_foam), surf) * amount);
     dense = max(dense, max(smoothstep(0.3, 0.75, wake_foam), smoothstep(0.6, 0.95, surf))) * amount;
     // (the patterns only where there is foam: most of the sea has none, and they are its most costly part)
@@ -1066,6 +1281,14 @@ void surface(surface_input i, inout surface_output o) {
         thick = max(thick, dense);
     }
 
+    // the rain's crowns are white water too
+    foam = max(foam, splashed * 0.75);
+
+    vec3 v = i.view_direction;
+    vec3 to_sun = normalize(params.sun.xyz);
+    vec3 sunlight = params.sun_color.rgb * params.sun.w;
+    float glow = params.look.x;
+    float rough = sqrt(sea_roughness * sea_roughness + hidden);
 #ifdef PATH_TRACED
     // the path tracer reflects, bends the light through the surface and lights the water inside by itself: plain water
     // (2 % head-on, an index of 1.333) whose inside takes `absorption` and sends off about what shows `water_color`
@@ -1157,6 +1380,8 @@ void surface(surface_input i, inout surface_output o) {
     o.roughness = rough;
     o.emissive = shown / cover;
     o.opacity = cover;
+#endif
+
 #endif
 
     // the normal in the mesh's tangent frame (the renderer's: normal, tangent, bitangent), for its debug views

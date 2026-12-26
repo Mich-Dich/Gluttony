@@ -12,6 +12,7 @@ parameters {
     texture seen = "sky:view"           { group = "Tables"; usage = linear; wrap = repeat; filter = linear; }
     texture through = "sky:through"     { group = "Tables"; usage = linear; wrap = clamp; filter = linear; }
     texture clouds = "sky:clouds"       { group = "Tables"; usage = linear; wrap = repeat; filter = linear; }
+    texture cloud_map = "sky:cloud_map" { group = "Tables"; usage = linear; wrap = repeat; filter = linear; }
     float   moon_brightness = 1         { group = "Moon"; min = 0; max = 10; description = "Times the light of its disc"; }
     float   glow = 0.00004              { group = "Night"; min = 0; max = 0.01; description = "The night air's own light"; }
 }
@@ -60,6 +61,52 @@ vec3 stars_at(vec3 s, float texel) {
     return found;
 }
 
+// The high clouds along `d`: their light, and the share they take of what is behind them. Thin ice in veils and feathers on a shell
+// nine kilometers up, drawn out along their own direction and bent a little
+vec4 high_clouds(vec3 d, float r, vec4 sun, vec4 moon, vec4 star) {
+    vec4 high = state_of(23);
+    float over = d.y - horizon_from(r);
+    const float HEIGHT = 9.0;
+    if (high.z <= 0.0 || over <= 0.004 || r > GROUND_RADIUS + HEIGHT - 0.5) {
+        return vec4(0.0);
+    }
+    float away = way_out(r, d.y, GROUND_RADIUS + HEIGHT) * 1000.0;
+    vec2 p = vec2(d.x * 0.8 + d.z * 0.6, d.z * 0.8 - d.x * 0.6) * away;
+    vec2 at = p + high.xy;
+    // where there are any, bent by the same map
+    vec2 wide = sample_texture_level(params.cloud_map, at / vec2(262144.0, 131072.0), 0.0).rg;
+    float here = smoothstep(1.0 - high.z * 1.15, 1.25 - high.z * 0.7, wide.r);
+    if (here <= 0.0) {
+        return vec4(0.0);
+    }
+    vec2 bent = at + vec2(0.0, 3200.0) * (sample_texture_level(params.cloud_map, at / 131072.0 + 0.37, 0.0).r - 0.5);
+    // feathers: the same noise again and again, each time finer and as long
+    float feathers = sample_texture_level(params.cloud_map, bent / vec2(131072.0, 16384.0), 0.0).r * 0.45
+        + sample_texture_level(params.cloud_map, bent / vec2(65536.0, 8192.0) + 0.21, 0.0).r * 0.3
+        + sample_texture_level(params.cloud_map, bent / vec2(32768.0, 4096.0) + 0.53, 0.0).r * 0.25;
+    float ice = here * (0.25 * wide.g + smoothstep(0.35, 0.85, feathers));
+    // (seen flat there is more of it in the way, and the air before the far ones has its own light)
+    float depth = ice * 0.22 / max(over + 0.12, 0.12);
+    float a = (1.0 - exp(-depth)) * smoothstep(0.004, 0.09, over);
+    if (a <= 0.0) {
+        return vec4(0.0);
+    }
+    vec2 table = texture_size(params.through);
+    float up = GROUND_RADIUS + HEIGHT;
+    vec3 by_sun = sample_texture_level(params.through, texel_middles(through_place(up, sun.y), table), 0.0).rgb * over_horizon(up, sun.y) * sun.w;
+    vec3 by_moon = sample_texture_level(params.through, texel_middles(through_place(up, moon.y), table), 0.0).rgb * over_horizon(up, moon.y) * moon.w;
+    float c = dot(d, sun.xyz);
+    // (ice sends most of it on forwards, and a ring of it 22 degrees around the sun, red inside)
+    float turned = degrees(acos(clamp(c, -1.0, 1.0)));
+    vec3 ring = exp(-pow((vec3(turned) - vec3(21.9, 22.3, 22.8)) / 1.1, vec3(2.0))) * step(21.0, turned) * 0.35 * smoothstep(0.35, 0.8, wide.g);
+    float forward = 0.09 + 0.5 * pow(max(c, 0.0), 24.0) + 0.09 * pow(max(c, 0.0), 4.0);
+    float by_night = 0.09 + 0.5 * pow(max(dot(d, moon.xyz), 0.0), 40.0);
+    vec3 light = (by_sun * (forward + 0.12 * ring) + by_moon * by_night) * star.rgb + state_of(22).rgb * 0.45;
+    // the air before them takes of their light and has its own there already
+    vec3 clear = exp(-AIR_SCATTERS * 8.0 * 0.67 / max(over + 0.05, 0.05));
+    return vec4(light * clear * a, a);
+}
+
 void sky(sky_input i, inout sky_output o) {
     vec4 sun = state_of(0);
     vec4 moon = state_of(1);
@@ -103,21 +150,37 @@ void sky(sky_input i, inout sky_output o) {
         color += outside * through * seen_over;
     }
 
+    // (under a closed deck there is nothing to see of them)
+    vec4 ice = clouds.x < 0.999 ? high_clouds(d, r, sun, moon, star) : vec4(0.0);
+    // (what is behind them is mostly the moon and the stars: the blue in front of them stays)
+    color = color * (1.0 - 0.75 * ice.a) + ice.rgb;
+
     // the sun's disc is the renderer's: only when the light is the sun, and over the horizon
-    o.sun = dot(i.to_sun, sun.xyz) > 0.9999 ? seen_over : 0.0;
+    o.sun = dot(i.to_sun, sun.xyz) > 0.9999 ? seen_over * (1.0 - 0.6 * ice.a) : 0.0;
 
     // a closed deck of clouds: the light that comes through it, brighter overhead than at the horizon
     if (clouds.x > 0.0) {
         vec3 above = state_of(5).rgb;
         float gray_light = dot(above, vec3(0.2126, 0.7152, 0.0722));
         vec3 deck = mix(above, vec3(gray_light), 0.7) * clouds.y;
-        deck *= d.y >= 0.0 ? (1.0 + 2.0 * d.y) * 0.4286 : 0.4286 * mix(1.0, GROUND_ALBEDO, clamp(-d.y * 8.0, 0.0, 1.0));
+        // (before drawn clouds it is the hazy light under them)
+        float level = clouds.z > 0.5 ? 1.0 : 0.4286;
+        deck *= d.y >= 0.0 ? mix(level, 1.2858, d.y) : level * mix(1.0, GROUND_ALBEDO, clamp(-d.y * 8.0, 0.0, 1.0));
         color = mix(color, deck, clouds.x);
         o.sun *= 1.0 - clouds.x;
     }
     if (clouds.z > 0.5 && !i.laid_over) {
         vec4 there = sample_texture_level(params.clouds, vec2(place.x, texel_middles(place, texture_size(params.clouds)).y), 0.0);
         color = color * there.a + there.rgb;
+        // lightning in them (cloud_flash.comp's light): this picture doesn't know how far they are, so as far as the flash is
+        for (int f = 24; f < 26; f++) {
+            vec4 flash = state_of(f);
+            if (flash.w <= 0.0) {
+                break;
+            }
+            float away = length(d * max(dot(d, flash.xyz), 0.0) - flash.xyz);
+            color += vec3(0.72, 0.82, 1.0) * (0.5 * flash.w * (exp(-away / 800.0) + 0.22 / (1.0 + away * away / 6.0e6)) * (1.0 - there.a));
+        }
         o.sun *= there.a;
     }
     o.color = color;

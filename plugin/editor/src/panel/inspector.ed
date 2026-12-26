@@ -91,10 +91,7 @@ namespace GLT::editor {
         w.muted(f"Parameters of {path}");
         for (usize i : 0..declared.length()) {
             std::graph::parameter& p = declared[i];
-            mut std::darray<std::string> choices = default;
-            for (std::str one : p.choices.as_str().split(' ')) { if (!one.is_empty()) { choices.push(std::string::from(one)); } }
-            std::graph::setting_spec spec = std::graph::setting_spec{ .name = p.name.clone(), .value_type = p.value_type.clone(), .text = p.text.clone(),
-                .tooltip = p.tooltip.clone(), .choices = move choices, .min = cast<f64>(p.min), .max = cast<f64>(p.max), .step = cast<f64>(p.step) };
+            std::graph::setting_spec spec = std::graph::setting_of_parameter(p);
             mut std::string now = default;
             for (std::graph::setting& s : written) { if (s.name == p.name) { now = s.text.clone(); } }
             mut std::ui::immediate::scope one = w.id(i);

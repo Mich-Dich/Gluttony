@@ -21,6 +21,9 @@ namespace GLT::procmesh {
 
     // CONSTANTS =======================================================================================================
 
+    // The primitive attribute of instances that says how many seeds the copies of an asset share (0: each its own)
+    compile_time std::static_str instance_variants_name = "instance_variants";
+
     // The point attributes copies follow, and the primitive attribute they get
     compile_time std::static_str up_name = "up";
     compile_time std::static_str scale_name = "pscale";
@@ -110,8 +113,8 @@ namespace GLT::procmesh {
 
     // copy_to_points whose copies are instances of the procedural mesh asset `recipe` (procmesh::output): each copy is
     // marked with the asset and its frame, so where it is built for an entity it becomes an entity of its own showing the
-    // asset (its own variant, collider and all) while the graph and its preview show the copies
-    std::modeling::geometry instance_copies(std::modeling::geometry& piece, std::modeling::geometry& points, std::str group, std::str recipe);
+    // asset (its own variant, or one of `variants`; collider and all) while the graph and its preview show the copies
+    std::modeling::geometry instance_copies(std::modeling::geometry& piece, std::modeling::geometry& points, std::str group, std::str recipe, u32 variants);
 
 
     // Copies of `piece` along `path` every `spacing` metres, its +z along the path and its +y towards `up`
@@ -212,7 +215,7 @@ namespace GLT::procmesh {
     // The attribute `name` (`width` numbers, 1 to 4) of every element of `o` (points, vertices or primitives) set to
     // `formula` worked out for it: @P where it is (a vertex's point, a primitive's centre), @N its normal (the
     // attribute "N" of the element or its point, else the polygons' normal), @index its number, @name any number
-    // attribute of the element (a vertex also reads its point's), $a to $d the values `values` gives. A formula of fewer
+    // attribute of the element (a vertex also reads its point's; @name itself is its old value), $a to $d the values `values` gives. A formula of fewer
     // numbers fills the rest with its last; the error names the element it failed at. "P" of the points is where they
     // are: setting it moves them
     std::result<void, std::string> formula_attribute(mut std::modeling::geometry& g, std::modeling::owner o, std::str name, u32 width,

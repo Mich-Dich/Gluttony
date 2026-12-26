@@ -36,6 +36,9 @@ void main() {
             break;
         }
         case 21: value = params.star; break;
+        case 23: value = params.high; break;
+        case 24:
+        case 25: value = params.flashes[at - 24]; break;
         default: value = params.fall[at - 6]; break;
     }
     imageStore(target, ivec2(at, 0), value);

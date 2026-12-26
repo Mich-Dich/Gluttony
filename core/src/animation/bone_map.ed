@@ -1,0 +1,346 @@
+import std;
+import animation::skeleton;
+import animation::pose;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // Words for the same part of a body: the first of a row stands for the others
+    private compile_time std::array<std::static_str, 16> same_words = [
+        "hips pelvis hip", "spine torso back", "chest upperchest ribcage", "neck", "head skull", "clavicle shoulder collar",
+        "upperarm uparm arm", "forearm lowerarm elbow", "hand wrist palm", "thigh upleg upperleg", "calf leg shin lowerleg knee",
+        "foot ankle", "toe toebase ball", "tail", "jaw mouth", "root armature reference",
+    ];
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Every bone's rotation in the body's space
+    private void body_rotations(GLT::animation::skeleton_asset& skeleton, std::span<std::math::transform> locals, mut std::darray<std::math::quat>& out) {
+
+        out.clear();
+        for (usize i : 0..skeleton.bones.length()) {
+            std::math::quat own = if (i < locals.length()) { locals[i].rotation } else { skeleton.bones[i].rest.rotation };
+            i32 parent = skeleton.bones[i].parent;
+            out.push(if (parent >= 0) { std::math::normalize(out[cast::saturate<usize>(parent)] * own) } else { std::math::normalize(own) });
+        }
+    }
+
+
+    private std::darray<std::math::vec3> rest_places(GLT::animation::skeleton_asset& skeleton) {
+
+        mut std::darray<std::math::mat4x3> placed = default;
+        GLT::animation::model_space(skeleton, GLT::animation::rest_pose(skeleton), mut placed);
+        mut std::darray<std::math::vec3> out = default;
+        for (std::math::mat4x3& m : placed) { out.push(m.c3); }
+        return out;
+    }
+
+
+    // How big a skeleton is: the diagonal of the box around its resting bones
+    private f32 size_of_body(GLT::animation::skeleton_asset& skeleton) {
+
+        std::darray<std::math::vec3> places = GLT::animation::rest_places(skeleton);
+        if (places.is_empty()) { return 1.0; }
+        mut std::math::vec3 low = places[0];
+        mut std::math::vec3 high = places[0];
+        for (std::math::vec3 p : places) {
+            low = std::math::min(low, p);
+            high = std::math::max(high, p);
+        }
+        return std::math::length(high - low).max(1.0e-4);
+    }
+
+
+    // What a bone's name says: its side (l, r or nothing), its part's word and its number ("mixamorig:LeftUpLeg" and
+    // "thigh_l": both "l thigh")
+    private std::string said_by(std::str name) {
+
+        mut std::str bare = name;
+        if (name.rfind(":") is std::some(i)) { bare = name.slice(i + 1, name.length()); }
+        // words: at case changes, digits and anything that is no letter
+        mut std::darray<std::string> words = default;
+        mut std::string word = default;
+        mut std::string number = default;
+        mut bool lower_before = false;
+        for (char b : bare.chars()) {
+            bool upper = b >= 'A' && b <= 'Z';
+            bool letter = upper || (b >= 'a' && b <= 'z');
+            if ((!letter || (upper && lower_before)) && !word.is_empty()) {
+                words.push(word.as_str().to_lower());
+                word.clear();
+            }
+            if (letter) { word.push(b); }
+            else if (b >= '0' && b <= '9') { number.push(b); }
+            lower_before = letter && !upper;
+        }
+        if (!word.is_empty()) { words.push(word.as_str().to_lower()); }
+        mut std::string side = default;
+        mut std::string part = default;
+        for (std::string& w : words) {
+            std::str text = w.as_str();
+            if (text == "l" || text == "left") { side = std::string::from("l"); }
+            else if (text == "r" || text == "right") { side = std::string::from("r"); }
+            else if (text != "bone" && text != "jnt" && text != "joint" && text != "def" && text != "bip") { part.push_str(text); }
+        }
+        for (std::static_str row : GLT::animation::same_words) {
+            mut std::str first = "";
+            for (std::str one : row.split(' ')) {
+                if (first.is_empty()) { first = one; }
+                if (part.as_str() == one) { part = std::string::from(first); break; }
+            }
+        }
+        // (a leading 0 says nothing: spine_01 is spine1)
+        mut std::str digits = number.as_str();
+        while (digits.starts_with("0")) { digits = digits.slice(1, digits.length()); }
+        return std::format(f"{side.as_str()} {part.as_str()} {digits}");
+    }
+
+
+    // The longest line of bones from a root to a tip, and how far along it each lies (0 to 1)
+    private (std::darray<usize>, std::darray<f32>) longest_chain(GLT::animation::skeleton_asset& skeleton) {
+
+        usize n = skeleton.bones.length();
+        std::darray<std::math::vec3> places = GLT::animation::rest_places(skeleton);
+        mut std::darray<f32> below = default;           // the longest way down from each bone
+        mut std::darray<i32> next = default;
+        below.resize(n, 0.0);
+        next.resize(n, -1);
+        for (usize back : 0..n) {
+            usize i = n - 1 - back;
+            i32 parent = skeleton.bones[i].parent;
+            if (parent < 0) { continue; }
+            usize p = cast::saturate<usize>(parent);
+            f32 way = below[i] + std::math::length(places[i] - places[p]);
+            if (next[p] < 0 || way > below[p]) {
+                below[p] = way;
+                next[p] = cast::truncate<i32>(i);
+            }
+        }
+        mut std::darray<usize> chain = default;
+        mut std::darray<f32> along = default;
+        mut std::option<usize> at = std::none;
+        for (usize i : 0..n) {
+            if (skeleton.bones[i].parent >= 0) { continue; }
+            bool better = match (at) {
+                std::some(a) => below[i] > below[a],
+                std::none => true,
+            };
+            if (better) { at = std::some(i); }
+        }
+        f32 whole = match (at) {
+            std::some(a) => below[a].max(1.0e-6),
+            std::none => 1.0,
+        };
+        while (at is std::some(i)) {
+            chain.push(i);
+            along.push(1.0 - below[i] / whole);
+            at = if (next[i] >= 0) { std::some(cast::saturate<usize>(next[i])) } else { std::none };
+        }
+        return (move chain, move along);
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    GLT::animation::retarget_plan plan_of(GLT::animation::bone_map& map, std::shared_ptr<GLT::animation::skeleton_asset> source,
+        std::shared_ptr<GLT::animation::skeleton_asset> target) {
+
+        usize n = (*target).bones.length();
+        mut std::darray<i32> partner = default;
+        mut std::darray<f32> moved = default;
+        mut std::darray<std::math::quat> turn = default;
+        partner.resize(n, -1);
+        moved.resize(n, 0.0);
+        turn.resize(n, std::math::quat{});
+        f32 size = if (map.size > 0.0) { map.size } else { GLT::animation::size_of_body(*target) / GLT::animation::size_of_body(*source) };
+        for (GLT::animation::bone_pair& pair : map.pairs) {
+            std::option<usize> s = (*source).find(pair.source.as_str());
+            std::option<usize> t = (*target).find(pair.target.as_str());
+            if (s.is_none() || t.is_none()) { continue; }
+            usize at = t.value_or(0);
+            partner[at] = cast::truncate<i32>(s.value_or(0));
+            moved[at] = if (pair.moves) { size } else { 0.0 };
+            turn[at] = std::math::quat::from_euler(std::math::deg(pair.turn.x), std::math::deg(pair.turn.y), std::math::deg(pair.turn.z));
+        }
+        mut std::darray<std::math::quat> source_rest = default;
+        mut std::darray<std::math::quat> target_rest = default;
+        std::darray<std::math::transform> none = default;
+        GLT::animation::body_rotations(*source, none.as_span(), mut source_rest);
+        GLT::animation::body_rotations(*target, none.as_span(), mut target_rest);
+        return GLT::animation::retarget_plan{
+            .source = move source,
+            .target = move target,
+            .partner = move partner,
+            .move = move moved,
+            .turn = move turn,
+            .source_rest = move source_rest,
+            .target_rest = move target_rest,
+            .facing = std::math::quat::from_axis_angle(std::math::vec3::make(0.0, 1.0, 0.0), std::math::deg(map.facing)),
+        };
+    }
+
+
+    void retarget(GLT::animation::retarget_plan& plan, GLT::animation::pose& from, mut GLT::animation::pose& out,
+        mut GLT::animation::retarget_parts& parts) {
+
+        GLT::animation::skeleton_asset& source = *plan.source;
+        GLT::animation::skeleton_asset& target = *plan.target;
+        GLT::animation::body_rotations(source, from.locals.as_span(), mut parts.source_now);
+        parts.target_now.clear();
+        out.locals.resize(target.bones.length(), std::math::transform{});
+        for (usize i : 0..target.bones.length()) {
+            std::math::transform rest = target.bones[i].rest;
+            i32 parent = target.bones[i].parent;
+            std::math::quat above = if (parent >= 0) { parts.target_now[cast::saturate<usize>(parent)] } else { std::math::quat{} };
+            mut std::math::transform local = rest;
+            if (plan.partner[i] >= 0) {
+                usize s = cast::saturate<usize>(plan.partner[i]);
+                // what the source's bone turned by in its body's space, seen from where the target looks
+                std::math::quat turned = plan.facing * parts.source_now[s] * std::math::conjugate(plan.source_rest[s]) * std::math::conjugate(plan.facing);
+                local.rotation = std::math::normalize(std::math::conjugate(above) * turned * plan.target_rest[i] * plan.turn[i]);
+                std::math::transform was = source.bones[s].rest;
+                if (s < from.locals.length()) {
+                    if (plan.move[i] > 0.0) {
+                        // its move in the source's body, taken into the target's parent
+                        i32 source_parent = source.bones[s].parent;
+                        std::math::quat out_of = if (source_parent >= 0) { plan.source_rest[cast::saturate<usize>(source_parent)] } else { std::math::quat{} };
+                        std::math::quat into = if (parent >= 0) { plan.target_rest[cast::saturate<usize>(parent)] } else { std::math::quat{} };
+                        std::math::vec3 moved = plan.facing * (out_of * (from.locals[s].translation - was.translation));
+                        local.translation = rest.translation + (std::math::conjugate(into) * moved) * plan.move[i];
+                    }
+                    std::math::vec3 grown = from.locals[s].scale;
+                    local.scale = std::math::vec3::make(rest.scale.x * grown.x / was.scale.x.max(1.0e-6), rest.scale.y * grown.y / was.scale.y.max(1.0e-6),
+                        rest.scale.z * grown.z / was.scale.z.max(1.0e-6));
+                }
+            }
+            out.locals[i] = local;
+            parts.target_now.push(std::math::normalize(above * local.rotation));
+        }
+    }
+
+
+    std::darray<GLT::animation::bone_pair> same_names(GLT::animation::skeleton_asset& source, GLT::animation::skeleton_asset& target) {
+
+        mut std::darray<GLT::animation::bone_pair> out = default;
+        for (GLT::animation::bone& b : target.bones) {
+            if (source.find(b.name.as_str()).is_some()) {
+                out.push(GLT::animation::bone_pair{ .source = b.name.clone(), .target = b.name.clone(), .moves = b.parent < 0 || out.is_empty() });
+            }
+        }
+        return out;
+    }
+
+
+    std::darray<GLT::animation::bone_pair> guess_pairs(GLT::animation::skeleton_asset& source, GLT::animation::skeleton_asset& target) {
+
+        mut std::darray<std::string> said = default;
+        for (GLT::animation::bone& b : source.bones) { said.push(GLT::animation::said_by(b.name.as_str())); }
+        mut std::darray<bool> taken = default;
+        taken.resize(said.length(), false);
+        mut std::darray<std::option<usize>> partner = default;
+        partner.resize(target.bones.length(), std::none);
+        for (usize t : 0..target.bones.length()) {
+            // the same name first, then the same meaning
+            mut std::option<usize> found = source.find(target.bones[t].name.as_str());
+            if (found.is_none()) {
+                std::string wanted = GLT::animation::said_by(target.bones[t].name.as_str());
+                for (usize s : 0..said.length()) {
+                    if (found.is_none() && !taken[s] && said[s] == wanted) { found = std::some(s); }
+                }
+            }
+            if (found is std::some(s)) {
+                if (taken[s]) { continue; }
+                taken[s] = true;
+                partner[t] = std::some(s);
+            }
+        }
+        // the main lines: what is left there, at the same share of the length
+        (std::darray<usize> source_line, std::darray<f32> source_along) = GLT::animation::longest_chain(source);
+        (std::darray<usize> target_line, std::darray<f32> target_along) = GLT::animation::longest_chain(target);
+        mut usize matched = 0;
+        for (usize t : target_line) { if (partner[t].is_some()) { matched += 1; } }
+        if (matched * 2 < target_line.length() && !source_line.is_empty()) {
+            for (usize k : 0..target_line.length()) {
+                usize t = target_line[k];
+                mut usize best = 0;
+                for (usize q : 0..source_line.length()) {
+                    if ((source_along[q] - target_along[k]).abs() < (source_along[best] - target_along[k]).abs()) { best = q; }
+                }
+                usize s = source_line[best];
+                if (partner[t].is_none()) { partner[t] = std::some(s); }
+            }
+        }
+        mut std::darray<GLT::animation::bone_pair> out = default;
+        for (usize t : 0..partner.length()) {
+            if (partner[t] is std::some(s)) {
+                out.push(GLT::animation::bone_pair{ .source = source.bones[s].name.clone(), .target = target.bones[t].name.clone(),
+                    .moves = out.is_empty() });
+            }
+        }
+        return out;
+    }
+
+
+    // A map's keys, both ways
+    private void map_entries(mut std::serialize::yaml& file, mut GLT::animation::bone_map& map) {
+
+        f32 zero = 0.0;
+        bool no = false;
+        std::math::vec3 still = std::math::vec3::make(0.0, 0.0, 0.0);
+        file.comment(mut map.header);
+        file.entry("source", mut map.source);
+        file.entry("target", mut map.target);
+        file.entry_unless("facing", mut map.facing, zero);
+        file.entry_unless("size", mut map.size, zero);
+        file.list("pairs", mut map.pairs, [&no, &still](mut std::serialize::yaml& one, mut GLT::animation::bone_pair& p) {
+            one.entry("source", mut p.source);
+            one.entry("target", mut p.target);
+            if (!one.saving() || std::math::length(p.turn - still) > 0.0) {
+                mut std::array<f32, 3> turn = [p.turn.x, p.turn.y, p.turn.z];
+                one.entry("turn", mut turn);
+                p.turn = std::math::vec3::make(turn[0], turn[1], turn[2]);
+            }
+            one.entry_unless("moves", mut p.moves, no);
+        });
+    }
+
+
+    std::string write_map(GLT::animation::bone_map& map) {
+
+        mut GLT::animation::bone_map held = map.clone();
+        mut std::serialize::yaml file = std::serialize::yaml::save_text();
+        GLT::animation::map_entries(mut file, mut held);
+        return file.text();
+    }
+
+
+    std::result<GLT::animation::bone_map, std::text::problem> read_map(std::str text) {
+
+        mut GLT::animation::bone_map out = GLT::animation::bone_map{};
+        mut std::serialize::yaml file = std::serialize::yaml::load_text(text);
+        GLT::animation::map_entries(mut file, mut out);
+        file.close()?;
+        return std::ok(move out);
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

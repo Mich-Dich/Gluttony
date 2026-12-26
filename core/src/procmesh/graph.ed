@@ -1,5 +1,6 @@
 import std;
 import script::script;
+import procmesh::looks;
 import procmesh::recipe;
 import procmesh::types;
 import procmesh::nodes;
@@ -43,6 +44,7 @@ namespace GLT::procmesh {
         std::hash_map<u64, std::graph::node_report> reports = default;
         std::hash_map<u64, GLT::procmesh::node_trace> traces = default;
         bool                                        use_cache = true;
+        bool                                        nested = false;         // an included graph's run: only what it includes from nothing linked is kept
         u64                                         failed = 0;
     }
 
@@ -758,7 +760,7 @@ namespace GLT::procmesh {
     // to its inputs
     private std::result<std::modeling::geometry, std::string> run_include(GLT::procmesh::graph_program& program, GLT::procmesh::graph_node& n,
         std::span<GLT::script::field_value> settings, mut std::darray<std::darray<GLT::procmesh::keyed>>& inputs, std::str title,
-        mut GLT::procmesh::context& ctx, mut std::darray<std::modeling::geometry>& results) {
+        mut GLT::procmesh::graph_cache& cache, mut GLT::procmesh::context& ctx, mut std::darray<std::modeling::geometry>& results) {
 
         GLT::procmesh::included_recipe& r = match (GLT::procmesh::included_of(program, n.id)) {
             std::some(x) => x,
@@ -771,14 +773,17 @@ namespace GLT::procmesh {
         mut std::darray<GLT::script::field_value> values = default;
         for (GLT::script::field_value& v : settings) { if (v.name.as_str() != "recipe") { values.push(v.clone()); } }
         mut std::darray<std::modeling::geometry> given = default;
+        mut std::darray<u64> keys = default;
         for (mut std::darray<GLT::procmesh::keyed>& linked : inputs.as_mut_span()) {
-            for (mut GLT::procmesh::keyed& k : linked.as_mut_span()) { given.push(std::take(mut k.geometry)); }
+            for (mut GLT::procmesh::keyed& k : linked.as_mut_span()) {
+                given.push(std::take(mut k.geometry));
+                keys.push(k.key);
+            }
         }
         // a graph: run here, so its results come out too
         match (r.graph) {
             std::some(inner) => {
-                mut GLT::procmesh::graph_cache inner_cache = GLT::procmesh::graph_cache{};
-                GLT::procmesh::graph_result got = GLT::procmesh::evaluate_in(*inner, values.as_span(), given.as_span(), 0, mut inner_cache, mut ctx);
+                GLT::procmesh::graph_result got = GLT::procmesh::evaluate_in(*inner, values.as_span(), given.as_span(), keys.as_span(), 0, true, mut cache, mut ctx);
                 if (ctx.stopped != GLT::procmesh::stop_reason::none) { return std::error(std::format(f"{title} ({r.path.as_str()}): {ctx.message.as_str()}")); }
                 if (!got.problem.is_empty()) { return std::error(std::format(f"{title} ({r.path.as_str()}): {got.problem.as_str()}")); }
                 for (std::modeling::geometry& value : got.results) { results.push(value.clone()); }
@@ -1162,7 +1167,7 @@ namespace GLT::procmesh {
             std::none => {},
         }
         std::darray<GLT::procmesh::trace_value> read = GLT::procmesh::traced_read(program.tables[t], values.as_span(), got.inputs.as_span());
-        if (rs.use_cache) {
+        if (rs.use_cache && !rs.nested) {
             match (cache.results.get(key)) {
                 std::some(g) => {
                     st.pure.insert(key, GLT::procmesh::keyed{ .geometry = g.clone(), .key = key });
@@ -1182,7 +1187,7 @@ namespace GLT::procmesh {
         };
         GLT::procmesh::add_report(mut rs, id, started.elapsed().as_seconds_f64(), false, "");
         GLT::procmesh::trace(mut rs, st, id, move read, std::darray<GLT::procmesh::trace_value>::from([GLT::procmesh::traced_geometry("result", made)]));
-        if (rs.use_cache) { cache.results.put(key, made.clone()); }
+        if (rs.use_cache && !rs.nested) { cache.results.put(key, made.clone()); }
         st.pure.insert(key, GLT::procmesh::keyed{ .geometry = made.clone(), .key = key });
         return std::ok(GLT::procmesh::keyed{ .geometry = move made, .key = key });
     }
@@ -1197,6 +1202,12 @@ namespace GLT::procmesh {
         GLT::procmesh::graph_node& n = asset.nodes[idx];
         u64 id = n.id;
         std::str kind = n.kind.as_str();
+        if (ctx.for_entity && program.only_shown.contains(id)) {
+            for (GLT::procmesh::graph_link& l : asset.links) {
+                if (l.from == id) { st.outputs.insert(GLT::procmesh::pin_of(id, l.output), GLT::procmesh::keyed{ .key = std::graph::key_of_text("nothing") }); }
+            }
+            return std::ok();
+        }
         usize t = GLT::procmesh::table_of_node(program, idx)?;
         mut GLT::procmesh::gathered got = GLT::procmesh::gather(program, idx, t, mut st, mut rs, mut cache, mut ctx)?;
         std::hash_map<std::string, std::graph::value> vars = GLT::procmesh::vars_now(st);
@@ -1243,7 +1254,11 @@ namespace GLT::procmesh {
         }
         mut u64 key = GLT::procmesh::key_of(n, values.as_span(), got.inputs.as_span(), asset.seed ^ GLT::procmesh::salt_of(n, st));
         if (including) { key = std::graph::mix(key, GLT::procmesh::included_key(program, id)); }
-        if (rs.use_cache) {
+        // of an included graph's run only the assets it includes as they are: the rest hangs on what was handed in
+        mut bool handed = false;
+        for (std::darray<GLT::procmesh::keyed>& linked : got.inputs) { if (!linked.is_empty()) { handed = true; } }
+        bool kept = rs.use_cache && (!rs.nested || (including && !handed));
+        if (kept) {
             match (cache.results.get(key)) {
                 std::some(g) => {
                     st.outputs.insert(GLT::procmesh::pin_of(id, 0), GLT::procmesh::keyed{ .geometry = g.clone(), .key = key });
@@ -1261,6 +1276,7 @@ namespace GLT::procmesh {
                             }
                         }
                     }
+                    GLT::procmesh::put_also(program, t, mut st, id, g, key);
                     GLT::procmesh::add_report(mut rs, id, 0.0, true, "");
                     GLT::procmesh::trace(mut rs, st, id, read.clone(), std::darray<GLT::procmesh::trace_value>::from([GLT::procmesh::traced_geometry("result (kept)", g)]));
                     return std::ok();
@@ -1273,7 +1289,7 @@ namespace GLT::procmesh {
         std::string title = asset.title_of(id);
         mut std::darray<std::modeling::geometry> results = default;
         std::result<std::modeling::geometry, std::string> made = if (including) {
-            GLT::procmesh::run_include(program, n, values.as_span(), mut got.inputs, title.as_str(), mut ctx, mut results)
+            GLT::procmesh::run_include(program, n, values.as_span(), mut got.inputs, title.as_str(), mut cache, mut ctx, mut results)
         } else {
             GLT::procmesh::build_table(program, t, values.as_span(), mut got.inputs, title.as_str(), mut ctx)
         };
@@ -1282,11 +1298,12 @@ namespace GLT::procmesh {
             std::ok(g) => {
                 GLT::procmesh::add_report(mut rs, id, seconds, false, "");
                 GLT::procmesh::trace(mut rs, st, id, read.clone(), std::darray<GLT::procmesh::trace_value>::from([GLT::procmesh::traced_geometry("result", g)]));
-                if (rs.use_cache) { cache.results.put(key, g.clone()); }
+                if (kept) { cache.results.put(key, g.clone()); }
                 st.outputs.insert(GLT::procmesh::pin_of(id, 0), GLT::procmesh::keyed{ .geometry = g.clone(), .key = key });
+                GLT::procmesh::put_also(program, t, mut st, id, g, key);
                 for (usize k : 0..results.length()) {
                     u64 rkey = std::graph::mix(key, cast<u64>(k + 1));
-                    if (rs.use_cache) { cache.results.put(rkey, results[k].clone()); }
+                    if (kept) { cache.results.put(rkey, results[k].clone()); }
                     st.outputs.insert(GLT::procmesh::pin_of(id, cast::truncate<u32>(k + 1)), GLT::procmesh::keyed{ .geometry = results[k].clone(), .key = rkey });
                 }
                 return std::ok();
@@ -1296,6 +1313,18 @@ namespace GLT::procmesh {
                 GLT::procmesh::add_report(mut rs, id, seconds, false, why.as_str());
                 return std::error(why.clone());
             },
+        }
+    }
+
+
+    // The further results of node `id` (of table `t`), which it left on `made`, on their pins
+    private void put_also(GLT::procmesh::graph_program& program, usize t, mut GLT::procmesh::run_values& st, u64 id, std::modeling::geometry& made, u64 key) {
+
+        if (program.tables[t].also.is_empty()) { return; }
+        std::darray<GLT::procmesh::node_output> more = GLT::procmesh::also_outputs(program.tables[t]);
+        for (usize k : 0..more.length()) {
+            st.outputs.insert(GLT::procmesh::pin_of(id, cast::truncate<u32>(k + 1)),
+                GLT::procmesh::keyed{ .geometry = GLT::procmesh::also_value(made, more[k].name.as_str()), .key = std::graph::mix(key, cast<u64>(k + 1)) });
         }
     }
 
@@ -2013,7 +2042,8 @@ namespace GLT::procmesh {
             mut GLT::procmesh::context& ctx) override {
 
             mut GLT::procmesh::graph_cache cache = GLT::procmesh::graph_cache{};
-            mut GLT::procmesh::graph_result r = GLT::procmesh::evaluate_in(this, values, inputs, 0, mut cache, mut ctx);
+            std::darray<u64> unkeyed = default;
+            mut GLT::procmesh::graph_result r = GLT::procmesh::evaluate_in(this, values, inputs, unkeyed.as_span(), 0, false, mut cache, mut ctx);
             return match (std::take(mut r.made)) {
                 std::some(g) => g,
                 std::none => {
@@ -2349,16 +2379,95 @@ namespace GLT::procmesh {
     }
 
 
+    // Whether link `l` of `program` leads to where only the look of copies goes: an instance node's piece, an input an
+    // included graph uses so, or a node that is itself only shown
+    private bool leads_to_shown(GLT::procmesh::graph_program& program, GLT::procmesh::graph_link& l) {
+
+        if (!l.setting.is_empty()) { return false; }
+        if (program.only_shown.contains(l.to)) { return true; }
+        std::str kind = match (program.asset.index_of(l.to)) {
+            std::some(i) => program.asset.nodes[i].kind.as_str(),
+            std::none => return false,
+        };
+        if (kind == "instance") { return l.input == 0; }
+        if (kind != GLT::procmesh::include_node) { return false; }
+        // which of the included graph's inputs it is: the links into the node in their order
+        mut u32 nth = 0;
+        for (GLT::procmesh::graph_link& other : program.asset.links) {
+            if (other.to != l.to || !other.setting.is_empty()) { continue; }
+            if (other.from == l.from && other.output == l.output) { break; }
+            nth += 1;
+        }
+        return match (GLT::procmesh::included_of(program, l.to)) {
+            std::some(r) => match (r.graph) {
+                std::some(inner) => (*inner).inputs_only_shown.contains(nth),
+                std::none => false,
+            },
+            std::none => false,
+        };
+    }
+
+
+    // Works out `program`'s only_shown and inputs_only_shown (its includes were read)
+    private void find_only_shown(mut GLT::procmesh::graph_program& program) {
+
+        mut bool more = true;
+        while (more) {
+            more = false;
+            for (GLT::procmesh::graph_node& n : program.asset.nodes.clone()) {
+                std::str kind = n.kind.as_str();
+                bool makes = kind == GLT::procmesh::include_node || kind == GLT::procmesh::input_node || match (GLT::procmesh::table_index(program, kind)) {
+                    std::some(t) => program.tables[t].category.as_str() != "Flow",
+                    std::none => false,
+                };
+                if (!makes || program.only_shown.contains(n.id)) { continue; }
+                mut bool linked = false;
+                mut bool shown = true;
+                for (GLT::procmesh::graph_link& l : program.asset.links) {
+                    if (l.from != n.id) { continue; }
+                    linked = true;
+                    if (!GLT::procmesh::leads_to_shown(program, l)) { shown = false; }
+                }
+                if (!linked || !shown) { continue; }
+                program.only_shown.push(n.id);
+                more = true;
+            }
+        }
+        mut std::darray<u32> used = default;
+        for (GLT::procmesh::graph_node& n : program.asset.nodes) {
+            if (n.kind.as_str() != GLT::procmesh::input_node) { continue; }
+            std::string written = program.asset.setting(n.id, "index").value_or(std::string::from("0"));
+            match (std::graph::read_plain(written.as_str())) {
+                std::some(v) => {
+                    u32 index = if (v.is_text()) { 0 } else { cast::saturate<u32>(v.numbers[0]) };
+                    if (v.is_text() || !program.only_shown.contains(n.id)) { used.push(index); }
+                    else if (!program.inputs_only_shown.contains(index)) { program.inputs_only_shown.push(index); }
+                },
+                std::none => { program.only_shown.clear(); return; },     // an input worked out while it runs: any of them
+            }
+        }
+        program.inputs_only_shown.retain([&used](u32& i) { return !used.contains(i); });
+    }
+
+
     // program_in with the paths of the graphs that include this one (outermost first): an asset on that chain is not read
-    // again
+    // again. `known`: the assets read so far, by path: one that many nodes include (a plant all over an island) is read once
     private std::result<GLT::procmesh::graph_program, std::string> program_chained(GLT::procmesh::graph_asset& asset,
         GLT::procmesh::generator_registry& registry, std::option<std::shared_ptr<std::thread_pool>> workers, std::filesystem::path& root,
-        std::darray<std::string>& chain) {
+        std::darray<std::string>& chain, mut std::hash_map<std::string, GLT::procmesh::included_recipe>& known) {
 
         mut GLT::procmesh::graph_program out = GLT::procmesh::program_of(asset, registry, workers.clone())?;
+        out.content = root.clone();
+        out.looks = std::some(GLT::procmesh::known_looks::make());
         for (GLT::procmesh::graph_node& n : asset.nodes) {
             if (n.kind.as_str() != GLT::procmesh::include_node) { continue; }
             mut GLT::procmesh::included_recipe r = GLT::procmesh::included_recipe{ .node = n.id, .path = GLT::procmesh::included_path(asset, n.id) };
+            if (known.contains(r.path)) {
+                r = known[r.path].clone();
+                r.node = n.id;
+                out.included.push(move r);
+                continue;
+            }
             std::str path = r.path.as_str();
             if (path.is_empty()) {
                 r.problem = std::string::from("it names no asset: pick one in its recipe setting");
@@ -2377,16 +2486,16 @@ namespace GLT::procmesh {
                                 std::ok(inner) => {
                                     mut std::darray<std::string> deeper = chain.clone();
                                     deeper.push(r.path.clone());
-                                    match (GLT::procmesh::program_chained(inner, registry, workers.clone(), root, deeper)) {
+                                    match (GLT::procmesh::program_chained(inner, registry, workers.clone(), root, deeper, mut known)) {
                                         std::error(why) => { r.problem = std::format(f"{path}: {why.as_str()}"); },
                                         std::ok(p) => {
                                             // its includes' files decide what it makes too
                                             for (GLT::procmesh::included_recipe& deep : p.included) { r.key = std::graph::mix(r.key, deep.key); }
-                                            GLT::procmesh::generator_table t = GLT::procmesh::table_of_program(p.clone(), path);
-                                            r.parameters = t.parameters.clone();
-                                            r.table = std::some(t.clone());
+                                            std::shared_ptr<GLT::procmesh::graph_program> shared = std::shared_ptr<GLT::procmesh::graph_program>::make(p.clone());
+                                            r.parameters = p.parameters.clone();
+                                            r.table = std::some(GLT::procmesh::table_of_program(shared.clone(), path));
                                             for (GLT::procmesh::graph_variable& v : inner.variables) { if (v.output) { r.outputs.push(v.clone()); } }
-                                            r.graph = std::some(std::shared_ptr<GLT::procmesh::graph_program>::make(p.clone()));
+                                            r.graph = std::some(move shared);
                                         },
                                     }
                                 },
@@ -2410,6 +2519,8 @@ namespace GLT::procmesh {
                     },
                 }
             }
+            // (what is wrong may be the way here: a circle, too many levels)
+            if (r.problem.is_empty()) { known.insert(r.path.clone(), r.clone()); }
             out.included.push(move r);
         }
         for (GLT::procmesh::graph_node& n : asset.nodes) {
@@ -2428,15 +2539,15 @@ namespace GLT::procmesh {
             }
             out.enums.push(move e);
         }
+        GLT::procmesh::find_only_shown(mut out);
         return std::ok(move out);
     }
 
 
-    // `program` as a generator table named `name`
-    private GLT::procmesh::generator_table table_of_program(GLT::procmesh::graph_program program, std::str name) {
+    GLT::procmesh::generator_table table_of_program(std::shared_ptr<GLT::procmesh::graph_program> program, std::str name) {
 
-        std::darray<GLT::script::field_info> parameters = program.parameters.clone();
-        std::shared_ptr<GLT::procmesh::recipe_program> shared = std::shared_ptr<GLT::procmesh::graph_program>::make(move program);
+        std::darray<GLT::script::field_info> parameters = (*program).parameters.clone();
+        std::shared_ptr<GLT::procmesh::recipe_program> shared = move program;
         return GLT::procmesh::generator_table{
             .name = std::string::from(name),
             .description = std::string::from("A graph recipe"),
@@ -2453,7 +2564,8 @@ namespace GLT::procmesh {
 
         mut std::darray<std::string> chain = default;
         if (!name.is_empty()) { chain.push(std::string::from(name)); }
-        return GLT::procmesh::program_chained(asset, registry, workers.clone(), root, chain);
+        mut std::hash_map<std::string, GLT::procmesh::included_recipe> read = default;
+        return GLT::procmesh::program_chained(asset, registry, workers.clone(), root, chain, mut read);
     }
 
 
@@ -2461,7 +2573,18 @@ namespace GLT::procmesh {
         GLT::procmesh::generator_registry& registry, std::option<std::shared_ptr<std::thread_pool>> workers, std::filesystem::path root) {
 
         GLT::procmesh::graph_program program = GLT::procmesh::program_in(asset, name, registry, workers.clone(), root.clone())?;
-        return std::ok(GLT::procmesh::table_of_program(move program, name));
+        return std::ok(GLT::procmesh::table_of_program(std::shared_ptr<GLT::procmesh::graph_program>::make(move program), name));
+    }
+
+
+    void files_read(GLT::procmesh::graph_program& program, mut std::darray<std::string>& files) {
+
+        for (GLT::procmesh::included_recipe& r : program.included) {
+            if (r.path.is_empty() || files.contains(r.path)) { continue; }
+            files.push(r.path.clone());
+            if (r.graph is std::some(inner)) { GLT::procmesh::files_read(*inner, mut files); }
+        }
+        for (GLT::procmesh::enum_read& e : program.enums) { if (!e.path.is_empty() && !files.contains(e.path)) { files.push(e.path.clone()); } }
     }
 
 
@@ -2486,20 +2609,23 @@ namespace GLT::procmesh {
         u64 target, mut GLT::procmesh::graph_cache& cache, mut GLT::procmesh::context& ctx) {
 
         std::darray<std::modeling::geometry> none = default;
+        std::darray<u64> unkeyed = default;
         // a reroute shown: what it passes on
         u64 shown = match (program.rerouted.get(target)) {
             std::some(x) => x,
             std::none => target,
         };
-        return GLT::procmesh::evaluate_in(program, values, none.as_span(), shown, mut cache, mut ctx);
+        return GLT::procmesh::evaluate_in(program, values, none.as_span(), unkeyed.as_span(), shown, false, mut cache, mut ctx);
     }
 
 
-    // evaluate_graph with `inputs` for the `input` nodes (an included graph's)
+    // evaluate_graph with `inputs` for the `input` nodes (`input_keys`: their keys where they are known, else none); `nested`: a run inside another graph's, with that one's cache
     private GLT::procmesh::graph_result evaluate_in(GLT::procmesh::graph_program& program, std::span<GLT::script::field_value> values,
-        std::span<std::modeling::geometry> inputs, u64 target, mut GLT::procmesh::graph_cache& cache, mut GLT::procmesh::context& ctx) {
+        std::span<std::modeling::geometry> inputs, std::span<u64> input_keys, u64 target, bool nested, mut GLT::procmesh::graph_cache& cache, mut GLT::procmesh::context& ctx) {
 
         std::time::instant started = std::time::instant::now();
+        if (ctx.content.as_str().is_empty()) { ctx.content = program.content.clone(); }
+        if (ctx.looks.is_none()) { ctx.looks = program.looks.clone(); }
         if (ctx.workers.is_none()) { ctx.workers = program.workers.clone(); }   // the nodes may split their work over them
         GLT::procmesh::graph_asset& asset = program.asset;
         mut GLT::procmesh::graph_result out = GLT::procmesh::graph_result{};
@@ -2511,8 +2637,8 @@ namespace GLT::procmesh {
             out.problem = std::string::from("the graph has no start node: add one (Flow, start) and step from it to the output");
             return out;
         }
-        mut GLT::procmesh::run_state rs = GLT::procmesh::run_state{ .budget = std::graph::budget{ .limit = asset.node_limit } };
-        if (!cache.shared) { cache.results.begin(); }
+        mut GLT::procmesh::run_state rs = GLT::procmesh::run_state{ .budget = std::graph::budget{ .limit = asset.node_limit }, .nested = nested };
+        if (!cache.shared && !nested) { cache.results.begin(); }
         mut GLT::procmesh::run_values st = GLT::procmesh::run_values{ .params = GLT::procmesh::parameter_vars(asset, values) };
         match (asset.tiles) {
             std::some(tiles) => {
@@ -2548,9 +2674,9 @@ namespace GLT::procmesh {
                 return out;
             },
         }
-        for (std::modeling::geometry& g : inputs) {
-            st.input_keys.push(GLT::procmesh::content_key(g));
-            st.inputs.push(g.clone());
+        for (usize i : 0..inputs.length()) {
+            st.input_keys.push(if (i < input_keys.length()) { input_keys[i] } else { GLT::procmesh::content_key(inputs[i]) });
+            st.inputs.push(inputs[i].clone());
         }
         match (GLT::procmesh::run_line(program, start, mut st, mut rs, mut cache, mut ctx)) {
             std::ok(_) => {},
@@ -2598,7 +2724,7 @@ namespace GLT::procmesh {
                 std::none => { out.problem = std::format(f"there is no node {target}"); },
             }
         }
-        if (!cache.shared) { cache.results.sweep(); }
+        if (!cache.shared && !nested) { cache.results.sweep(); }
         for (std::map_entry<u64, std::graph::node_report> e : rs.reports.entries()) { out.reports.push(e.value.clone()); }
         out.reports.sort_by([](std::graph::node_report& a, std::graph::node_report& b) { return a.node < b.node; });
         for (std::map_entry<u64, GLT::procmesh::node_trace> e : rs.traces.entries()) { out.traces.push(e.value.clone()); }
@@ -3279,7 +3405,8 @@ namespace GLT::procmesh {
     }
 
 
-    std::result<GLT::procmesh::enum_asset, std::text::problem> parse_enum(std::str text) {
+    // An enum asset of the format before YAML: `item diesel "What it means";`
+    private std::result<GLT::procmesh::enum_asset, std::text::problem> parse_items(std::str text) {
 
         mut GLT::procmesh::enum_asset out = GLT::procmesh::enum_asset{};
         mut u32 line = 0;
@@ -3289,8 +3416,8 @@ namespace GLT::procmesh {
             if (l.is_empty()) { continue; }
             if (l.starts_with("//")) {
                 if (out.items.is_empty()) {
-                    out.header.push_str(l);
-                    out.header.push_str("\n");
+                    if (!out.header.is_empty()) { out.header.push('\n'); }
+                    out.header.push_str(l.slice(2, l.length()).trim());
                 }
                 continue;
             }
@@ -3308,30 +3435,54 @@ namespace GLT::procmesh {
                 },
                 std::none => {},
             }
-            if (!GLT::procmesh::is_word(name)) {
-                return std::error(std::text::problem::at(line, std::format(f"{name} isn't a word (letters, digits and _)").as_str()));
-            }
-            for (GLT::procmesh::enum_item& it : out.items) {
-                if (it.name.as_str() == name) { return std::error(std::text::problem::at(line, std::format(f"{name} comes twice").as_str())); }
-            }
             out.items.push(GLT::procmesh::enum_item{ .name = std::string::from(name), .tooltip = move tooltip });
         }
-        if (out.items.is_empty()) { return std::error(std::text::problem::at(line, "an enum needs an item")); }
+        return std::ok(move out);
+    }
+
+
+    // An enum asset and its file, both ways
+    private void enum_entries(mut std::serialize::yaml& file, mut GLT::procmesh::enum_asset& asset) {
+
+        std::string nothing = std::string{};
+        file.comment(mut asset.header);
+        file.list("items", mut asset.items, [&nothing](mut std::serialize::yaml& one, mut GLT::procmesh::enum_item& item) {
+            one.entry("name", mut item.name);
+            one.entry_unless("tooltip", mut item.tooltip, nothing);
+        });
+    }
+
+
+    std::result<GLT::procmesh::enum_asset, std::text::problem> parse_enum(std::str text) {
+
+        mut GLT::procmesh::enum_asset out = GLT::procmesh::enum_asset{};
+        if (std::graph::is_blocks_text(text)) {
+            out = GLT::procmesh::parse_items(text)?;
+        } else {
+            mut std::serialize::yaml file = std::serialize::yaml::load_text(text);
+            GLT::procmesh::enum_entries(mut file, mut out);
+            file.close()?;
+        }
+        if (out.items.is_empty()) { return std::error(std::text::problem{ .message = std::string::from("an enum needs an item") }); }
+        for (usize i : 0..out.items.length()) {
+            std::str name = out.items[i].name.as_str();
+            if (!GLT::procmesh::is_word(name)) {
+                return std::error(std::text::problem{ .message = std::format(f"{name} isn't a word (letters, digits and _)") });
+            }
+            for (usize k : 0..i) {
+                if (out.items[k].name.as_str() == name) { return std::error(std::text::problem{ .message = std::format(f"{name} comes twice") }); }
+            }
+        }
         return std::ok(move out);
     }
 
 
     std::string enum_text(GLT::procmesh::enum_asset& asset) {
 
-        mut std::string out = asset.header.clone();
-        for (GLT::procmesh::enum_item& it : asset.items) {
-            if (it.tooltip.is_empty()) {
-                out.push_str(std::format(f"item {it.name.as_str()};\n").as_str());
-            } else {
-                out.push_str(std::format(f"item {it.name.as_str()} {GLT::procmesh::escaped(it.tooltip.as_str()).as_str()};\n").as_str());
-            }
-        }
-        return out;
+        mut GLT::procmesh::enum_asset held = asset.clone();
+        mut std::serialize::yaml file = std::serialize::yaml::save_text();
+        GLT::procmesh::enum_entries(mut file, mut held);
+        return file.text();
     }
 
 
@@ -3558,8 +3709,34 @@ namespace GLT::procmesh {
         } else {
             out.step_outs.push(std::string{});
             out.outputs.push(GLT::procmesh::node_output{ .name = std::string::from(GLT::procmesh::value_kind_name(table.gives)), .value_type = GLT::procmesh::type_of_kind(table.gives) });
+            for (GLT::procmesh::node_output& more : GLT::procmesh::also_outputs(table)) { out.outputs.push(more.clone()); }
         }
         return out;
+    }
+
+
+    std::darray<GLT::procmesh::node_output> also_outputs(GLT::procmesh::node_table& table) {
+
+        mut std::darray<GLT::procmesh::node_output> out = default;
+        if (table.also.is_empty()) { return out; }
+        for (std::str one : table.also.as_str().split(',')) {
+            mut std::darray<std::str> parts = default;
+            for (std::str part : one.split(':')) { parts.push(part.trim()); }
+            if (parts.is_empty() || parts[0].is_empty()) { continue; }
+            bool vector = parts.length() > 1 && parts[1] == "vector";
+            out.push(GLT::procmesh::node_output{ .name = std::string::from(parts[0]),
+                .value_type = GLT::procmesh::type_of_kind(if (vector) { GLT::procmesh::value_kind::vector } else { GLT::procmesh::value_kind::number }) });
+        }
+        return out;
+    }
+
+
+    std::modeling::geometry also_value(std::modeling::geometry& made, std::str name) {
+
+        std::modeling::handle h = made.find(std::modeling::owner::detail, name);
+        if (!h.valid()) { return GLT::procmesh::number_value(0.0); }
+        if (made.attributes[cast<usize>(h.index)].width >= 3) { return GLT::procmesh::vector_value(made.get_vec3(h, 0)); }
+        return GLT::procmesh::number_value(cast<f64>(made.get_f32(h, 0)));
     }
 
 
@@ -3699,7 +3876,7 @@ namespace GLT::procmesh {
             .color = 0x5f9fa6,
             .create = [](std::str file) -> std::result<void, std::string> {
                 mut GLT::procmesh::enum_asset asset = GLT::procmesh::enum_asset{
-                    .header = std::string::from("// An enum: double-click it to edit its items\n"),
+                    .header = std::string::from("An enum: double-click it to edit its items"),
                 };
                 asset.items.push(GLT::procmesh::enum_item{ .name = std::string::from("first") });
                 asset.items.push(GLT::procmesh::enum_item{ .name = std::string::from("second") });
@@ -3718,7 +3895,7 @@ namespace GLT::procmesh {
             .color = 0x8a6fbf,
             .create = [](std::str file) -> std::result<void, std::string> {
                 mut GLT::procmesh::graph_asset asset = GLT::procmesh::graph_asset{
-                    .header = std::string::from("// A procedural mesh made by a graph: double-click it to edit the nodes\n"),
+                    .header = std::string::from("A procedural mesh made by a graph: double-click it to edit the nodes"),
                 };
                 asset.parameters.push(GLT::procmesh::graph_parameter{ .name = std::string::from("size"), .value_type = GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_f32),
                     .text = std::string::from("1"), .min = 0.1, .max = 10.0, .tooltip = std::string::from("How big it is (m)") });
@@ -3752,7 +3929,7 @@ namespace GLT::procmesh {
             .color = 0x5f9f6a,
             .create = [](std::str file) -> std::result<void, std::string> {
                 mut GLT::procmesh::graph_asset asset = GLT::procmesh::graph_asset{
-                    .header = std::string::from("// A terrain made by a graph, tile by tile: double-click it to edit the nodes in the Terrain editor\n"),
+                    .header = std::string::from("A terrain made by a graph, tile by tile: double-click it to edit the nodes in the Terrain editor"),
                     .tiles = std::some(GLT::procmesh::graph_tiles{ .size = 256.0, .first_x = -2, .first_z = -2, .last_x = 1, .last_z = 1, .gap = 8.0, .preview = 4 }),
                 };
                 asset.parameters.push(GLT::procmesh::graph_parameter{ .name = std::string::from("cells"), .value_type = GLT::procmesh::data_type::of(GLT::procmesh::scalar_type::t_u32),

@@ -131,6 +131,10 @@ namespace GLT::render {
         // "colors" of its geometry, in place of any it had. Fails when the counts don't match
         static std::result<GLT::render::mesh_asset, std::string> colored(GLT::render::mesh_asset base,
             std::span<GLT::render::color_vertex> colors);
+
+        // `base` with other settings of its detail, or with its slots named otherwise (as many as it has)
+        static GLT::render::mesh_asset with_detail(GLT::render::mesh_asset& base, GLT::render::mesh_detail detail);
+        static GLT::render::mesh_asset with_slots(GLT::render::mesh_asset& base, std::span<GLT::render::material_slot> slots);
     }
 
 

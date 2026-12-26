@@ -16,6 +16,31 @@ again, a quarter of the waves at a time. A wind that jumps by 90 degrees has tur
 wind that only changes its strength makes the waves higher or lower where they are. What the land leaves of the
 changed sea is worked out on the engine's workers meanwhile. The swell comes from far away: it keeps its own way.
 
+## Another sea in one place
+
+**Sea area** (`water::sea_area`, on any entity) gives the oceans another sea inside an area: a storm's around an island, a calm bay. It has nothing
+to do with the weather: a stormy sky (the sky plugin's *Weather area*) doesn't make it, and it doesn't make a stormy sky. Put both on one
+entity for a storm with its sea.
+
+- **Where:** a circle around the entity, or an outline through *Outline points* (child entities that you move in the Scene; it gets six to begin
+  with), filled or only a ring along its edge, with a transition around it in meters.
+- **What:** a preset (calm lagoon to storm) or your own wind, fetch, choppiness, swell, breakers, foam and roughness. The wind only makes the waves;
+  nothing else feels it. The waves run the way the ocean's do, and the water keeps the ocean's colours.
+- **When:** switched on, off or changed it takes its transition time (while editing a second at most).
+- **Several:** areas whose seas differ by less than a tenth are one where they overlap; of others the one changed or switched on last counts.
+  Four can lie in one ocean at a time (the last changed ones); each change of one counts as another until it is done.
+
+There is no seam: the sea in an area is the ocean's own waves, one by one, with other heights (`src/places`). What floats, the shore, the renderers'
+caustics and the CPU's `water_height` all know it. One thing changes outside: the ocean's breakers get as long as the highest
+that it or one of its areas asks for (9 m a meter of height), so that a storm's breakers are not too steep; the ocean's own keep their height.
+
+## Rain and gales
+
+While it rains (the world's `environment.rain`, set by whoever makes the weather) the sea shows the drops' rings and white crowns from close by, specks further off
+and a paler, rougher sea far out, in sheets that sweep with the wind. From 12 m/s on the wind that makes a sea's waves takes **spray** off
+the sharp, high crests, all of it at 24 m/s (`src/spindrift`): sheets of fine drops that fly downwind. It is one mesh whose vertices look for
+a crest with the material's own wave functions, so it comes from the waves that are drawn; it costs nothing under that wind.
+
 ## Using it
 
 Put a `water::ocean` ("Ocean" in the Inspector) on an entity with a transform:
@@ -491,7 +516,9 @@ wave within 40 m of a wall, and one lookup per `water::sample`. What stands in t
 fifteenth pass.
 
 **The surface** (`shader/water.material`): the normal per pixel from the waves and ripples (what is too small to see
-roughens the surface instead); the wind's gusts roughen the water in patches that drift with it, with calmer, glossier
+roughens the surface instead). The waves the mesh has bring their slopes with it (`vertex()` puts them into its colour and
+tangent), a pixel adds only the shorter ones, and as the wind's waves come the longest first, it stops at the first that are
+too small to see (rays, which meet no such mesh, add up all); the wind's gusts roughen the water in patches that drift with it, with calmer, glossier
 water between them. From above: reflection of a sky gradient and of the sun (its glitter sharpens
 and blurs with the roughness). How much the water mirrors is taken over the whole pixel: rough water seen low shows
 the faces of its waves, so it mirrors far less than a flat sheet would (Bruneton and Neyret's mean Fresnel), mirrors
@@ -568,6 +595,8 @@ Its modules are exported as `water`: game code that makes oceans imports them (`
 | `src/buoyancy.edh/.ed` | What floats: a body's columns (`profile_of`), the water's push on it (`push_of`: lift, damping, drag); `water::buoyancy::floating` |
 | `src/stir.edh/.ed` | The stirred water: the grid (`water::stir::layer`), bodies as it sees them (`solid`, a hull's faces), `press`, `churn`, its walls (`clear_standing`, `stand_solids`, `stand_ground`, `stand_triangles`, `wall_up`) and the sea against them (`wash`), `advance`, its texture (`picture`) and the material's values; `water::stir::stirring` |
 | `src/shore.edh/.ed` | The ocean's shore: the map of what the land does to the sea (`bake`: depth, distance to land, shelter from eight ways, the waves' lag for eight ways and two lengths, the land that throws waves back), what that means for a sea (`calm_of`: the shares, the lag and its slope, the depth, the walls), the material's shore texture (`picture`) |
+| `src/places.edh/.ed` | `water::sea_area`: other seas in places (which waves they have there, the material's values, their outlines' texture) |
+| `src/spindrift.edh/.ed`, `shader/spindrift.glsl` | The spray a gale takes off the crests; its material is put together with `water.material`'s waves |
 | `src/clipmap.edh/.ed` | The rings' mesh, and the shader's choice of cells on the CPU (for the test) |
 | `shader/water.material` | The material: `vertex()` places the rings and moves them (waves, breakers, wake, stirred water), `surface()` shades |
 | `test/water_test.ed` | Without a window: the waves a wind makes (the same lengths for every wind), the swell, depth, the CPU surface, one ring over every point of the square, the material's values, presets and edits on the material, the renderer's surface, the breakers (trains, which lobes break, the lean), a wake's trail and wash, the stirred water (where a line goes through each shape, a hull's faces, a crate dropped in, plates as a hull, a driven hull's bow wave, trough and white water, a propeller's churn, the texture; areas: several grids and the material's places, a hull that pushes evenly, a graph that places a grid, rectangles and grids that lie turned, a grid laid anew, levels as one water, three levels with a turning boat for two minutes, and what a pass costs), floating (a body's columns, how deep it lies, slamming in, a tipped raft, a hull's drag along and across, a dropped cube with and without the stirred water under it), the shore map (an island's shelter from every way and how it fills in, a beach's depth, the shares for a swell and a wind from different ways, the surface behind the island on the plugin's and on core's side, the texture), walls (a quay: calm behind it, the wave piled up before it; a beach as a height field, turned too; a block of triangles, the same as a bridge and on its side; an open sheet of ground; the sea washing against a wall), and that the material's code compiles |
@@ -604,7 +633,8 @@ beach (a height field, 180 m across at the waterline, on a shelf that falls off 
 `GLT_WATER_DEMO_EYE="-260 330 -700" GLT_WATER_DEMO_TARGET="0 0 -240"` (the crests bending in around the island), the
 beach from close by with `GLT_WATER_DEMO_EYE="-30 14 -420" GLT_WATER_DEMO_TARGET="-10 0 -365"`, the mole with
 `GLT_WATER_DEMO_EYE="-150 60 -600" GLT_WATER_DEMO_TARGET="-40 0 -500"`. `GLT_WATER_DEMO_WIND="speed direction turn"` gives the
-world a wind with its arrows drawn, which blows `turn` degrees further after ten seconds, to watch the sea follow it.
+world a wind with its arrows drawn, which blows `turn` degrees further after ten seconds, to watch the sea follow it. `GLT_WATER_DEMO_SEA_AREA="x z radius"` puts a storm's sea there (a fourth number: with
+an outline).
 
 ## Floating things on it
 

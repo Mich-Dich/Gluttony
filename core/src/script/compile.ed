@@ -443,6 +443,15 @@ namespace GLT::script {
                 run.push_str("            }\n");
             }
         }
+        // an animation event's: the event of its only way on, the number that came with it given
+        for (u64 entry : std::graph::entries_of(doc, "on_animation_event")) {
+            std::option<u64> first = doc.step_from(entry, 0);
+            if (first.is_none()) { continue; }
+            run.push_str(std::format(f"            if (event == {GLT::script::input_event(entry, 0)}) {{\n                // on_animation_event {entry}\n                f.state.runs = 0;\n").as_str());
+            run.push_str(std::format(f"                f.state.outputs.insert({entry}, f.given.clone());\n").as_str());
+            run.push_str(GLT::script::line_code(mut w, first, 16).as_str());
+            run.push_str("            }\n");
+        }
         run.push_str("            return std::ok();\n        }\n");
         if (!w.problem.is_empty()) { return std::error(w.problem.clone()); }
 

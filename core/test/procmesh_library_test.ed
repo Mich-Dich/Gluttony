@@ -48,7 +48,10 @@ i32 main() {
     run_time check (asset.seed == 3 && asset.ghosts.length() == 2 && asset.tiles.is_some() && asset.parameters[0].max == 9.0
         && asset.links[1].part == 2 && asset.next_id == 10) else "what the blocks and links say";
     std::string written = GLT::procmesh::write_graph(asset);
-    run_time check (written.as_str() == text) else f"written back the same:\n{written.as_str()}";
+    run_time check (!std::graph::is_blocks_text(written.as_str()) && written.contains("\n  ghost: (4, 5)\n")) else f"written as YAML:\n{written.as_str()}";
+    GLT::procmesh::graph_asset again = GLT::procmesh::parse_graph(written.as_str()).expect("the YAML reads");
+    run_time check (GLT::procmesh::graph_key(again) == GLT::procmesh::graph_key(asset) && GLT::procmesh::write_graph(again).as_str() == written.as_str()
+        && again.links[1].part == 2 && again.parameters[0].tooltip.as_str() == "How wide") else "it is the same graph";
     run_time check (GLT::procmesh::parse_graph("procedural_graph {\n}\nweather {\n    rain = 1;\n}\n").is_error()) else "a block it hasn't got";
     run_time check (GLT::procmesh::parse_graph("parameter p {\n    type = geometry;\n}\n").is_error()) else "a geometry parameter";
     std::println("procmesh_library_test: everything passed");

@@ -78,7 +78,7 @@ The launcher is built the same way from `launcher/`. `edaxc test` in `core/`, `p
 
 ## Documentation
 
-The wiki explains the engine in depth: the plugin API, sessions, materials, the renderer, the editor and how to write a game. The READMEs in this repository stay short and describe their own folder. Scripting and the game code: `docs/scripting.md`. Plans and their progress are in `docs/roadmap/` (mesh editor, discrete LODs and virtual geometry: `docs/roadmap/mesh_detail.md`; lighting, shadows, sky and post-processing: `docs/roadmap/renderer.md`; procedural generation and the Storm Keeper game: `docs/roadmap/procedural.md`; procedural meshes, Edax scripts and node graphs: `docs/roadmap/procedural_mesh.md`).
+The wiki explains the engine in depth: the plugin API, sessions, materials, the renderer, the editor and how to write a game. The READMEs in this repository stay short and describe their own folder. Scripting and the game code: `docs/scripting.md`. Plans and their progress are in `docs/roadmap/` (mesh editor, discrete LODs and virtual geometry: `docs/roadmap/mesh_detail.md`; lighting, shadows, sky and post-processing: `docs/roadmap/renderer.md`; procedural generation and the Storm Keeper game: `docs/roadmap/procedural.md`; animations, their graphs and bone maps: `docs/roadmap/animation.md`; procedural meshes, Edax scripts and node graphs: `docs/roadmap/procedural_mesh.md`).
 
 
 ## Credits

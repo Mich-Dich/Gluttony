@@ -1,9 +1,11 @@
 
 import std;
 import render::scene;
+import render::material;
 import render::mesh;
 import render::mesh_processing;
 import physics::body;
+import animation::skeleton;
 import procmesh::recipe;
 import procmesh::output;
 import procmesh::world;
@@ -112,6 +114,7 @@ namespace GLT::procmesh {
         std::math::vec3                             away = std::math::vec3::make(0.0, 0.0, 1.0);
         std::math::vec3                             rest = std::math::vec3::make(0.0, -1.0, 0.0);
         f32                                         length = 1.0;
+        @std::serialize::skip
         std::darray<std::string>                    slots = default;
     }
 
@@ -136,6 +139,7 @@ namespace GLT::procmesh {
         u64                                         version = 0;            // counts its builds (entities follow it)
         std::darray<GLT::procmesh::socket>          sockets = default;
         std::darray<GLT::physics::collider_piece>   colliders = default;    // the pieces of its collider polygons
+        bool                                        boned = false;          // it has bones: its skeleton is there too (rig: skeleton_path)
         std::darray<GLT::procmesh::hanging_mesh>    pieces = default;       // its hanging pieces (their meshes are there)
         std::darray<GLT::procmesh::placed_instance> instances = default;
         GLT::render::mesh_bounds                    bounds = default;
@@ -157,8 +161,10 @@ namespace GLT::procmesh {
         std::result<GLT::render::mesh_asset, std::string> made;
         std::darray<GLT::procmesh::socket>          sockets = default;
         std::darray<GLT::physics::collider_piece>   colliders = default;
+        std::option<GLT::animation::skeleton_asset> skeleton = std::none;
         std::darray<GLT::procmesh::hanging_result>  pieces = default;
         std::darray<GLT::procmesh::placed_instance> instances = default;
+        std::darray<std::shared_ptr<std::modeling::picture>> pictures = default;    // what its billboards show
         std::darray<std::math::aabb<f32>>           reads = default;
         u64                                         content = 0;
     }
@@ -186,6 +192,10 @@ namespace GLT::procmesh {
         std::string                                 problem = default;      // why it can't be read
         i64                                         modified = 0;
         u64                                         version = 1;
+        // the graph made runnable, for every build of it until a file it was read from changes (`reads`) or the game code does
+        std::option<GLT::procmesh::generator_table> table = std::none;
+        u64                                         table_generation = 0;
+        std::darray<std::string>                    reads = default;
     }
 
 
@@ -194,8 +204,10 @@ namespace GLT::procmesh {
 
         std::hash_map<u64, GLT::procmesh::variant>  variants = default;
         std::darray<GLT::procmesh::variant_build>   builds = default;
+        std::darray<std::shared_ptr<std::modeling::picture>> pictures = default;    // of builds taken: show_pictures gives them to the materials
         std::filesystem::path                       content_root = default;  // where recipes were last read from (include nodes read there too)
         u64                                         builds_started = 0;     // every build ever started (tests count them)
+        u64                                         graphs_read = 0;        // every time a graph was read with what it includes
         f64                                         clock = 0.0;            // seconds of passes seen
         // the threads the builds run on (and graph recipes their nodes), made by the first build
         std::option<std::shared_ptr<std::thread_pool>> workers = std::none;
@@ -205,6 +217,22 @@ namespace GLT::procmesh {
         f64                                         pass_budget = 0.002;
         u32                                         max_running = 0;
         u64                                         deferred = 0;
+        u64                                         changes = 0;            // goes up with every recipe read and every build taken
+    }
+
+    // The collider pieces beside a static mesh and when that was written; the world resource that keeps those of the
+    // instances' meshes
+    struct mesh_pieces {
+
+        std::darray<GLT::physics::collider_piece>   pieces = default;
+        i64                                         written = 0;
+    }
+
+
+    @std::ecs::resource
+    struct static_pieces {
+
+        std::hash_map<std::string, GLT::procmesh::mesh_pieces> by_mesh = default;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -227,10 +255,21 @@ namespace GLT::procmesh {
     // One pass of the session `session` (any number that tells the sessions apart): finished builds taken (their meshes provided to `assets`), the recipe files looked at again now and
     // then, the entities' keys worked out where something changed, builds started for the variants missing or out of
     // date, and every entity whose variant is ready given its mesh, collider and sockets. `seconds`: the pass's real
-    // time; `simulating`: the session runs its game (on_load entities don't build again then)
+    // time; `simulating`: the session runs its game (on_load entities don't build again then). A world where nothing
+    // changed since every entity got its mesh costs next to nothing, however many there are
     void update_procedural_meshes(mut std::ecs::world& world, mut GLT::procmesh::generator_registry& generators,
         mut std::asset::registry& assets, std::option<GLT::render::shared_processor> processor,
         mut GLT::procmesh::variant_cache& cache, u64 session, f32 seconds, bool simulating);
+
+
+    // The path of variant `number` (from 1) of a mesh path with a '#' in it: "plant/oak_#.gmesh" is oak_1, oak_2, ... Others
+    // are their own only variant
+    std::string variant_mesh(std::str path, u64 number);
+
+
+    // Gives the pictures of the builds taken so far (their billboards' and atlases') to `materials`, whose meshes name them
+    // as materials; the session does it after every pass
+    void show_pictures(mut GLT::render::material_library& materials, mut GLT::procmesh::variant_cache& cache);
 
 
     // How many builds run or wait to be taken, and how many entities wait for their first mesh (a loading screen waits
@@ -254,9 +293,12 @@ namespace GLT::procmesh {
 
 
     // Writes `mesh` as the content's .gmesh at `path` (replacing what is there), `sockets` beside it (<path>.sockets) and
-    // the collider pieces `colliders` (<path>.colliders); the mesh's id
+    // the collider pieces `colliders` (<path>.colliders), both YAML; the mesh's id
     std::result<std::uuid, std::string> write_baked(mut std::asset::registry& assets, std::str path,
         GLT::render::mesh_asset mesh, std::span<GLT::procmesh::socket> sockets, std::span<GLT::physics::collider_piece> colliders);
+
+    // Writes the skeleton of the mesh at `path` beside it (rig: skeleton_path); without one it takes away what was there
+    std::result<void, std::string> write_skeleton(mut std::asset::registry& assets, std::str path, std::option<GLT::animation::skeleton_asset>& skeleton);
 
 
     // Bakes every ready variant of the recipe at `recipe_path` (the ones the entities use); how many
@@ -290,14 +332,6 @@ namespace GLT::procmesh {
     std::darray<GLT::physics::collider_piece> read_colliders(std::asset::registry& assets, std::str path);
 
 
-    // A collider piece as a line of a .colliders file (box: its centre and half extent; hull: its points; mesh: its
-    // points, then its indices after a '|') and back
-    std::string collider_line(GLT::physics::collider_piece& piece);
-
-
-    std::option<GLT::physics::collider_piece> collider_of_line(std::str line);
-
-
     // The world's changes since the last pass in boxes, kept track of in its world_watch (the first call takes stock
     // and reports nothing)
     std::darray<GLT::procmesh::world_change> world_changes(mut std::ecs::world& world);
@@ -312,6 +346,11 @@ namespace GLT::procmesh {
     void finish_variant_builds(mut GLT::procmesh::variant_cache& cache);
 
     // TEMPLATE DECLARATION ============================================================================================
+
+    // Writes `value` as the content's asset at `path`: a new one, or in place of the one there, which stays the asset
+    // everything refers to (what shows it changes at once). Its id
+    template<type T>
+    std::result<std::uuid, std::string> put_asset(mut std::asset::registry& assets, T value, std::str path);
 
     // COMPONENTS ======================================================================================================
 
@@ -455,6 +494,20 @@ namespace GLT::procmesh {
         bool                                        looks = false;          // its generator looks around
         u64                                         world_epoch = 0;        // world changes it followed
         u32                                         settle = 0;             // rebuilds in a row other procedural meshes caused
+    }
+
+
+    // How the last pass left a world (one per world): when every entity shows what it should, a pass with nothing new does
+    // nothing. What the cache, the game code, the session and the world were like then
+    @std::ecs::resource
+    struct procedural_pass {
+
+        bool                                        settled = false;
+        u32                                         tick = 0;               // the world's
+        u64                                         changes = 0;            // the cache's
+        u64                                         generation = 0;         // the registry's
+        usize                                       count = 0;              // entities with a procedural mesh
+        bool                                        simulating = false;
     }
 
 

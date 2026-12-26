@@ -86,4 +86,102 @@ namespace GLT::render {
         f64                                         seconds = 0.0;
         std::time::instant                          last;               // when a mesh was put in last
     }
+
+
+    template<type T>
+    class shared_meshes {
+
+        static GLT::render::shared_meshes<T> make() {
+
+            return GLT::render::shared_meshes<T>{ .meshes = std::hash_map<usize, T>::with_capacity(64),
+                .users = std::hash_map<usize, usize>::with_capacity(64), .shown = std::hash_map<std::ecs::entity, usize>::with_capacity(64) };
+        }
+
+
+        std::option<T&> get(std::ecs::entity e) {
+
+            return meshes.get(shown_by(e));
+        }
+
+
+        bool contains(std::ecs::entity e) { return shown.contains(e); }
+
+
+        usize shown_by(std::ecs::entity e) {
+
+            return match (shown.get(e)) {
+                std::some(identity) => identity,
+                std::none => 0,
+            };
+        }
+
+
+        std::option<T&> of(usize identity) { return meshes.get(identity); }
+
+
+        std::option<mut T&> change(usize identity) mut { return meshes.get_mut(identity); }
+
+
+        bool has(usize identity) { return meshes.contains(identity); }
+
+
+        void add(usize identity, T mesh) mut {
+
+            if (!meshes.contains(identity)) { users.insert(identity, 0); }
+            meshes.insert(identity, move mesh);
+        }
+
+
+        std::option<T> give(std::ecs::entity e, usize identity) mut {
+
+            if (shown_by(e) == identity || !meshes.contains(identity)) { return std::none; }
+            std::option<T> before = take_from(e);
+            mut usize& count = users.get_mut(identity).expect("a mesh has its count");
+            count += 1;
+            shown.insert(e, identity);
+            return move before;
+        }
+
+
+        std::option<T> take_from(std::ecs::entity e) mut {
+
+            usize identity = match (shown.remove(e)) {
+                std::some(found) => found,
+                std::none => return std::none,
+            };
+            mut usize& count = users.get_mut(identity).expect("a mesh has its count");
+            count -= 1;
+            if (count > 0) { return std::none; }
+            users.remove(identity);
+            return meshes.remove(identity);
+        }
+
+
+        std::darray<(usize, T)> take_all() mut {
+
+            mut std::darray<usize> all = default;
+            for (std::map_entry<usize, T> e : meshes.entries()) { all.push(e.key); }
+            mut std::darray<(usize, T)> out = default;
+            for (usize identity : all) {
+                match (meshes.remove(identity)) {
+                    std::some(mesh) => out.push((identity, move mesh)),
+                    std::none => {},
+                }
+            }
+            users = std::hash_map<usize, usize>::with_capacity(64);
+            shown = std::hash_map<std::ecs::entity, usize>::with_capacity(64);
+            return move out;
+        }
+
+
+        usize length() { return meshes.length(); }
+
+
+        usize entities() { return shown.length(); }
+
+
+        std::hash_map<usize, T>                     meshes = default;           // by their geometry's identity
+        std::hash_map<usize, usize>                 users = default;            // how many entities show each
+        std::hash_map<std::ecs::entity, usize>      shown = default;            // what each entity shows
+    }
 }

@@ -33,6 +33,9 @@ namespace GLT {
     // GPU's copies of everything and take long)
     compile_time u64                                frames_until_drawing = 2;
 
+    // What whoever draws the window says when its GPU stopped working (std: device.is_lost), before it asks to quit
+    compile_time std::str                           lost_gpu_words = "the graphics card stopped working (device lost): a frame took it too long or its driver failed. Nothing can be drawn any more, the engine closes";
+
     // MACROS ==========================================================================================================
 
     // TYPES ===========================================================================================================
@@ -69,6 +72,9 @@ namespace GLT {
 
         // Whether a renderer draws the window's picture (renderer_target was asked for and its renderer is attached)
         bool hosts_renderer();
+
+        // Whether the window's GPU stopped working (std: device.is_lost): nothing is drawn any more
+        bool device_lost();
 
         // Whether the renderer has drawn frames_until_drawing frames into its image: what is behind the loading
         // screen is ready to be seen

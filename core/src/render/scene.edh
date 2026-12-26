@@ -179,6 +179,7 @@ namespace GLT::render {
         std::darray<GLT::render::submesh>           lod_ranges = default;           // per level, one per part, into lod_indices
         std::darray<u32>                            lod_indices = default;
         u32                                         lod_vertex_start = 0;           // 0: none of their own
+        bool                                        picture_level = false;          // the last level shows pictures of the mesh (a billboard), not its shape
         GLT::render::cluster_settings               clustering = default;
         std::darray<GLT::render::cluster>           clusters = default;
         std::darray<GLT::render::cluster_part>      cluster_parts = default;
@@ -295,6 +296,10 @@ namespace GLT::render {
         // Elements per patch for `topology::patches`
         void set_patch_size(u32 size) mut;
 
+        // The materials its slots are drawn with where the entity's material says nothing ("" for a slot without one): a
+        // mesh asset's slots named after materials
+        void set_materials(std::span<std::string> names) mut;
+
         // The finished geometry, ready for a component
         std::shared_ptr<GLT::render::geometry_data> share() move;
 
@@ -313,6 +318,10 @@ namespace GLT::render {
         std::span<GLT::render::submesh> get_submeshes();            // empty: one part, slot 0
 
         GLT::render::mesh_detail& get_detail();
+
+        // The slots' own materials (set_materials), and slot `slot`'s ("": it has none)
+        std::span<std::string> get_materials();
+        std::str material_of(usize slot);
 
         // The field `name` ("position") in any stream, the first one found
         std::option<GLT::render::found_field> find_field(std::str name);

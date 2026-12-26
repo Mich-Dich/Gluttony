@@ -1,0 +1,249 @@
+import std;
+import engine::prefab::prefab;
+import engine::render::material;
+import engine::render::scene;
+import engine::world::area;
+import engine::world::naming;
+import weather;
+
+@std::optimize{ .level = std::build::optimization::speed };
+
+
+
+namespace sky {
+
+    // CONSTANTS =======================================================================================================
+
+    // How far from the camera the world's weather flashes (m), and the furthest an area's flash is still made
+    private compile_time f64 flash_reach = 9000.0;
+    private compile_time f64 flash_sight = 70000.0;
+
+    // The share of the flashes that strike the ground, and how high above the clouds' base they begin (m)
+    private compile_time f64 landing_share = 0.45;
+    private compile_time f64 flash_height = 250.0;
+
+    // The light 1 km from a flash, in a sun's (sky::day's sunlight), and how far it reaches (m)
+    private compile_time f32 flash_light = 3.5;
+    private compile_time f32 flash_range = 9000.0;
+
+    // The parts of a bolt's mesh: along its channel, along each of its branches, and the branches
+    private compile_time u32 channel_rows = 72;
+    private compile_time u32 branch_rows = 18;
+    private compile_time u32 branches = 6;
+
+    // TYPES ===========================================================================================================
+
+    // A corner of a bolt's ribbon: shader/bolt.material puts it where it belongs, the position only gives the mesh its bounds
+    private struct bolt_vertex {
+
+        std::math::vec3                             position = default;
+        std::math::vec3                             normal = std::math::vec3::make(0.0, 1.0, 0.0);
+        std::math::vec4                             color = default;        // which branch (0: the channel), glow around it, unused
+        std::math::vec2                             uv = default;           // across (-1, 1), along (0 to 1)
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // A number from 0 to 1
+    private f64 next(mut sky::thunder& t) {
+
+        t.random ^= t.random << 13;
+        t.random ^= t.random >> 7;
+        t.random ^= t.random << 17;
+        return cast::round<f64>(t.random >> 11) / 9007199254740992.0;
+    }
+
+
+    // A new flash over `at` (x, z), from clouds at `base` over `ground`
+    private void flash_over(mut sky::thunder& t, std::math::vec2<f64> at, f32 base, f32 ground) {
+
+        if (t.flashes.length() >= sky::most_flashes) { return; }
+        t.number += 1;
+        f64 from = cast<f64>(ground + base) + sky::flash_height;
+        mut sky::flash f = sky::flash{ .from = std::math::vec3<f64>::make(at.x, from, at.y), .number = t.number };
+        f.lands = sky::next(mut t) < sky::landing_share;
+        f64 way = sky::next(mut t) * std::math::tau_f64;
+        f64 aside = (if (f.lands) { 0.35 } else { 2.5 }) * cast<f64>(base) * sky::next(mut t);
+        f.to = std::math::vec3<f64>::make(at.x + std::math::cos(std::math::rad_f64(way)) * aside, if (f.lands) { cast<f64>(ground) - 5.0 } else { from + 200.0 },
+            at.y + std::math::sin(std::math::rad_f64(way)) * aside);
+        f.size = cast::round<f32>(0.55 + 0.9 * sky::next(mut t) * sky::next(mut t));
+        f.count = 1 + cast::saturate<u32>(cast::round<f32>(sky::next(mut t) * 4.0));
+        for (usize i : 1..5) { f.strokes[i] = f.strokes[i - 1] + cast::round<f32>(0.04 + 0.11 * sky::next(mut t)); }
+        t.flashes.push(f);
+    }
+
+
+    // The ribbons of a bolt: a channel and its branches, each once as the bolt and once, wide and faint, as the glow around it
+    private std::shared_ptr<GLT::render::geometry_data> bolt_mesh() {
+
+        mut std::darray<sky::bolt_vertex> vertices = default;
+        mut std::darray<u32> indices = default;
+        for (u32 glow : 0..2) {
+            for (u32 branch : 0..sky::branches + 1) {
+                u32 rows = if (branch == 0) { sky::channel_rows } else { sky::branch_rows };
+                u32 first = cast::truncate<u32>(vertices.length());
+                for (u32 row : 0..rows + 1) {
+                    f32 along = cast::round<f32>(row) / cast::round<f32>(rows);
+                    for (u32 side : 0..2) {
+                        f32 across = if (side == 0) { -1.0 } else { 1.0 };
+                        vertices.push(sky::bolt_vertex{
+                            .position = std::math::vec3::make(across * 0.4, 0.0 - along, across * 0.4),
+                            .color = std::math::vec4::make(cast::round<f32>(branch), cast::round<f32>(glow), 0.0, 0.0),
+                            .uv = std::math::vec2::make(across, along)
+                        });
+                    }
+                    if (row < rows) {
+                        u32 at = first + row * 2;
+                        indices.push(at); indices.push(at + 1); indices.push(at + 3);
+                        indices.push(at); indices.push(at + 3); indices.push(at + 2);
+                    }
+                }
+            }
+        }
+        return GLT::render::geometry_data::make_indexed(GLT::render::topology::triangles, vertices.as_span(), indices.as_span());
+    }
+
+
+    private std::option<std::ecs::entity> shown_as(mut std::ecs::world& world, u32 which) {
+
+        mut std::option<std::ecs::entity> found = std::none;
+        world.each([mut &found, which](std::ecs::entity e, sky::flash_shown& s) { if (s.which == which) { found = std::some(e); } });
+        return found;
+    }
+
+
+    private void hide(mut std::ecs::world& world, std::ecs::entity e, bool yes) {
+
+        if (yes && !world.has<GLT::render::hidden>(e)) { world.add(e, GLT::render::hidden{}); }
+        if (!yes && world.has<GLT::render::hidden>(e)) { world.remove<GLT::render::hidden>(e); }
+    }
+
+
+    // The entity of bolt `which` with `f` (none: dark). It is there before the first flash, so that its material's shaders are made
+    // while the world loads
+    private void show_bolt(mut std::ecs::world& world, u32 which, std::option<sky::flash> f, f32 bright) {
+
+        std::ecs::entity e = match (sky::shown_as(mut world, which)) {
+            std::some(known) => known,
+            std::none => world.spawn(GLT::render::transform{}, GLT::world::name{ .text = std::string::from("Lightning") }, sky::flash_shown{ .which = which },
+                GLT::prefab::made_at_run_time{}, GLT::prefab::backdrop{}, GLT::render::geometry{ .data = sky::bolt_mesh() },
+                GLT::render::material{ .asset = std::string::from(sky::bolt_name) }),
+        };
+        // (a copied world has the entity without its mesh)
+        if (!world.has<GLT::render::geometry>(e)) { world.add(e, GLT::render::geometry{ .data = sky::bolt_mesh() }); }
+        match (f) {
+            std::some(flash) => {
+                f32 high = cast::round<f32>(flash.from.y - flash.to.y);
+                world.get_mut<GLT::render::transform>(e).world = std::math::mat4x3::trs(flash.from.to<f32>(), std::math::quat::identity(), std::math::vec3::splat(high));
+                std::math::vec3 way = (flash.to - flash.from).to<f32>();
+                world.add(e, GLT::render::material{ .asset = std::string::from(sky::bolt_name), .overrides = std::darray<GLT::render::parameter_override>::from([
+                    GLT::render::parameter_override{ .name = std::string::from("way"), .value = GLT::render::parameter_value::vector(
+                        std::math::vec4::make(way.x, way.y, way.z, cast::round<f32>(flash.number % 4096))) },
+                    GLT::render::parameter_override{ .name = std::string::from("brightness"), .value = GLT::render::parameter_value::number(sky::brightness_of(flash) * bright) }]) });
+                sky::hide(mut world, e, false);
+            },
+            std::none => sky::hide(mut world, e, world.get<GLT::render::material>(e).overrides.length() > 0),
+        }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    f32 brightness_of(sky::flash& f) {
+
+        mut f32 out = 0.0;
+        f32 age = cast::round<f32>(f.age);
+        for (usize i : 0..cast<usize>(f.count.min(5))) {
+            f32 since = age - f.strokes[i];
+            if (since < 0.0) { continue; }
+            // (a stroke is there at once and goes in a tenth of a second, the first and the last glow on a little)
+            out = out.max((1.0 - 0.13 * cast::round<f32>(i)) * std::math::exp(0.0 - since / 0.055) + 0.12 * std::math::exp(0.0 - since / 0.2));
+        }
+        return out * f.size;
+    }
+
+
+    void thunder_on(mut sky::thunder& t, f32 rate, f32 base, GLT::area::field& areas, std::math::vec3<f64> eye, f32 ground, f64 seconds) {
+
+        for (mut sky::flash& f : t.flashes) { f.age += seconds; }
+        t.flashes.retain([](sky::flash& f) { return f.age < cast<f64>(f.strokes[cast<usize>(f.count.min(5)) - 1]) + 0.8; });
+        if (seconds <= 0.0) { return; }
+        f64 pass = seconds.min(1.0) / 60.0;
+        std::math::vec2<f64> here = std::math::vec2<f64>::make(eye.x, eye.z);
+        if (rate > 0.0 && sky::next(mut t) < cast<f64>(rate) * pass) {
+            f64 way = sky::next(mut t) * std::math::tau_f64;
+            f64 away = sky::flash_reach * std::math::sqrt(0.01 + 0.99 * sky::next(mut t));
+            std::math::vec2<f64> at = here + std::math::vec2<f64>::make(std::math::cos(std::math::rad_f64(way)), std::math::sin(std::math::rad_f64(way))) * away;
+            // (not in an area with a weather of its own)
+            if (!GLT::area::reaches(areas, at)) { sky::flash_over(mut t, at, base, ground); }
+        }
+        for (GLT::area::layer& l : areas.layers) {
+            sky::conditions there = sky::of_values(l.values);
+            if (there.lightning <= 0.0 || std::math::length(l.shape.middle - here) > sky::flash_sight ||
+                sky::next(mut t) >= cast<f64>(there.lightning * GLT::area::strength_of(l)) * pass) { continue; }
+            for (u32 i : 0..12) {
+                std::math::vec2<f64> at = l.shape.middle + std::math::vec2<f64>::make(sky::next(mut t) * 2.0 - 1.0, sky::next(mut t) * 2.0 - 1.0) * cast<f64>(l.shape.reach);
+                if (GLT::area::share_at(l.shape, at) < 0.7) { continue; }
+                sky::flash_over(mut t, at, there.cloud_base, ground);
+                break;
+            }
+        }
+    }
+
+
+    f32 flash_at(sky::thunder& t, std::math::vec3<f64> eye) {
+
+        mut f32 sum = 0.0;
+        for (sky::flash& f : t.flashes) {
+            f32 away = cast::round<f32>(std::math::length(f.from - eye)) / 1500.0;
+            sum += sky::brightness_of(f) / (1.0 + away * away);
+        }
+        return sum.min(1.5);
+    }
+
+
+    void show_lightning(mut std::ecs::world& world, sky::thunder& t, f32 bright, bool there) {
+
+        if (!there) {
+            for (u32 which : 0..3) {
+                if (sky::shown_as(mut world, which) is std::some(e)) { world.destroy(e); }
+            }
+            return;
+        }
+        // the two brightest bolts, and one light where most of the light comes from
+        mut std::darray<sky::flash> bolts = default;
+        mut std::option<sky::flash> brightest = std::none;
+        mut f32 most = 0.01;
+        for (sky::flash& f : t.flashes) {
+            f32 now = sky::brightness_of(f) * bright;
+            if (now > most) {
+                most = now;
+                brightest = std::some(f);
+            }
+            if (f.lands && now > 0.004 && bolts.length() < 2) { bolts.push(f); }
+        }
+        for (u32 which : 1..3) {
+            sky::show_bolt(mut world, which, if (bolts.length() >= cast<usize>(which)) { std::some(bolts[cast<usize>(which) - 1]) } else { std::none }, bright);
+        }
+        std::option<std::ecs::entity> lamp = sky::shown_as(mut world, 0);
+        match (brightest) {
+            std::some(f) => {
+                GLT::render::light shines = GLT::render::light{ .kind = GLT::render::light_kind::point, .color = std::math::vec3::make(0.78, 0.86, 1.0),
+                    .intensity = sky::flash_light * 1.0e6 * most, .range = sky::flash_range, .casts_shadows = false };
+                // (a bolt shines from all along it, the light is in its middle)
+                std::math::mat4x3 at = std::math::mat4x3::translation((f.from * 0.6 + f.to * 0.4).to<f32>() + std::math::vec3::make(0.0, if (f.lands) { 0.0 } else { 300.0 }, 0.0));
+                match (lamp) {
+                    std::some(e) => {
+                        world.get_mut<GLT::render::light>(e) = shines;
+                        world.get_mut<GLT::render::transform>(e).world = at;
+                    },
+                    std::none => {
+                        world.spawn(GLT::render::transform{ .local = at, .world = at }, shines, GLT::world::name{ .text = std::string::from("Lightning's light") },
+                            sky::flash_shown{ .which = 0 }, GLT::prefab::made_at_run_time{}, GLT::prefab::backdrop{});
+                    },
+                }
+            },
+            std::none => { if (lamp is std::some(e)) { world.destroy(e); } },
+        }
+    }
+
+}

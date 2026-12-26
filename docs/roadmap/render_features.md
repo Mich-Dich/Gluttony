@@ -4,7 +4,7 @@
 >
 > **Place:** core (`core/src/render/feature`, `core/material/`), then `forward_plus` and `path_tracer`.
 >
-> **State (2026-12-24):** RF0 to RF3 and RF5 are done, RF6 and RF7 in another shape than planned (F2: a feature marches its own medium). RF4 (wet surfaces) is next. "As built" under each milestone says what differs from the plan. Decided the same day: the sky's render code does not go into the renderers as the water's did; the engine gets a clean interface first, even though that is more work now.
+> **State (2026-12-24):** RF0 to RF3 and RF5 are done, RF6 and RF7 in another shape than planned (F2: a feature marches its own medium). RF4 is done for what needed it, in a smaller shape (wet surfaces, 2026-12-25). "As built" under each milestone says what differs from the plan. Decided the same day: the sky's render code does not go into the renderers as the water's did; the engine gets a clean interface first, even though that is more work now.
 
 ## Goal
 
@@ -88,7 +88,7 @@ interface feature : std::sendable {
 | RF1 Feature objects and their life | M | done 2026-12-23 |
 | RF2 Frame builder: resources and compute passes | L | done 2026-12-23 |
 | RF3 Sky domain and sky light | M | done 2026-12-23 |
-| RF4 Layers | M | planned |
+| RF4 Layers | M | done 2026-12-25 for wetness only: `wet_surfaces`, `make_wet` |
 | RF5 Scene views | M | done 2026-12-23 |
 | RF6 Media | XL | done 2026-12-24 in another shape: `after_depth`, `lay_over`, `shade_sun` |
 | RF7 History for media | M | done 2026-12-24, in the feature that needs it |
@@ -131,6 +131,8 @@ interface feature : std::sendable {
 - Variants are keyed on the set of layers. Stubs in core's `check_source` and both renderers from the first day.
 - `surface_output` gains what layers need to judge a surface (`porosity`).
 - **Done when:** a test layer that whitens faces looking up works in both renderers; every engine material compiles with and without it; a material that opts out is unchanged.
+- **As built (2026-12-25), smaller:** a general layer would compile every material once more for each set of layers. The one layer there is a use for is water on surfaces, so that is what the interface says: `frame_builder::wet_surfaces` (how wet, how full the puddles, which two published textures keep the rain off) and `make_wet` in the material contract, which both renderers call after `surface()` on what is opaque. A world without it pays one comparison a pixel. Blended and unlit materials are left out. Snow (RS10) can go the same way or be the reason for real layers.
+- `shade_sun` also says how much of its pattern shows in the haze (`beams`, 2026-12-25).
 
 ### RF5 Scene views
 

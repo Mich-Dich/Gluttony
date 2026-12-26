@@ -32,7 +32,9 @@ import audio::sound;
 // parameter values are for, a procedural mesh's recipe or a script graph, as further settings), with the fields from
 // script_library_of; get_procedural_mesh; input: possess (a local player controls the entity and sees through the first
 // camera under it, and is told on the screen when none comes), add_mapping_context and remove_mapping_context (for the
-// player controlling an entity), get_input_action and the event on_input_action; physics (physics::body, nothing
+// player controlling an entity), get_input_action and the event on_input_action; animations (animation::player): animate
+// (plays an animation graph, its inputs as settings), fire_animation, get_animation_outputs (a pin for each output) and the
+// event on_animation_event; physics (physics::body, nothing
 // without a physics plugin): add_force, add_torque, get_velocity, water_depth and float_on_water (an entity floats on
 // the water as a box of sensors); the wind (wind::wind): get_wind, set_wind and release_wind; play_sound; and print (to the log, and over the game's view in the editor:
 // screen_messages). A graph that stops says why there too, as a warning in the log and a line over the view.
@@ -238,7 +240,7 @@ namespace GLT::script {
 
     // The parameters of the graph or procedural mesh recipe `recipe` (content-relative, under `root`) as a graph's
     // parameters, what an entity's parameter values are for (an Add or Set Procedural mesh node takes them as further
-    // settings): a graph's own (.gpgraph, .gterrain, .gscript), or the fields of the generator an Edax recipe (.gpmesh)
+    // settings): a graph's own (.gpgraph, .gterrain, .gscript), an animation graph's inputs (.ganimgraph), or the fields of the generator an Edax recipe (.gpmesh)
     // names, with the values the recipe sets as their defaults. Empty when the file can't be read or its generator
     // isn't loaded
     std::darray<std::graph::parameter> recipe_parameters(std::filesystem::path& root, std::str recipe, GLT::procmesh::generator_registry& generators);
@@ -248,8 +250,8 @@ namespace GLT::script {
 
     // The script nodes with the component nodes knowing `inspectors`' component types: each one's fields as the pins
     // of get_component and the settings of set_component and add_component (script_library knows none: their pins are
-    // only the entity's)
-    std::graph::library script_library_of(GLT::inspect::registry& inspectors);
+    // only the entity's), and the animation nodes the graphs under the content folder `root`
+    std::graph::library script_library_of(GLT::inspect::registry& inspectors, std::filesystem::path root);
 
     // Gives the component nodes of `world`'s script graphs `inspectors`' component types (component_access); the
     // application calls it every pass before run_script_graphs

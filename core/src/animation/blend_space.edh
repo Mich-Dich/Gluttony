@@ -1,0 +1,85 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Blend spaces: animations placed along one, two or three axes that mean something (a speed; a speed and a turn; a
+// speed, a turn and a climb), and a position between them that says how much of each is seen. All animations of a space
+// keep step: they share one phase, each at its own length, so a slow and a fast swim beat their tails together.
+//
+// A space stands in an animation graph (its "Blend space" node, its animations may be inputs of the graph) or in a file
+// of its own (.gblendspace, YAML), which a node or an input of a graph names:
+//
+//     axes:
+//       - name: speed
+//         max: 6
+//     points:
+//       - animation: "life/fish/cod.ganim#idle"
+//       - animation: "life/fish/cod.ganim#swim"
+//         at: [3]
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // The extension of a blend space's own file
+    compile_time std::static_str space_extension = "gblendspace";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // An axis: what it means, its range (the editor draws it; a position outside counts as its edge) and how long the
+    // position takes to follow what it is given
+    struct space_axis {
+
+        std::string                                 name = default;
+        f32                                         min = 0.0;
+        f32                                         max = 1.0;
+        @std::ui::unit{ .text = "s" }
+        f32                                         smooth = 0.0;
+    }
+
+
+    // An animation of a space: which (as an "animation" value is written: a file, with #clip for one of its clips, or $name
+    // for an input of the graph), where, and how fast it plays against the others
+    struct space_point {
+
+        std::string                                 animation = default;
+        std::math::vec3                             at = default;
+        f32                                         speed = 1.0;
+    }
+
+
+    struct blend_space {
+
+        std::string                                 header = default;       // the comment at the file's top
+        std::darray<GLT::animation::space_axis>     axes = default;         // one to three
+        std::darray<GLT::animation::space_point>    points = default;
+        bool                                        looping = true;
+
+        // A space with `count` axes and no animations
+        static GLT::animation::blend_space of(usize count);
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // How much of each of `points` is seen at `at`, over the first `axes.length()` axes: with one axis the two points
+    // around it, with more every point near it (gradient bands: a point alone where it stands, less and less of it on the
+    // way to every other), distances measured in the axes' ranges. They add up to 1; no points: none
+    void space_weights(std::span<GLT::animation::space_axis> axes, std::span<GLT::animation::space_point> points, std::math::vec3 at,
+        mut std::darray<f32>& out);
+
+    // A blend space's keys saved or loaded where `file` stands, its text, and reading one
+    void space_entries(mut std::serialize::yaml& file, mut GLT::animation::blend_space& space);
+    std::string write_space(GLT::animation::blend_space& space);
+    std::result<GLT::animation::blend_space, std::text::problem> read_space(std::str text);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

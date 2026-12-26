@@ -1,6 +1,7 @@
 
 import std;
 import inspect::marks;
+import world::area;
 
 
 
@@ -12,6 +13,7 @@ import inspect::marks;
 // A world's wind is the resource GLT::wind::state. Two questions are asked of it:
 //     prevailing(w, height)    the large, slow wind: for what must not follow gusts (a sea's waves, the clouds' drift)
 //     at(w, point)             everything at a point: the prevailing wind there with its gusts
+// Areas can have another wind (by_place): `at` and prevailing_at know them, `prevailing` is the world's
 // Both give meters per second along the world's axes; y is 0 (this wind blows level).
 //
 // The wind here is the engine's own answer, good without any plugin: a wind of one direction and speed that is faster
@@ -73,6 +75,18 @@ namespace GLT::wind {
 
     // RESOURCES =======================================================================================================
 
+    // Areas of the world with another wind (a storm's), set by whoever makes it, beside the world's own wind: which of the
+    // values of `areas` is their speed at reference_height (m/s) and which their gustiness. They blow the way the world's wind
+    // does. Never saved
+    @std::ecs::resource
+    struct by_place {
+
+        GLT::area::field                            areas = default;
+        usize                                       speed = 0;
+        usize                                       gustiness = 1;
+    }
+
+
     // A world's wind as it is now. Made and moved on by GLT::wind::update (a session calls it at the start of every
     // pass, with the seconds its clock ran); none: the world has no wind and every question is answered with 0
     @std::ecs::resource
@@ -91,6 +105,7 @@ namespace GLT::wind {
         bool                                        made = false;           // whether the waves are made
         std::array<GLT::wind::gust_wave, 6>         strength = default;     // gust_waves of each
         std::array<GLT::wind::gust_wave, 6>         turning = default;
+        GLT::wind::by_place                         places = default;       // where it is another one
     }
 
     // A wind something sets in place of the world's settings (weather that changes it over time): while a world has
@@ -124,8 +139,11 @@ namespace GLT::wind {
     // ground (never less than at lowest_height over it), more above (at most most_height_share)
     f32 height_share(GLT::wind::state& w, f64 height);
 
-    // The large wind at the world height `height` (m/s; y is 0): no gusts, so it changes only as slowly as whoever
-    // sets the wind changes it
+    // How fast the wind is at reference_height over the ground at (x, z) `at`, and how gusty: the world's, or an area's
+    (f32, f32) speed_at(GLT::wind::state& w, std::math::vec2<f64> at);
+
+    // The world's large wind at the world height `height` (m/s; y is 0): no gusts and no areas, so it changes only as slowly
+    // as whoever sets the wind changes it
     std::math::vec3 prevailing(GLT::wind::state& w, f64 height);
 
     // The wind at the world point `point` (m/s; y is 0): the prevailing wind at its height, stronger or weaker and
@@ -142,6 +160,9 @@ namespace GLT::wind {
 
     // The prevailing wind of `world` at the world height `height`; 0 when it has no wind
     std::math::vec3 prevailing(std::ecs::world& world, f64 height);
+
+    // The large wind of `world` at the world point `point`, an area's where there is one; 0 when it has no wind
+    std::math::vec3 prevailing_at(std::ecs::world& world, std::math::vec3<f64> point);
 
     // The wind of `world` at the world point `point`; 0 when it has no wind
     std::math::vec3 at(std::ecs::world& world, std::math::vec3<f64> point);

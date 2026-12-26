@@ -1,5 +1,6 @@
 
 import std;
+import world::area;
 
 
 
@@ -77,6 +78,7 @@ namespace GLT::render {
         f32                                         across_turns = 0.0;     // the whole turns before it (below 4096)
         f32                                         share = 0.5;            // of the lobes that break, 0 to 1
         u32                                         seed = 1;
+        f32                                         soft = 0.0;             // a lobe whose pick is this close to `share` breaks in part
     }
 
 
@@ -132,6 +134,33 @@ namespace GLT::render {
         std::darray<u8>                             wall = default;
     }
 
+    // Another sea in one place of a body of water (a storm, a calm): the same waves with other heights
+    struct water_place {
+
+        GLT::area::shape                            shape = default;
+        f32                                         strength = 1.0;         // how much of it is there now, 0 to 1
+        std::darray<f32>                            heights = default;      // of each of the body's waves (m)
+        f32                                         ripples = 1.0;          // times the body's small waves
+        f32                                         chop = 0.0;             // as water_volume::chop
+        f32                                         breaking = 0.0;         // the share of the breakers' lobes that break
+        f32                                         usual = 0.0;            // how high its higher waves usually stand (m)
+        std::array<f32, 4>                          agrees = default;       // how much of it is one with the later places (GLT::area::agreement)
+    }
+
+
+    // The most places a body of water has another sea in
+    compile_time usize most_places = 4;
+
+
+    // The places with another sea. A later one lies over the ones before it; those that are alike are one (GLT::area)
+    struct water_places {
+
+        std::darray<GLT::render::water_place>       list = default;         // most_places at most
+        f32                                         usual = 0.0;            // as a place's, of the body's own sea
+        f32                                         room = 2.6;             // the water must be so many times `usual` deep or the waves give way
+    }
+
+
     // What the land does to a body of water's waves over one point (water_over): the open sea by default
     struct water_land {
 
@@ -144,6 +173,9 @@ namespace GLT::render {
         std::math::vec2                             wall = default;         // to the shoreline (m along x and z): from water to the nearest land, from land to the nearest water
         f32                                         thrown = 0.0;           // the share of a wave the land throws back here (0: none)
         f32                                         ashore = 0.0;           // how much the point is on land, 0 (water) to 1
+        f32                                         second_depth = 1.0e9;   // the depth the second waves feel there (m; `depth`: the first ones)
+        std::array<f32, 4>                          places = default;       // how much of each of the body's places is there
+        f32                                         open = 1.0;             // and of its own sea
     }
 
 
@@ -177,6 +209,7 @@ namespace GLT::render {
         std::darray<std::math::vec4>                ripples = default;
         std::darray<GLT::render::water_breaker>     breakers = default;     // the trains among them that break
         std::option<std::shared_ptr<GLT::render::water_calm>> calm = std::none;    // where its waves are lower (none: nowhere)
+        std::option<std::shared_ptr<GLT::render::water_places>> places = std::none; // where it has another sea (none: nowhere)
         // what moves in it stirs the water: the squares that carry such waves now, for a renderer's caustics (the
         // finest first: where they lie over each other the first is the water)
         std::darray<GLT::render::stirred_square>    stirred = default;
@@ -219,6 +252,17 @@ namespace GLT::render {
 
     // All `calm` says of the world point (x, z), between its cells' middles; the open sea outside its square
     GLT::render::water_land water_over(GLT::render::water_calm& calm, f64 x, f64 z);
+
+    // What of `places` is at the world point (x, z), into `land`: which seas, and what the water's depth leaves of their waves
+    // (a higher sea needs more room)
+    void places_over(GLT::render::water_places& places, f64 x, f64 z, mut GLT::render::water_land& land);
+
+    // The heights of `v`'s waves over a point `land` is of: the waves, breakers, chop and small waves of the sea there (nothing
+    // else of `v`)
+    GLT::render::water_volume sea_over(GLT::render::water_volume& v, GLT::render::water_land& land);
+
+    // The highest a crest of `v` can stand anywhere (m)
+    f32 highest_wave(GLT::render::water_volume& v);
 
     // A wave as `land` turns it around the point it is of: its wave vector there (x, y: rad/m) and what its phase is
     // ahead by (z, rad), for a wave whose vector in the open sea is (kx, kz); `first`: it is one of the calm's first

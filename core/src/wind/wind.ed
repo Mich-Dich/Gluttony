@@ -1,6 +1,7 @@
 
 import std;
 import render::scene;
+import world::area;
 import world::space;
 
 
@@ -163,6 +164,17 @@ namespace GLT::wind {
     }
 
 
+    (f32, f32) speed_at(GLT::wind::state& w, std::math::vec2<f64> at) {
+
+        if (w.places.areas.layers.is_empty() || !GLT::area::reaches(w.places.areas, at)) { return (w.speed, w.gustiness); }
+        mut std::array<f32, 16> world_wide = default;
+        world_wide[w.places.speed] = w.speed;
+        world_wide[w.places.gustiness] = w.gustiness;
+        std::array<f32, 16> there = GLT::area::values_at(w.places.areas, at, world_wide);
+        return (there[w.places.speed].max(0.0), there[w.places.gustiness].clamp(0.0, 1.0));
+    }
+
+
     std::math::vec3 prevailing(GLT::wind::state& w, f64 height) {
 
         f64 speed = cast<f64>(w.speed) * cast<f64>(GLT::wind::height_share(w, height));
@@ -175,8 +187,9 @@ namespace GLT::wind {
 
         f64 x = point.x - GLT::wind::world_tile * std::math::floor(point.x / GLT::wind::world_tile);
         f64 z = point.z - GLT::wind::world_tile * std::math::floor(point.z / GLT::wind::world_tile);
-        f64 stronger = 1.0 + cast<f64>(w.gustiness) * GLT::wind::sum_over(w.strength, x, z);
-        f64 speed = cast<f64>(w.speed) * cast<f64>(GLT::wind::height_share(w, point.y)) * stronger.max(0.0);
+        (f32 blows, f32 gusts) = GLT::wind::speed_at(w, std::math::vec2<f64>::make(point.x, point.z));
+        f64 stronger = 1.0 + cast<f64>(gusts) * GLT::wind::sum_over(w.strength, x, z);
+        f64 speed = cast<f64>(blows) * cast<f64>(GLT::wind::height_share(w, point.y)) * stronger.max(0.0);
         f64 way = w.direction + cast<f64>(w.veer) * GLT::wind::sum_over(w.turning, x, z);
         return std::math::vec3::make(cast::round<f32>(std::math::cos(std::math::rad_f64(way)) * speed), 0.0,
             cast::round<f32>(std::math::sin(std::math::rad_f64(way)) * speed));
@@ -196,12 +209,20 @@ namespace GLT::wind {
         GLT::wind::settings from = match (GLT::wind::made_from(mut world)) {
             std::some(s) => s,
             std::none => {
-                if (world.has_resource<GLT::wind::state>()) { world.take_resource<GLT::wind::state>(); }
-                return;
+                // (areas have their wind in a calm world too)
+                if (!world.has_resource<GLT::wind::by_place>()) {
+                    if (world.has_resource<GLT::wind::state>()) { world.take_resource<GLT::wind::state>(); }
+                    return;
+                }
+                GLT::wind::settings{ .speed = 0.0 }
             },
         };
+        mut GLT::wind::by_place places = default;
+        if (world.has_resource<GLT::wind::by_place>()) { places = world.resource<GLT::wind::by_place>().clone(); }
         if (!world.has_resource<GLT::wind::state>()) { world.set_resource(GLT::wind::make_state(from)); }
-        GLT::wind::advance(mut world.resource_mut<GLT::wind::state>(), from, seconds.max(0.0));
+        mut GLT::wind::state& now = world.resource_mut<GLT::wind::state>();
+        now.places = move places;
+        GLT::wind::advance(mut now, from, seconds.max(0.0));
     }
 
 
@@ -209,6 +230,17 @@ namespace GLT::wind {
 
         if (!world.has_resource<GLT::wind::state>()) { return std::math::vec3::zero(); }
         return GLT::wind::prevailing(world.resource<GLT::wind::state>(), height);
+    }
+
+
+    std::math::vec3 prevailing_at(std::ecs::world& world, std::math::vec3<f64> point) {
+
+        if (!world.has_resource<GLT::wind::state>()) { return std::math::vec3::zero(); }
+        GLT::wind::state& w = world.resource<GLT::wind::state>();
+        (f32 speed, f32 gustiness) = GLT::wind::speed_at(w, std::math::vec2<f64>::make(point.x, point.z));
+        f64 there = cast<f64>(speed) * cast<f64>(GLT::wind::height_share(w, point.y));
+        return std::math::vec3::make(cast::round<f32>(std::math::cos(std::math::rad_f64(w.direction)) * there), 0.0,
+            cast::round<f32>(std::math::sin(std::math::rad_f64(w.direction)) * there));
     }
 
 
@@ -238,8 +270,10 @@ namespace GLT::wind {
         mut GLT::wind::shader_field out = GLT::wind::shader_field{};
         if (!world.has_resource<GLT::wind::state>()) { return out; }
         GLT::wind::state& w = world.resource<GLT::wind::state>();
-        out.flow = std::math::vec4::make(cast::round<f32>(std::math::cos(std::math::rad_f64(w.direction)) * cast<f64>(w.speed)),
-            cast::round<f32>(std::math::sin(std::math::rad_f64(w.direction)) * cast<f64>(w.speed)), w.gustiness, w.veer);
+        // (around the eye: a shader's wind is one wind)
+        (f32 speed, f32 gustiness) = GLT::wind::speed_at(w, std::math::vec2<f64>::make(eye.x, eye.z));
+        out.flow = std::math::vec4::make(cast::round<f32>(std::math::cos(std::math::rad_f64(w.direction)) * cast<f64>(speed)),
+            cast::round<f32>(std::math::sin(std::math::rad_f64(w.direction)) * cast<f64>(speed)), gustiness, w.veer);
         f64 rough = cast<f64>(w.roughness).clamp(0.0001, 2.0);
         out.ground = std::math::vec4::make(cast::round<f32>(cast<f64>(w.ground) - eye.y), cast::round<f32>(rough),
             cast::round<f32>(1.0 / std::math::log(GLT::wind::reference_height / rough)), 0.0);

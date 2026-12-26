@@ -102,6 +102,15 @@ namespace GLT::editor {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
+    bool device_lost(GLT::editor::gpu_parts& g) {
+
+        return match (g.vk) {
+            std::some(p) => p.device().is_lost(),
+            std::none => false,
+        };
+    }
+
+
     bool present(mut GLT::editor::gpu_parts& g, mut GLT::platform::window_system& windows,
         GLT::platform::window_handle main,
         std::ui::color background, std::str screenshot) {

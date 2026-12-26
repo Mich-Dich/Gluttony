@@ -20,6 +20,7 @@ namespace sky {
 
     compile_time std::static_str falling_name = "sky:falling";
     compile_time std::static_str splash_name = "sky:splash";
+    compile_time std::static_str drip_name = "sky:drip";
 
     // The boxes of drops around the camera repeat every so many meters (it divides the materials' world tile)
     compile_time f64 fall_repeats = 128.0;
@@ -48,13 +49,22 @@ namespace sky {
         f64                                         clock = 0.0;            // s, wrapped at 4096
     }
 
+    // How wet the world is where the camera is
+    struct wetness {
+
+        f32                                         film = 0.0;             // 0: dry, 1: all wet
+        f32                                         puddles = 0.0;          // how full they are, 0 to 1
+        bool                                        known = false;          // (the first pass of a world that rains finds it wet)
+        std::math::vec3<f64>                        at = default;           // where the camera was
+    }
+
     // COMPONENTS ======================================================================================================
 
     // Marks the entities this plugin shows falling things with (GLT::prefab::made_at_run_time, so no file keeps them)
     @std::ecs::persist{ .name = "sky.fall_shown" }
     struct fall_shown {
 
-        u32                                         kind = 0;               // 0 rain, 1 snow, 2 sheets of rain far off, 3 splashes
+        u32                                         kind = 0;               // 0 rain, 1 snow, 2 sheets of rain far off, 3 splashes, 4 drips
     }
 
     // FUNCTION DECLARATION ============================================================================================
@@ -65,8 +75,16 @@ namespace sky {
     // `f` moved on by `seconds` in the weather `w` with the prevailing wind `wind` (m/s)
     void fall_on(mut sky::falling& f, sky::conditions& w, std::math::vec3 wind, f64 seconds);
 
+    // `wet` moved on by `seconds` in the weather `w` at the camera `eye`: rain wets within half a minute and fills puddles in
+    // some more, then warmth, wind and a clear sky dry it all again. A camera that goes somewhere else finds what that weather
+    // left there. `quick`: twenty times as fast (while editing)
+    void wet_on(mut sky::wetness& wet, sky::conditions& w, std::math::vec3<f64> eye, f64 seconds, bool quick);
+
     // Makes and moves (to the camera) the entities that show `f`; removes them when they aren't to be `there` (a world
-    // without a weather)
-    void show_fall(mut std::ecs::world& world, sky::falling& f, bool there);
+    // without a weather). `drips`: how much drips from edges (drips_of)
+    void show_fall(mut std::ecs::world& world, sky::falling& f, bool there, f32 drips);
+
+    // How much drips from edges in a world as wet as `wet`, 0 to 1: most while it rains, some for as long as water is left up there
+    f32 drips_of(sky::wetness& wet, sky::falling& f);
 
 }

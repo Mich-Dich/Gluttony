@@ -1,5 +1,6 @@
 import std;
 import script::script;
+import procmesh::looks;
 import procmesh::recipe;
 import procmesh::types;
 import procmesh::nodes;
@@ -9,7 +10,7 @@ import asset::templates;
 
 // FORWARD DECLARATIONS ================================================================================================
 
-// Graph recipes: a procedural mesh as nodes and links, kept as a .gpgraph text file and run without a build. Each node
+// Graph recipes: a procedural mesh as nodes and links, kept as a .gpgraph file and run without a build. Each node
 // is a node table of the registry (procmesh::nodes for the engine's operations, @GLT::procmesh::node and
 // @GLT::procmesh::code structs for the game's), its settings written as texts: plain values or expressions with the
 // graph's $parameters, the innermost loop's $index and $count, and the @detail attributes of its first input
@@ -22,50 +23,59 @@ import asset::templates;
 // "loop body" line `count` times and then "completed", with the index and the count as outputs; `for_each` once per
 // piece of its input, with the element too; `while` runs its body while its condition holds; `branch` and `sequence`
 // choose and order lines. A loop only repeats: what it makes is kept in a local variable of the graph
-// (`variable rows { type = geometry; }`), which set_variable sets and get_variable reads; every run starts the variables
+// (`name: rows`, `type: geometry`), which set_variable sets and get_variable reads; every run starts the variables
 // from their start values. The run ends at the `output` node: what is linked into it is what the recipe gives. Each
 // result is kept in a graph_cache by a key of its kind, settings and inputs, so the next run runs only what changed.
 // Every node run counts against `node_limit`.
 //
-// Parameters and local variables have a type as the language has them (procmesh::types): `type = f32;`,
-// `type = vec3<f32>;`, `type = darray<f32>;`, `type = hash_map<string, u32>;` (a variable also geometry). A value is made
-// to fit its type wherever it is set. Older files' `kind = number;` reads as f32, `integer` as i32.
+// Parameters and local variables have a type as the language has them (procmesh::types): `type: f32`, `type: vec3<f32>`,
+// `type: darray<f32>`, `type: "hash_map<string, u32>"` (a variable also geometry). A value is made to fit its type
+// wherever it is set. Older files' `kind = number;` reads as f32, `integer` as i32.
 //
-//     // A post with a cap
-//     procedural_graph {
-//         seed = 1;
-//         display = 4;
-//     }
+// The file is YAML, as std::graph::document writes it for every kind of graph (files of the format before it, in braces,
+// are still read):
 //
-// (`ghost = 3;` or `ghost = (3, 5, 8);`: the nodes the editor draws faintly with the one it displays)
-//     parameter height {
-//         type = f32;
-//         value = 1.2;
-//         min = 0.5;
-//         max = 3;
-//     }
-//     node 1 start at (0, 0) {
-//     }
-//     node 2 box at (240, 0) {
-//         size = (0.1, $height, 0.1);
-//         center = (0, $height / 2, 0);
-//     }
-//     node 3 bevel at (480, 0) called "chamfer" {
-//         width = 0.01;
-//     }
-//     node 4 output at (720, 0) {
-//     }
-//     step 1 -> 2;
-//     step 2 -> 3;
-//     step 3 -> 4;
-//     link 2 -> 3.0;
-//     link 3 -> 4.0;
-//     comment 5 at (-20, -60) size (780, 200) color #00000080 "The post";
+//     # A post with a cap
+//     procedural_graph:
+//       seed: 1
+//       display: 4                         # and `ghost: 3` or `ghost: (3, 5, 8)`: nodes the editor draws faintly with it
+//     parameters:
+//       - name: height
+//         type: f32
+//         value: 1.2
+//         min: 0.5
+//         max: 3.0
+//     nodes:
+//       - id: 1
+//         kind: start
+//         at: [0, 0]
+//       - id: 2
+//         kind: box
+//         at: [240, 0]
+//         settings:
+//           size: (0.1, $height, 0.1)
+//           center: (0, $height / 2, 0)
+//       - id: 3
+//         kind: bevel
+//         label: chamfer
+//         at: [480, 0]
+//         settings:
+//           width: 0.01
+//       - id: 4
+//         kind: output
+//         at: [720, 0]
+//     steps: [1 -> 2, 2 -> 3, 3 -> 4]
+//     links: [2 -> 3.0, 3 -> 4.0]
+//     comments:
+//       - id: 5
+//         at: [-20, -60]
+//         size: [780, 200]
+//         text: The post
+//         color: "#00000080"
 //
-// A node's line holds its id, kind, place and label (`called "..."`); its block the settings written. `step a -> b`
-// steps from a to b (`step a.1 -> b` from a's second step output, as a loop's "completed"); `link a -> b.i` links a's
-// result to input i of b (`link a.2 -> b.i` a's third output, as a loop's count); `link a -> b.size` gives the value a
-// makes to b's setting `size` in place of what is written there. Comments are boxes with a text over the nodes.
+// `a -> b` steps from a to b (`a.1 -> b` from a's second step output, as a loop's "completed"); `a -> b.i` links a's
+// result to input i of b (`a.2 -> b.i` a's third output, as a loop's count); `a -> b.size` gives the value a makes to b's
+// setting `size` in place of what is written there. Comments are boxes with a text over the nodes.
 //
 // graph_table makes a graph into a generator table (its parameters, a program that runs it), so entities, the editor
 // and baking use a graph like an Edax recipe.
@@ -110,7 +120,7 @@ namespace GLT::procmesh {
         std::string                                 label = default;
         std::math::vec2                             at = default;
         std::darray<GLT::procmesh::graph_setting>   settings = default;
-        // the vector pins shown as their parts (`split (o0, size)` on the node's line): "o" and an output's index, or a
+        // the vector pins shown as their parts (`split: [o0, size]`): "o" and an output's index, or a
         // setting's name
         std::darray<std::string>                    split = default;
     }
@@ -119,7 +129,7 @@ namespace GLT::procmesh {
     // A link from a node's output (`output`: its index; most nodes have one) to an input of another node (by the
     // input's index), or its value to a setting (by name); links into an input that takes any number come in the order
     // they are listed. `part` takes one part of an output (types' part_names: a vector's 1 x, 2 y, 3 z, 4 w, a spline
-    // point's 1 point … 5 equal_magnitude; 0 all of it: `link 5.0.y -> 7.a;`, `link 9.0.handle_in -> 7.b;`), and a
+    // point's 1 point … 5 equal_magnitude; 0 all of it: `5.0.y -> 7.a`, `9.0.handle_in -> 7.b`), and a
     // setting written `size.x` (or `item.handle_out`) takes the value into that part of the setting (its other parts as
     // written)
     struct graph_link {
@@ -325,6 +335,12 @@ namespace GLT::procmesh {
     }
 
 
+    // The further results a node leaves on its geometry (@node's also): their names and types; and one of them out of a
+    // geometry it made, as a value node gives it
+    std::darray<GLT::procmesh::node_output> also_outputs(GLT::procmesh::node_table& table);
+    std::modeling::geometry also_value(std::modeling::geometry& made, std::str name);
+
+
     // Results kept between runs of a graph (the editor keeps one per graph it shows)
     struct graph_cache {
 
@@ -407,10 +423,10 @@ namespace GLT::procmesh {
 
 
     // An enum asset (.genum): a project's own list of choices, which string parameters and switch nodes of graphs use.
-    // Its text: comment lines, then a line per item, `item diesel;` or `item diesel "What it means";`
+    // A YAML file: a comment, then `items:`, each with a `name` and, when it says more, a `tooltip`
     struct enum_asset {
 
-        std::string                                 header = default;       // its comment lines, as written
+        std::string                                 header = default;       // the comment at its top
         std::darray<GLT::procmesh::enum_item>       items = default;
     }
 
@@ -436,9 +452,15 @@ namespace GLT::procmesh {
         std::darray<GLT::procmesh::included_recipe> included = default;
         std::darray<GLT::procmesh::enum_read>       enums = default;
         std::option<std::shared_ptr<std::thread_pool>> workers = std::none;
+        std::filesystem::path                       content = default;      // the folder its assets were read from
+        std::option<std::shared_ptr<GLT::procmesh::known_looks>> looks = std::none;    // the materials its pictures needed so far
         // the reroute nodes of the graph it was made of, each with the node whose result it passes on (0: none); `asset`
         // has its links joined past them (without_reroutes)
         std::hash_map<u64, u64>                     rerouted = default;
+        // the nodes that only make what an instance node's copies look like, and which of its `input` nodes' indices do:
+        // a build for an entity leaves them out (context.for_entity), its copies are entities of their own
+        std::darray<u64>                            only_shown = default;
+        std::darray<u32>                            inputs_only_shown = default;
 
         std::modeling::geometry build(std::span<GLT::script::field_value> values, mut GLT::procmesh::context& ctx) override;
 
@@ -593,6 +615,14 @@ namespace GLT::procmesh {
         GLT::procmesh::generator_registry& registry, std::option<std::shared_ptr<std::thread_pool>> workers);
     std::result<GLT::procmesh::generator_table, std::string> graph_table_in(GLT::procmesh::graph_asset& asset, std::str name,
         GLT::procmesh::generator_registry& registry, std::option<std::shared_ptr<std::thread_pool>> workers, std::filesystem::path root);
+
+
+    // `program` as a generator table named `name`; its builds share the program
+    GLT::procmesh::generator_table table_of_program(std::shared_ptr<GLT::procmesh::graph_program> program, std::str name);
+
+
+    // Adds the content files `program` was read from (its includes, theirs, the enums) to `files`, each once
+    void files_read(GLT::procmesh::graph_program& program, mut std::darray<std::string>& files);
 
     // The content path an include node's `recipe` setting names ("" when none)
     std::string included_path(GLT::procmesh::graph_asset& asset, u64 node);

@@ -1,9 +1,15 @@
 import std;
 import engine::render::feature;
+import engine::world::area;
 import almanac;
 import weather;
 import air;
 import sky;
+import lightning;
+
+
+
+@std::optimize{ .level = std::build::optimization::speed };
 
 
 
@@ -17,8 +23,20 @@ namespace sky {
     private compile_time f64 shade_size = 32768.0;
     private compile_time u32 shade_texels = 512;
 
+    // Half the width of the near and of the far map of the weather by place, their texels, and the steps their middle moves in
+    private compile_time f32 near_map = 8192.0;
+    private compile_time f32 far_map = 65536.0;
+    private compile_time u32 map_texels = 512;
+    private compile_time f64 map_step = 1024.0;
+
+    // So many areas with another weather are looked for along a view: the nearest ones
+    private compile_time usize most_areas = 12;
+
     // Less cover than this is a clear sky
     private compile_time f32 least_cover = 0.02;
+
+    // How far the edge of an area's clouds bulges out and in (m; BULGE in shader/clouds.glsl and weather_map.comp)
+    private compile_time f32 bulge = 300.0;
 
     // Weather that jumps further than this in a frame (the sum of its clouds' changes) is drawn at once, not bit by bit
     private compile_time f32 sudden = 0.1;
@@ -41,19 +59,48 @@ namespace sky {
         std::math::vec4                             star = default;         // the colour of both
         std::math::vec4                             haze = default;         // density per km, height (km), the camera's height (km)
         std::math::vec4                             clouds = default;       // the share of the sky behind a closed deck, the light through it
-        std::math::vec4                             layer = default;        // from where to where (m over the ground), cover, kind
+        std::math::vec4                             layer = default;        // the world's clouds: from where to where (m over the ground), cover, kind
         std::math::vec4                             place = default;        // the camera in the maps' square (x, z), its height over the ground (y), the shape's rise (w)
-        std::math::vec4                             lean = default;         // m the tops lie downwind (x, z), the detail's rise
-        std::math::vec4                             amount = default;       // light taken per m at most, steps along a view, towards the light, how worn the edges are
+        std::math::vec4                             lean = default;         // the way the tops lie downwind (x, z), the detail's rise
+        std::math::vec4                             amount = default;       // steps along a view (y), towards the light (z), how worn the edges are (w)
         std::math::vec4                             image = default;        // the picture's texels and 1 / them
         std::math::vec4                             turn = default;         // which texel of a square is drawn now, frames drawn, 1: nothing is there yet
         std::math::vec4                             shade = default;        // towards the light that is shaded, from how far on "sky:clouds" has the haze before them (m)
         std::math::vec4                             shade_at = default;     // the camera in the shade's square
+        std::math::vec4                             heights = default;      // the lowest and the highest place any clouds have (m over the ground)
+        std::math::vec4                             maps = default;         // the weather maps' middle relative to the camera, 1 / the near and the far one's width
+        std::math::vec4                             falling = default;      // m rain goes across per m it falls (x, z), what the camera's air takes per m, how many areas follow
+        std::array<std::math::vec4, 12>             areas = default;        // each one's middle relative to the camera, its reach, from which height on it has something
     }
+
+    // The maps of the weather by place (shader/weather_map.comp), only drawn when it changes
+    @std::layout{ .no_implicit_padding = true }
+    @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
+    private struct map_parameters {
+
+        std::array<std::math::vec4, 4>              without = default;      // sky::as_values of the world's weather
+        std::math::vec4                             map = default;          // half the near and the far map's width, less cover than this is none
+        GLT::area::packed                           places = default;
+    }
+
+    // What lightning does to the clouds' picture (shader/cloud_flash.comp)
+    @std::layout{ .no_implicit_padding = true }
+    @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
+    private struct flash_parameters {
+
+        std::array<std::math::vec4, 3>              flashes = default;      // each one's place relative to the camera, its brightness (0: none)
+        std::math::vec4                             flash_air = default;    // what the camera's air takes of its light per m
+    }
+
+    private compile_time std::static_str flash_parameters_glsl = "    vec4 flashes[3];\n    vec4 flash_air;\n";
+
+    private compile_time std::static_str map_parameters_glsl =
+        "    vec4 without[4];\n    vec4 map;\n    vec4 areas[144];\n    vec4 area_corners[512];\n    vec4 area_count;\n";
 
     private compile_time std::static_str cloud_parameters_glsl =
         "    mat4 before;\n    vec4 moved;\n    vec4 sun;\n    vec4 moon;\n    vec4 star;\n    vec4 haze;\n    vec4 clouds;\n    vec4 layer;\n    vec4 place;\n"
-        "    vec4 lean;\n    vec4 amount;\n    vec4 image;\n    vec4 turn;\n    vec4 shade;\n    vec4 shade_at;";
+        "    vec4 lean;\n    vec4 amount;\n    vec4 image;\n    vec4 turn;\n    vec4 shade;\n    vec4 shade_at;\n    vec4 heights;\n    vec4 maps;\n"
+        "    vec4 falling;\n    vec4 areas[12];";
 
 
     // What a quality costs
@@ -76,6 +123,16 @@ namespace sky {
     }
 
 
+    private bool same_bytes(std::darray<u8>& a, std::darray<u8>& b) {
+
+        if (a.length() != b.length()) { return false; }
+        for (usize i : 0..a.length()) {
+            if (a[i] != b[i]) { return false; }
+        }
+        return true;
+    }
+
+
     // `at` as a place from 0 to `size` of what repeats after `size` meters
     private f32 wrapped(f64 at, f64 size) { return cast::round<f32>(at - std::math::floor(at / size) * size); }
 
@@ -95,6 +152,10 @@ namespace sky {
     }
 
 
+    // How high the clouds `w` of an area reach that lies within `reach` meters of its middle: a small one's don't tower as a pillar
+    private f32 top_within(sky::conditions& w, f32 reach) { return w.cloud_top.min(w.cloud_base + (3.0 * reach).max(1500.0)); }
+
+
     // `texels` in groups of `group`
     private u32 groups_for(u32 texels, u32 group) { return (texels + group - 1) / group; }
 
@@ -109,7 +170,7 @@ namespace sky {
 
         void extract(sky::now& n, std::math::vec3<f64> eye) mut {
 
-            sky::conditions& w = n.weather;
+            sky::conditions& w = n.world_wide;
             wanted = n.clouds;
             sky::cloud_effort e = sky::effort_of(wanted);
             f32 cover = if (wanted == sky::cloud_quality::off || w.cover < sky::least_cover) { 0.0 } else { w.cover };
@@ -126,26 +187,31 @@ namespace sky {
             p.layer = std::math::vec4::make(w.cloud_base, w.cloud_base + thick, cover, w.kind);
             p.place = std::math::vec4::make(sky::wrapped(eye.x - n.drift.x, sky::cloud_map_size), cast::round<f32>(over),
                 sky::wrapped(eye.z - n.drift.z, sky::cloud_map_size), sky::wrapped(-n.drift.y, sky::cloud_map_size));
-            // (against the wind: the top's shape is the one from further ahead of it)
-            f32 leaning = (thick * 0.25).min(600.0);
-            p.lean = std::math::vec4::make(0.0 - n.aloft.x * leaning, 0.0 - n.aloft.z * leaning, sky::wrapped(-2.0 * n.drift.y, sky::cloud_map_size), 0.0);
-            p.amount = std::math::vec4::make(sky::air::cloud_density(thick / 1000.0), cast::round<f32>(e.steps), cast::round<f32>(e.light_steps), 0.62);
+            p.lean = std::math::vec4::make(0.0 - n.aloft.x, 0.0 - n.aloft.z, sky::wrapped(-2.0 * n.drift.y, sky::cloud_map_size), 0.0);
+            p.amount = std::math::vec4::make(0.0, cast::round<f32>(e.steps), cast::round<f32>(e.light_steps), 0.62);
             p.shade_at = std::math::vec4::make(sky::wrapped(eye.x, sky::shade_size), sky::wrapped(eye.z, sky::shade_size), 0.0, 0.0);
             eye_now = eye;
             drift_now = n.drift;
+            cover_here = n.weather.cover;
+            this.extract_areas(n, over);
+            lit = sky::flash_parameters{ .flash_air = std::math::vec4::make(p.falling.z, 0.0, 0.0, 0.0) };
+            flashing = false;
+            for (usize i : 0..n.thunder.flashes.length().min(3)) {
+                sky::flash& f = n.thunder.flashes[i];
+                std::math::vec3 at = (f.from - eye).to<f32>();
+                f32 bright = sky::brightness_of(f) * n.flashes;
+                lit.flashes[i] = std::math::vec4::make(at.x, at.y, at.z, bright);
+                flashing = flashing || bright > 0.003;
+            }
         }
 
 
-        bool shows() { return p.layer.z > 0.0; }
+        bool shows() { return p.layer.z > 0.0 || p.falling.w > 0.0; }
 
 
         void prepare(mut GLT::render::frame_builder& frame, GLT::render::feature_texture through, GLT::render::feature_texture seen,
             GLT::render::feature_texture state, std::math::vec4 closed) mut {
 
-            if (wanted == sky::cloud_quality::off) {
-                drawn = 0;
-                return;
-            }
             p.clouds = closed;
             GLT::render::feature_frame of = frame.frame();
             sky::cloud_effort e = sky::effort_of(wanted);
@@ -157,6 +223,13 @@ namespace sky {
             GLT::render::feature_texture map = frame.texture(GLT::render::feature_texture_desc{ .name = std::string::from("cloud map"),
                 .format = rg::pixel_format::rg16_float, .width = 512, .height = 512 });
             if (frame.is_new(shape) || frame.is_new(detail) || frame.is_new(map)) { sky::make_noise(mut frame, shape, detail, map); }
+            // (the sky's material reads the map for its high clouds, drawn ones or none)
+            frame.publish("sky:cloud_map", map);
+            if (wanted == sky::cloud_quality::off) {
+                drawn = 0;
+                return;
+            }
+            this.draw_maps(mut frame);
 
             bool lays_over = frame.lays_over();
             // (the sky of a renderer that lays nothing over its picture is this one)
@@ -186,7 +259,7 @@ namespace sky {
             frame.publish("sky:clouds", around);
             if (shading) {
                 f32 size = cast::round<f32>(sky::shade_size);
-                f32 base = p.layer.x - p.place.y;           // over the camera
+                f32 base = p.heights.x - p.place.y;         // over the camera
                 f32 across = to_light.x / to_light.y;
                 f32 down = to_light.z / to_light.y;
                 frame.shade_sun(GLT::render::sun_shade{
@@ -194,7 +267,10 @@ namespace sky {
                     .across = std::math::vec4::make(1.0, 0.0 - across, 0.0, p.shade_at.x + across * base) / size,
                     .down = std::math::vec4::make(0.0, 0.0 - down, 1.0, p.shade_at.y + down * base) / size,
                     .full = base,
-                    .none = p.layer.y - p.place.y
+                    .none = p.heights.y - p.place.y,
+                    .usual = 1.0 - 0.75 * cover_here,
+                    // (none from a sky that is all closed or all but open)
+                    .beams = std::math::smoothstep(0.04, 0.25, cover_here) * (1.0 - std::math::smoothstep(0.8, 0.98, cover_here))
                 });
             }
             if (lays_over) { this.picture_passes(mut frame, shape, detail, map, through, seen, state, idle, e); }
@@ -208,6 +284,87 @@ namespace sky {
     // CLASS PROTECTED =================================================================================================
 
     // CLASS PRIVATE ===================================================================================================
+
+        // The areas with another weather than the world: which of them a view looks for, and whether their maps are drawn anew
+        void extract_areas(sky::now& n, f64 over) mut {
+
+            // (what changes at once shows at once; an area on its way grows into the picture)
+            for (GLT::area::layer& l : n.places.areas.layers) {
+                mut bool known = false;
+                for (GLT::area::layer& k : areas_now) {
+                    if (k.place == l.place && (l.grown < 1.0 || l.values[0] == k.values[0] && l.values[1] == k.values[1] && l.values[2] == k.values[2] &&
+                        l.values[3] == k.values[3])) { known = true; }
+                }
+                if (!known && l.grown > 0.5) { jumped = true; }
+            }
+            if (n.places.areas.layers.length() < areas_now.length() && n.places.areas.layers.is_empty() && areas_now[0].grown > 0.5) { jumped = true; }
+            areas_now = n.places.areas.layers.clone();
+
+            f32 viewer = sky::visible_depth / n.weather.visibility;
+            p.heights = std::math::vec4::make(p.layer.x, p.layer.y, 0.0, 0.0);
+            mut std::darray<(f64, std::math::vec4)> found = default;
+            for (GLT::area::layer& l : n.places.areas.layers) {
+                std::math::vec2<f64> middle = l.shape.middle - std::math::vec2<f64>::make(eye_now.x, eye_now.z);
+                f64 away = std::math::length(middle) - cast<f64>(l.shape.reach + sky::bulge);
+                if (l.grown <= 0.0 || away > 90000.0) { continue; }
+                mut sky::conditions there = sky::of_values(l.values);
+                there.cloud_top = sky::top_within(there, l.shape.reach);
+                p.heights.x = p.heights.x.min(there.cloud_base);
+                p.heights.y = p.heights.y.max(there.cloud_top);
+                bool thicker = sky::visible_depth / there.visibility > viewer * 1.02;
+                found.push((away, std::math::vec4::make(cast::round<f32>(middle.x), cast::round<f32>(middle.y), l.shape.reach + sky::bulge,
+                    if (thicker) { cast::round<f32>(over).min(0.0) - 50.0 } else { there.cloud_base.min(p.layer.x) })));
+            }
+            found.sort_by([]((f64, std::math::vec4)& a, (f64, std::math::vec4)& b) { return a.0 < b.0; });
+            for (usize i : 0..found.length().min(sky::most_areas)) { p.areas[i] = found[i].1; }
+            // (rain falls at some 9 m/s, and is blown as far as the wind goes meanwhile)
+            f32 blown = 0.07 * n.world_wide.wind.max(10.0);
+            p.falling = std::math::vec4::make((0.0 - n.aloft.x) * blown.min(1.5), (0.0 - n.aloft.z) * blown.min(1.5), viewer,
+                cast::round<f32>(found.length().min(sky::most_areas)));
+
+            // the maps lie in steps around the camera and are drawn again when it left the step or something in them changed
+            std::math::vec2<f64> middle = std::math::vec2<f64>::make(std::math::round(eye_now.x / sky::map_step) * sky::map_step,
+                std::math::round(eye_now.z / sky::map_step) * sky::map_step);
+            p.maps = std::math::vec4::make(cast::round<f32>(middle.x - eye_now.x), cast::round<f32>(middle.y - eye_now.z), 0.5 / sky::near_map, 0.5 / sky::far_map);
+            if (found.is_empty()) { return; }
+            std::array<f32, 16> without = sky::as_values(n.world_wide);
+            mut GLT::area::field drawn_areas = n.places.areas.clone();
+            for (mut GLT::area::layer& l : drawn_areas.layers) { l.values[3] = sky::top_within(sky::of_values(l.values), l.shape.reach); }
+            mut sky::map_parameters m = sky::map_parameters{ .map = std::math::vec4::make(sky::near_map, sky::far_map, sky::least_cover, 0.0),
+                .places = GLT::area::pack(drawn_areas, middle, sky::far_map) };
+            for (usize i : 0..4) { m.without[i] = std::math::vec4::make(without[i * 4], without[i * 4 + 1], without[i * 4 + 2], without[i * 4 + 3]); }
+            mut std::darray<u8> bytes = GLT::render::parameter_bytes(m);
+            if (middle != mapped_around || !sky::same_bytes(bytes, mapped)) {
+                mapped_around = middle;
+                mapped = move bytes;
+                maps_drawn = false;
+            }
+        }
+
+
+        // The weather by place (the maps are there without areas too: every pass that marches reads them)
+        void draw_maps(mut GLT::render::frame_builder& frame) mut {
+
+            bool wanted_now = p.falling.w > 0.0;
+            u32 side = if (wanted_now || had_areas) { sky::map_texels } else { 8 };
+            had_areas = had_areas || wanted_now;
+            weather_clouds = frame.texture(GLT::render::feature_texture_desc{ .name = std::string::from("weather clouds"), .width = side * 2, .height = side });
+            weather_air = frame.texture(GLT::render::feature_texture_desc{ .name = std::string::from("weather air"), .width = side * 2, .height = side });
+            bool fresh = frame.is_new(weather_clouds) || frame.is_new(weather_air);
+            if (!fresh && (maps_drawn || !wanted_now)) { return; }
+            if (mapped.is_empty()) { mapped = GLT::render::parameter_bytes(sky::map_parameters{}); }
+            frame.compute(GLT::render::feature_pass{
+                .name = "sky: the weather by place",
+                .shared = GLT::area::glsl(),
+                .code = std::embed_text("../shader/weather_map.comp"),
+                .parameters_glsl = sky::map_parameters_glsl,
+                .parameters = mapped.clone(),
+                .outputs = std::darray<GLT::render::feature_output>::from([sky::writes("clouds", weather_clouds), sky::writes("air", weather_air)]),
+                .groups_x = sky::groups_for(side * 2, 8),
+                .groups_y = sky::groups_for(side, 8) });
+            maps_drawn = wanted_now;
+        }
+
 
         // One of the passes that draw a sixteenth of `target` a frame, or `all` of it
         void around_pass(mut GLT::render::frame_builder& frame, std::static_str name, std::static_str code, GLT::render::feature_texture shape,
@@ -223,7 +380,7 @@ namespace sky {
                 .code = code,
                 .parameters_glsl = sky::cloud_parameters_glsl,
                 .parameters = GLT::render::parameter_bytes(p),
-                .inputs = sky::cloud_inputs(shape, detail, map, through, seen, state),
+                .inputs = sky::cloud_inputs(shape, detail, map, weather_clouds, weather_air, through, seen, state),
                 .outputs = std::darray<GLT::render::feature_output>::from([sky::writes("target", target)]),
                 .groups_x = sky::groups_for(width, 8),
                 .groups_y = sky::groups_for(height, 8) });
@@ -277,7 +434,7 @@ namespace sky {
                 .code = std::embed_text("../shader/cloud_view.comp"),
                 .parameters_glsl = sky::cloud_parameters_glsl,
                 .parameters = parameters.clone(),
-                .inputs = sky::cloud_inputs(shape, detail, map, through, seen, state),
+                .inputs = sky::cloud_inputs(shape, detail, map, weather_clouds, weather_air, through, seen, state),
                 .outputs = std::darray<GLT::render::feature_output>::from([sky::writes("fresh", fresh), sky::writes("fresh_where", fresh_where)]),
                 .groups_x = if (idle) { 1 } else { sky::groups_for(width / 2, 8) },
                 .groups_y = if (idle) { 1 } else { sky::groups_for(height / 2, 8) },
@@ -294,11 +451,40 @@ namespace sky {
                 .groups_x = if (idle) { 1 } else { sky::groups_for(width, 8) },
                 .groups_y = if (idle) { 1 } else { sky::groups_for(height, 8) },
                 .after_depth = true });
+            // (without a flash over one group only: it is compiled while the world loads)
+            bool lights_up = flashing && !idle;
+            mut GLT::render::feature_texture shown = picture[now];
+            if (lights_up || drawn < 2) {
+                GLT::render::feature_texture with_flash = frame.texture(GLT::render::feature_texture_desc{ .name = std::string::from("cloud flash"),
+                    .width = if (lights_up) { width } else { 8 }, .height = if (lights_up) { height } else { 8 } });
+                frame.compute(GLT::render::feature_pass{
+                    .name = "sky: lightning on the clouds",
+                    .code = std::embed_text("../shader/cloud_flash.comp"),
+                    .parameters_glsl = sky::flash_parameters_glsl,
+                    .parameters = GLT::render::parameter_bytes(lit),
+                    .inputs = std::darray<GLT::render::feature_input>::from([sky::reads("picture", picture[now], GLT::render::feature_wrap::clamp),
+                        sky::reads("places", where[now], GLT::render::feature_wrap::clamp)]),
+                    .outputs = std::darray<GLT::render::feature_output>::from([sky::writes("target", with_flash)]),
+                    .groups_x = if (lights_up) { sky::groups_for(width, 8) } else { 1 },
+                    .groups_y = if (lights_up) { sky::groups_for(height, 8) } else { 1 },
+                    .after_depth = true });
+                if (lights_up) { shown = with_flash; }
+            }
             pictures_drawn = if (idle) { 0 } else { pictures_drawn + 1 };
-            if (!idle) { frame.lay_over(GLT::render::laid_over{ .light = picture[now], .distance = where[now] }); }
+            if (!idle) { frame.lay_over(GLT::render::laid_over{ .light = shown, .distance = where[now] }); }
         }
 
         sky::cloud_parameters                       p = default;
+        f32                                         cover_here = 0.0;           // of the sky over the camera
+        sky::flash_parameters                       lit = default;
+        bool                                        flashing = false;           // there is lightning to see this frame
+        std::darray<GLT::area::layer>               areas_now = default;        // the last frame's
+        std::darray<u8>                             mapped = default;           // what the maps were drawn from last, or will be
+        std::math::vec2<f64>                        mapped_around = default;
+        bool                                        maps_drawn = false;
+        bool                                        had_areas = false;          // there were areas at some time
+        GLT::render::feature_texture                weather_clouds = default;
+        GLT::render::feature_texture                weather_air = default;
         sky::cloud_quality                          wanted = sky::cloud_quality::off;
         bool                                        jumped = true;              // the weather or the camera did: everything is drawn anew
         std::math::vec3<f64>                        eye_now = default;
@@ -317,10 +503,12 @@ namespace sky {
 
     // The textures of a pass that marches through clouds
     private std::darray<GLT::render::feature_input> cloud_inputs(GLT::render::feature_texture shape, GLT::render::feature_texture detail,
-        GLT::render::feature_texture map, GLT::render::feature_texture through, GLT::render::feature_texture seen, GLT::render::feature_texture state) {
+        GLT::render::feature_texture map, GLT::render::feature_texture weather_clouds, GLT::render::feature_texture weather_air,
+        GLT::render::feature_texture through, GLT::render::feature_texture seen, GLT::render::feature_texture state) {
 
         return std::darray<GLT::render::feature_input>::from([sky::reads("cloud_shape", shape, GLT::render::feature_wrap::repeat),
             sky::reads("cloud_detail", detail, GLT::render::feature_wrap::repeat), sky::reads("cloud_map", map, GLT::render::feature_wrap::repeat),
+            sky::reads("weather_clouds", weather_clouds, GLT::render::feature_wrap::clamp), sky::reads("weather_air", weather_air, GLT::render::feature_wrap::clamp),
             sky::reads("through", through, GLT::render::feature_wrap::clamp), sky::reads("seen", seen, GLT::render::feature_wrap::repeat),
             sky::reads("state", state, GLT::render::feature_wrap::clamp)]);
     }

@@ -39,6 +39,36 @@ namespace build {
             tracing.apply(mut graph, plugin);
         }
 
+        // skeletons, clips, inverse kinematics and animation graphs without a window
+        graph.add_test(std::build::edax_target{
+            .name = "animation_test",
+            .root = "test/animation_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "ik_test",
+            .root = "test/ik_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "animation_graph_test",
+            .root = "test/animation_graph_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "animation_bench",
+            .root = "test/animation_bench.ed",
+            .modules = "src"
+        });
+        graph.add_test(std::build::edax_target{
+            .name = "rig_test",
+            .root = "test/rig_test.ed",
+            .modules = "src"
+        });
+
         // the material system without a GPU
         graph.add_test(std::build::edax_target{
             .name = "materials_test",
@@ -73,6 +103,24 @@ namespace build {
             .root = "tool/graph_time.ed",
             .modules = "src"
         });
+        // rewrites the graphs of a folder as YAML (tool/graph_yaml.ed)
+        graph.add_executable(std::build::edax_target{
+            .name = "graph_yaml",
+            .root = "tool/graph_yaml.ed",
+            .modules = "src"
+        });
+        // exports procedural graphs as static meshes with their levels of detail (tool/mesh_export.ed)
+        graph.add_executable(std::build::edax_target{
+            .name = "mesh_export",
+            .root = "tool/mesh_export.ed",
+            .modules = "src"
+        });
+        // plays animation graphs without a window and writes what they do down as clips (tool/animation_bake.ed)
+        graph.add_executable(std::build::edax_target{
+            .name = "animation_bake",
+            .root = "tool/animation_bake.ed",
+            .modules = "src"
+        });
         // what a pass costs when nothing happens: every step a session runs each pass, timed on a world that stands still
         // (tool/pass_bench.ed)
         graph.add_executable(std::build::edax_target{
@@ -91,6 +139,12 @@ namespace build {
         graph.add_test(std::build::edax_target{
             .name = "procmesh_graph_test",
             .root = "test/procmesh_graph_test.ed",
+            .modules = "src"
+        });
+
+        graph.add_test(std::build::edax_target{
+            .name = "procmesh_levels_test",
+            .root = "test/procmesh_levels_test.ed",
             .modules = "src"
         });
 
@@ -180,6 +234,13 @@ namespace build {
         graph.add_test(std::build::edax_target{
             .name = "feature_test",
             .root = "test/feature_test.ed",
+            .modules = "src"
+        });
+
+        // areas of a world where something is other than elsewhere (how far they reach, which one counts), without a window
+        graph.add_test(std::build::edax_target{
+            .name = "area_test",
+            .root = "test/area_test.ed",
             .modules = "src"
         });
 

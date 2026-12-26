@@ -3,6 +3,7 @@ import wind::wind;
 import render::scene;
 import render::particles;
 import wind::view;
+import world::area;
 
 
 
@@ -269,6 +270,19 @@ i32 main() {
     world.take_resource<GLT::wind::forced>();
     GLT::wind::update(mut world, 0.0);
     run_time check (GLT::wind::prevailing(world, 10.0).x < -9.99) else "taken away, the settings count again";
+    // (an area's wind: there, not elsewhere, and the world's own stays as it is)
+    mut GLT::wind::by_place elsewhere = default;
+    mut GLT::area::layer rough = GLT::area::layer{ .shape = GLT::area::shape{ .middle = std::math::vec2<f64>::make(5000.0, 0.0), .radius = 100.0,
+        .transition = 100.0, .reach = 200.0 } };
+    rough.values[0] = 30.0;
+    elsewhere.areas.layers.push(move rough);
+    world.set_resource(move elsewhere);
+    GLT::wind::update(mut world, 0.0);
+    run_time check (near(GLT::wind::prevailing(world, 10.0).x, -10.0, 0.01)) else "the world's wind doesn't know an area's";
+    run_time check (near(GLT::wind::prevailing_at(world, std::math::vec3<f64>::make(5000.0, 10.0, 0.0)).x, -30.0, 0.01)) else "an area has its own";
+    run_time check (near(GLT::wind::prevailing_at(world, std::math::vec3<f64>::make(5150.0, 10.0, 0.0)).x, -20.0, 0.01)) else "half of it in its transition";
+    run_time check (near(GLT::wind::at(world, std::math::vec3<f64>::make(5000.0, 10.0, 0.0)).x, -30.0, 0.5)) else "a wind without gusts";
+    world.take_resource<GLT::wind::by_place>();
     world.destroy(root);
     GLT::wind::update(mut world, 1.0 / 60.0);
     run_time check (!world.has_resource<GLT::wind::state>()) else "without its settings the world's wind is gone";

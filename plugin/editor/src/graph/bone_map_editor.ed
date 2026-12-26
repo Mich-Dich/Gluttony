@@ -1,0 +1,441 @@
+import std;
+import app::state;
+import ui::skin;
+import ui::widgets;
+import ui::space_canvas;
+import panel::mesh;
+import graph::animation_editor;
+import engine::game::services;
+import engine::game::clock;
+import engine::render::mesh;
+import engine::render::scene;
+import engine::animation::animator;
+import engine::animation::skeleton;
+import engine::animation::clip;
+import engine::animation::graph;
+import engine::animation::player;
+import engine::animation::bone_map;
+
+
+
+// IMPLEMENTATION ======================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // What the preview's entity plays, and through which map: what is edited, not files
+    private compile_time std::static_str tried_graph = "(tried)";
+    private compile_time std::static_str tried_map = "(edited map)";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Keeps the map as it is for undo, before an edit; more edits of the same `what` make no further step
+    private void before_map_edit(mut GLT::editor::bone_map_document& d, std::str what) {
+
+        d.version += 1;
+        if (!what.is_empty() && d.typing.as_str() == what) { return; }
+        d.typing = std::string::from(what);
+        d.undo.push(GLT::animation::write_map(d.map));
+        if (d.undo.length() > 200) { d.undo.remove(0); }
+        d.redo.clear();
+    }
+
+
+    // The pair of the target's bone `name`, by index
+    private std::option<usize> pair_of(GLT::animation::bone_map& map, std::str name) {
+
+        return map.pairs.position([name](GLT::animation::bone_pair& p) -> bool { return p.target.as_str() == name; });
+    }
+
+
+    // How far down a bone is
+    private usize depth_of(GLT::animation::skeleton_asset& s, usize bone) {
+
+        mut usize deep = 0;
+        mut i32 at = s.bones[bone].parent;
+        while (at >= 0) {
+            deep += 1;
+            at = s.bones[cast::saturate<usize>(at)].parent;
+        }
+        return deep;
+    }
+
+
+    // Gives the target's bone `name` the partner `source` ("": none)
+    private void pair_with(mut GLT::editor::bone_map_document& d, std::str name, std::str source) {
+
+        GLT::editor::before_map_edit(mut d, "");
+        if (source.is_empty()) {
+            d.map.pairs.retain([name](GLT::animation::bone_pair& p) -> bool { return p.target.as_str() != name; });
+            return;
+        }
+        if (GLT::editor::pair_of(d.map, name) is std::some(i)) { d.map.pairs[i].source = std::string::from(source); }
+        else { d.map.pairs.push(GLT::animation::bone_pair{ .source = std::string::from(source), .target = std::string::from(name) }); }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    bool is_bone_map_path(std::str path) { return path.ends_with(std::format(f".{GLT::animation::map_extension}").as_str()); }
+
+
+    void open_bone_map(mut GLT::editor::state& st, std::str file, std::str path) {
+
+        for (usize i : 0..st.animations.maps.length()) {
+            if (st.animations.maps[i].path.as_str() == path) {
+                st.animations.maps[i].show_request = true;
+                st.animations.active_map = i;
+                return;
+            }
+        }
+        mut GLT::editor::bone_map_document d = GLT::editor::bone_map_document{ .file = std::string::from(file), .path = std::string::from(path) };
+        match (std::filesystem::read_text(std::filesystem::path::from(file))) {
+            std::ok(text) => match (GLT::animation::read_map(text.as_str())) {
+                std::ok(map) => { d.map = move map; },
+                std::error(p) => {
+                    GLT::editor::notify(mut st, std::format(f"{path} can't be read: line {p.line}: {p.message.as_str()}").as_str(), true);
+                    return;
+                },
+            },
+            std::error(_) => { d.problem = std::string::from("the file isn't there yet: saving writes it"); },
+        }
+        d.preview.show_ground = false;
+        st.animations.maps.push(move d);
+        st.animations.active_map = st.animations.maps.length() - 1;
+    }
+
+
+    bool bone_map_dirty(GLT::editor::bone_map_document& d) { return d.version != d.saved_version; }
+
+
+    bool save_bone_map(mut GLT::editor::state& st, usize at) {
+
+        if (at >= st.animations.maps.length()) { return false; }
+        std::string path = st.animations.maps[at].path.clone();
+        mut bool written = false;
+        {
+            mut GLT::editor::bone_map_document& d = st.animations.maps[at];
+            written = std::filesystem::write_text(std::filesystem::path::from(d.file.as_str()), GLT::animation::write_map(d.map).as_str()).is_ok();
+            if (written) { d.saved_version = d.version; }
+            d.problem = std::string::from(if (written) { "" } else { "it can't be written" });
+        }
+        GLT::editor::notify(mut st, if (written) { std::format(f"Saved {path.as_str()}") } else { std::format(f"{path.as_str()} can't be written") }.as_str(), !written);
+        return written;
+    }
+
+
+    void bone_map_requests(mut GLT::editor::bone_map_document& d, mut GLT::game::services& services) {
+
+        bool undo = std::take(mut d.undo_request);
+        bool redo = std::take(mut d.redo_request);
+        if (undo || redo) {
+            std::option<std::string> taken = if (undo) { d.undo.pop() } else { d.redo.pop() };
+            if (taken is std::some(text)) {
+                std::string now = GLT::animation::write_map(d.map);
+                if (GLT::animation::read_map(text.as_str()) is std::ok(map)) {
+                    d.map = map.clone();
+                    if (undo) { d.redo.push(move now); } else { d.undo.push(move now); }
+                    d.typing = std::string{};
+                    d.version += 1;
+                }
+            }
+        }
+        std::string wanted = std::format(f"{d.map.source.as_str()}|{d.map.target.as_str()}");
+        if (wanted == d.loaded_for) { return; }
+        d.loaded_for = move wanted;
+        d.source = std::none;
+        d.target = std::none;
+        if (!d.map.source.is_empty()) {
+            if (services.assets.load<GLT::animation::skeleton_asset>(d.map.source.as_str()) is std::ok(r)) { if (services.assets.get(r) is std::some(s)) { d.source = std::some(s.clone()); } }
+        }
+        if (!d.map.target.is_empty()) {
+            if (services.assets.load<GLT::animation::skeleton_asset>(d.map.target.as_str()) is std::ok(r)) { if (services.assets.get(r) is std::some(s)) { d.target = std::some(s.clone()); } }
+        }
+        d.picked = 0;
+        // to try it: the mesh beside the one, the animations beside the other
+        std::array<std::str, 2> beside = [".gmesh", ".ganim"];
+        for (usize i : 0..2) {
+            std::str skeleton = if (i == 0) { d.map.target.as_str() } else { d.map.source.as_str() };
+            if (!skeleton.ends_with(".gskel")) { continue; }
+            std::string file = std::format(f"{skeleton.slice(0, skeleton.length() - 6)}{beside[i]}");
+            if (!std::filesystem::exists(services.assets.root() / file.as_str())) { continue; }
+            if (i == 0) { d.mesh = move file; } else { d.animation = move file; }
+        }
+    }
+
+
+    void bone_map_table(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.animations.active_map;
+        if (at >= st.animations.maps.length()) { return; }
+        f32 k = st.tokens.density;
+        mut std::ui::files::folder_view files = std::take(mut st.content.view);
+        {
+            mut GLT::editor::bone_map_document& d = st.animations.maps[at];
+            {
+                mut std::ui::immediate::scope bar = w.row();
+                bar.text(f"{GLT::editor::animation_label(d.path.as_str()).as_str()}{if (GLT::editor::bone_map_dirty(d)) { " (changed)" } else { "" }}");
+                if (!d.problem.is_empty()) { bar.muted(f"{d.problem.as_str()}"); }
+                bar.spacer();
+                if (bar.icon_button(std::ui::icon::undo, "Undo")) { d.undo_request = true; }
+                if (bar.icon_button(std::ui::icon::redo, "Redo")) { d.redo_request = true; }
+                if (bar.button("Save")) { d.save_request = true; }
+            }
+            std::array<std::str, 2> names = ["Animations of", "Played on"];
+            std::array<std::str, 2> notes = ["The skeleton the animations were made for", "The skeleton they are to move"];
+            for (usize i : 0..2) {
+                mut std::ui::immediate::scope one = w.id(i);
+                mut std::ui::immediate::scope row = one.row();
+                row.width(std::ui::px((110.0 * k).round())).text(f"{names[i]}");
+                row.tooltip(notes[i]);
+                std::darray<std::ui::files::choice> offered = std::ui::files::choices(mut files, "gskel");
+                mut std::string value = if (i == 0) { d.map.source.clone() } else { d.map.target.clone() };
+                if (std::ui::files::pick(mut row, "", mut value, offered.as_span(), "None", mut files, "gskel").changed) {
+                    GLT::editor::before_map_edit(mut d, "");
+                    if (i == 0) { d.map.source = move value; } else { d.map.target = move value; }
+                }
+            }
+            std::ui::styled::gap(mut w, 6.0);
+            if (d.source.is_none() || d.target.is_none()) { w.muted(f"Pick the two skeletons: then every bone of the second gets its partner here."); }
+            else {
+                GLT::animation::skeleton_asset source = d.source.clone().expect("checked");
+                GLT::animation::skeleton_asset target = d.target.clone().expect("checked");
+                {
+                    mut std::ui::immediate::scope bar = w.row();
+                    if (bar.button("Guess")) {
+                        GLT::editor::before_map_edit(mut d, "");
+                        d.map.pairs = GLT::animation::guess_pairs(source, target);
+                    }
+                    bar.tooltip("Works the partners out from the names (thigh, upperleg, left, _l) and along the longest chains");
+                    if (bar.button("Same names")) {
+                        GLT::editor::before_map_edit(mut d, "");
+                        d.map.pairs = GLT::animation::same_names(source, target);
+                    }
+                    if (bar.button("Clear")) {
+                        GLT::editor::before_map_edit(mut d, "");
+                        d.map.pairs.clear();
+                    }
+                    bar.spacer();
+                    usize paired = d.map.pairs.length();
+                    bar.muted(f"{paired} of {target.bones.length()} bones have a partner");
+                }
+                w.placeholder("Search bones…");
+                w.width(std::ui::fill(1.0)).input_text("", mut d.search);
+                std::string wanted = d.search.as_str().trim().to_lower();
+                mut std::darray<std::str> partners = default;
+                partners.push("(none: stays as it rests)");
+                for (GLT::animation::bone& b : source.bones) { partners.push(b.name.as_str()); }
+                mut std::ui::immediate::scope list = w.scroll(w.available_height().max(120.0));
+                for (usize b : 0..target.bones.length()) {
+                    std::string name = target.bones[b].name.clone();
+                    if (!wanted.is_empty() && !name.as_str().to_lower().contains(wanted.as_str())) { continue; }
+                    mut std::ui::immediate::scope one = list.id(b);
+                    mut std::ui::immediate::scope row = one.row();
+                    mut bool on = d.picked == b;
+                    if (row.icon_toggle(std::ui::icon::cursor, mut on, "Its details")) { d.picked = b; }
+                    f32 field = (row.available_width() * 0.5).max(110.0 * k).round();
+                    f32 indent = (cast::round<f32>(GLT::editor::depth_of(target, b).min(10)) * 10.0 * k).round();
+                    row.allocate(std::ui::vec2{ .x = indent, .y = 4.0 });
+                    std::option<usize> pair = GLT::editor::pair_of(d.map, name.as_str());
+                    row.width(std::ui::px((row.available_width() - field - 90.0 * k).max(60.0))).text(f"{name.as_str()}");
+                    mut usize chosen = match (pair) {
+                        std::some(i) => match (source.find(d.map.pairs[i].source.as_str())) {
+                            std::some(s) => s + 1,
+                            std::none => 0,
+                        },
+                        std::none => 0,
+                    };
+                    usize before = chosen;
+                    mut std::string typed = default;
+                    if (row.width(std::ui::px(field)).search_combo("", mut chosen, partners.as_span(), mut typed, "Search bones…", "(none)") && chosen != before) {
+                        GLT::editor::pair_with(mut d, name.as_str(), if (chosen == 0) { "" } else { source.bones[chosen - 1].name.as_str() });
+                    }
+                    if (pair is std::some(i)) {
+                        if (i < d.map.pairs.length() && d.map.pairs[i].target == name) {
+                            mut bool moves = d.map.pairs[i].moves;
+                            if (row.icon_toggle(std::ui::icon::translate, mut moves, "Takes over the partner's moves, not only its turns (the hips)")) {
+                                GLT::editor::before_map_edit(mut d, "");
+                                d.map.pairs[i].moves = moves;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        st.content.view = move files;
+    }
+
+
+    void bone_map_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.animations.active_map;
+        if (at >= st.animations.maps.length()) { return; }
+        f32 name_width = (110.0 * st.tokens.density).round();
+        mut GLT::editor::bone_map_document& d = st.animations.maps[at];
+        w.heading("The two skeletons");
+        {
+            mut std::ui::immediate::scope row = w.row();
+            row.width(std::ui::px(name_width)).text(f"Facing");
+            row.tooltip("Degrees around up from where the source looks to where the target does");
+            mut f32 facing = d.map.facing;
+            if (row.width(std::ui::fill(1.0)).drag("", mut facing, 1.0)) {
+                GLT::editor::before_map_edit(mut d, "facing");
+                d.map.facing = facing;
+            }
+        }
+        {
+            mut std::ui::immediate::scope row = w.row();
+            row.width(std::ui::px(name_width)).text(f"Size");
+            row.tooltip("How many times as big the target is, for the moves (0: worked out from the two)");
+            mut f32 size = d.map.size;
+            if (row.width(std::ui::fill(1.0)).drag("", mut size, 0.01)) {
+                GLT::editor::before_map_edit(mut d, "size");
+                d.map.size = size.max(0.0);
+            }
+        }
+        std::ui::styled::gap(mut w, 8.0);
+        std::string name = match (d.target) {
+            std::some(t) => if (d.picked < t.bones.length()) { t.bones[d.picked].name.clone() } else { std::string{} },
+            std::none => std::string{},
+        };
+        if (name.is_empty()) { return; }
+        w.heading(name.as_str());
+        usize i = match (GLT::editor::pair_of(d.map, name.as_str())) {
+            std::some(found) => found,
+            std::none => {
+                w.muted(f"It has no partner: it stays as it rests on its parent.");
+                return;
+            },
+        };
+        w.muted(f"Moved by {d.map.pairs[i].source.as_str()}");
+        w.muted(f"Turned further around its own axes, in degrees, where the two skeletons rest differently:");
+        mut std::math::vec3 turn = d.map.pairs[i].turn;
+        mut bool changed = false;
+        {
+            mut std::ui::immediate::scope row = w.row();
+            f32 each = ((row.available_width() - 16.0) / 3.0).max(40.0);
+            if (row.width(std::ui::px(each)).drag("x", mut turn.x, 1.0)) { changed = true; }
+            if (row.width(std::ui::px(each)).drag("y", mut turn.y, 1.0)) { changed = true; }
+            if (row.width(std::ui::px(each)).drag("z", mut turn.z, 1.0)) { changed = true; }
+        }
+        if (changed) {
+            GLT::editor::before_map_edit(mut d, std::format(f"turn {name.as_str()}").as_str());
+            d.map.pairs[i].turn = turn;
+        }
+        mut bool moves = d.map.pairs[i].moves;
+        if (w.toggle("Takes over moves", mut moves)) {
+            GLT::editor::before_map_edit(mut d, "");
+            d.map.pairs[i].moves = moves;
+        }
+    }
+
+
+    void bone_map_preview(mut std::ui::immediate::scope& w, mut GLT::editor::state& st) {
+
+        usize at = st.animations.active_map;
+        if (at >= st.animations.maps.length()) { return; }
+        f32 k = st.tokens.density;
+        mut std::ui::files::folder_view files = std::take(mut st.content.view);
+        mut GLT::editor::mesh_preview view = std::take(mut st.animations.maps[at].preview);
+        mut std::string note = default;
+        {
+            mut GLT::editor::bone_map_document& d = st.animations.maps[at];
+            std::array<std::str, 2> names = ["Animation", "Mesh"];
+            std::array<std::str, 2> kinds = ["ganim", "gmesh"];
+            std::array<std::str, 2> notes = ["An animation of the first skeleton to try", "The second skeleton's mesh"];
+            for (usize i : 0..2) {
+                mut std::ui::immediate::scope one = w.id(i);
+                mut std::ui::immediate::scope row = one.row();
+                row.width(std::ui::px((90.0 * k).round())).text(f"{names[i]}");
+                row.tooltip(notes[i]);
+                std::darray<std::ui::files::choice> offered = std::ui::files::choices(mut files, kinds[i]);
+                mut std::string value = if (i == 0) { d.animation.clone() } else { d.mesh.clone() };
+                if (std::ui::files::pick(mut row, "", mut value, offered.as_span(), "None", mut files, kinds[i]).changed) {
+                    if (i == 0) { d.animation = move value; } else { d.mesh = move value; }
+                }
+            }
+            if (d.source.is_none() || d.target.is_none()) { note = std::string::from("It shows the two skeletons once both are picked"); }
+        }
+        std::ui::styled::gap(mut w, 4.0);
+        GLT::editor::preview_picture(mut w, mut st, mut view, std::hash("bone map preview"), note.as_str());
+        st.animations.maps[at].preview = move view;
+        st.content.view = move files;
+    }
+
+
+    void update_bone_map_world(mut std::ecs::world& world, mut GLT::editor::state& st, usize at, mut GLT::game::services& services) {
+
+        if (at >= st.animations.maps.length()) { return; }
+        mut GLT::editor::bone_map_document& d = st.animations.maps[at];
+        if (!world.alive(d.preview.camera)) {
+            GLT::editor::make_preview_world(mut world, mut d.preview);
+            d.source_body = world.spawn(GLT::render::transform{});
+            d.played = std::string{};
+            d.played_version = 0;
+            d.bounds_for = std::string{};
+        }
+        if (world.has_resource<GLT::game::session_clock>()) { world.resource_mut<GLT::game::session_clock>().simulating = true; }
+        std::ecs::entity e = d.preview.mesh;
+        std::string wanted = std::format(f"{d.map.source.as_str()}|{d.map.target.as_str()}|{d.mesh.as_str()}|{d.animation.as_str()}");
+        if (!(wanted == d.played)) {
+            d.played = move wanted;
+            if (d.map.target.is_empty()) { if (world.has<GLT::animation::skeleton>(e)) { world.remove<GLT::animation::skeleton>(e); } }
+            else {
+                mut GLT::animation::skeleton body = GLT::animation::skeleton::at(d.map.target.as_str());
+                body.show_bones = true;
+                world.add(e, move body);
+            }
+            if (d.mesh.is_empty()) { if (world.has<GLT::render::mesh>(e)) { world.remove<GLT::render::mesh>(e); } }
+            else { world.add(e, GLT::render::mesh::at(d.mesh.as_str())); }
+            if (d.map.source.is_empty()) { if (world.has<GLT::animation::skeleton>(d.source_body)) { world.remove<GLT::animation::skeleton>(d.source_body); } }
+            else {
+                mut GLT::animation::skeleton body = GLT::animation::skeleton::at(d.map.source.as_str());
+                body.show_bones = true;
+                world.add(d.source_body, move body);
+            }
+            // one animation, played on both
+            mut GLT::animation::animation_graph_file graph = GLT::animation::animation_graph_file{};
+            graph.main = graph.add_part(GLT::animation::part_kind::pose);
+            u64 last = graph.parts[0].doc.nodes[0].id;
+            u64 node = graph.parts[0].doc.add_node("animation", std::math::vec2::make(-280.0, 0.0));
+            graph.parts[0].doc.set_setting(node, "animation", std::format(f"\"{d.animation.as_str()}\"").as_str());
+            _ = graph.parts[0].doc.connect(node, 0, last, 0, false);
+            GLT::animation::show_graph(mut world, GLT::editor::tried_graph, std::some(move graph));
+            world.add(e, GLT::animation::animation_graph{ .graph = std::string::from(GLT::editor::tried_graph), .bone_map = std::string::from(GLT::editor::tried_map) });
+            world.add(d.source_body, GLT::animation::animation_graph{ .graph = std::string::from(GLT::editor::tried_graph) });
+            d.played_version = 0;
+        }
+        if (d.played_version != d.version) {
+            d.played_version = d.version;
+            GLT::animation::show_map(mut world, GLT::editor::tried_map, d.map);
+        }
+        // the source beside the target
+        world.get_mut<GLT::render::transform>(d.source_body).world = std::math::mat4x3::trs(std::math::vec3::make(d.preview.placed.sphere.radius * 1.6, 0.0, 0.0),
+            std::math::quat::identity(), std::math::vec3::make(1.0, 1.0, 1.0));
+        GLT::animation::shown_body body = GLT::animation::shown_body{ .mesh = d.mesh.clone(), .skeleton = d.map.target.clone() };
+        GLT::editor::keep_body_in_sight(mut world, mut services, body, mut d.preview, mut d.bounds_for);
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

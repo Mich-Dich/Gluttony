@@ -4,6 +4,7 @@ import engine::platform::window_types;
 import engine::render::scene;
 import engine::render::mesh_keeper;
 import engine::render::material;
+import engine::render::feature;
 import engine::render::feature_host;
 import engine::wind::wind;
 import engine::plugin_system::i_renderer;
@@ -60,6 +61,7 @@ namespace path_tracer {
     compile_time u32                                instance_restart = 32;
     compile_time u32                                instance_emitter = 64;      // its emitting triangles are lights (gpu_instance.emission)
     compile_time u32                                instance_refracts = 256;    // its material may let light through (o.transmission)
+    compile_time u32                                instance_additive = 1024;   // blended, and it only adds its light
 
     compile_time u32                                filter_steps = 4;           // the à-trous filter's steps (1, 2, 4, 8 pixels apart)
     compile_time f32                                filter_fade_from = 16.0;    // history frames where the filter starts to give way
@@ -84,6 +86,10 @@ namespace path_tracer {
     compile_time u32                                instance_mask_waiting = 0x80;   // of an opaque one whose material isn't in the pipeline yet
 
     compile_time u64                                texture_idle_frames = 240;  // a texture no instance used for this many frames is freed
+
+    // lighting another renderer's image: what is smaller than this on the screen (its bounding sphere, a fraction of the
+    // height: 15 pixels at 1080) is left out of the rays; its shadow and its reflection would be a speck
+    compile_time f32                                smallest_traced = 0.014;
 
     compile_time u32                                refits_before_rebuild = 60; // a moved mesh's structures refitted this many times, then built
 
@@ -168,7 +174,7 @@ namespace path_tracer {
         f32                                         roulette = 3.0;
         u64                                         particles = 0;
         std::math::vec4                             eye_motion = default;   // how far the camera moved since last frame
-        std::math::vec4                             camera_absorption = default;    // the medium the camera is in (water): rgb per metre
+        std::math::vec4                             camera_absorption = default;    // the medium the camera is in (water): rgb per metre; w: what the nearest body of water takes of every colour
         std::math::vec4                             camera_scattering = default;
         std::math::vec4                             fog_color = default;    // the environment's fog: its own light (rgb), its density
         std::math::vec4                             fog = default;          // its height relative to the camera, falloff, start, how much it scatters
@@ -206,6 +212,7 @@ namespace path_tracer {
         // the nearest body of water's level relative to the camera (far below without one): under it the sun's light
         // came down bent
         f32                                         water_level = -1.0e30;
+        GLT::render::wet_world                      wet = default;          // what rain leaves on surfaces (the contract's make_wet)
     }
 
 
@@ -261,12 +268,40 @@ namespace path_tracer {
     // each triangle's light, the emitting ones, their count (read back once the frame that wrote it is done)
     struct emitter_cache {
 
-        vk::buffer<GLT::platform::vulkan>           emission;
-        vk::buffer<GLT::platform::vulkan>           list;
+        std::option<vk::buffer<GLT::platform::vulkan>> emission = std::none;    // (both: none for a part that sends nothing out)
+        std::option<vk::buffer<GLT::platform::vulkan>> list = std::none;
         vk::buffer<GLT::platform::vulkan>           counter;            // readback, one u32
         std::option<u32>                            count = std::none;
         u64                                         recorded = 0;       // the frame it was worked out in
         u64                                         used = 0;           // the frame an instance last used it
+    }
+
+
+    // What an entity's materials were (a hash of their values and variants), whether they had changed then too, and the
+    // frame it was
+    struct shown_look {
+
+        u64                                         hash = 0;
+        bool                                        changed = false;
+        u64                                         frame = 0;
+    }
+
+
+    // A material as this frame's instances use it: worked out once, however many instances there are
+    struct traced_material {
+
+        usize                                       variant = 0;
+        u64                                         block = 0;              // its values, in this frame's parameters
+        u64                                         hash = 0;               // of them and the variant
+        u32                                         flags = 0;              // instance_*
+        f32                                         alpha_cutoff = 0.5;
+        u32                                         hit_offset = 0;
+        u8                                          mask = 0;
+        u8                                          instance_flags = 0;     // VK_GEOMETRY_INSTANCE_*
+        bool                                        two_sided = false;
+        bool                                        moves = false;          // it has a vertex()
+        bool                                        emits = false;          // it may
+        bool                                        by_place = false;       // it reads where it is drawn
     }
 
 
@@ -275,8 +310,8 @@ namespace path_tracer {
     struct emission_job {
 
         u64                                         key = 0;
-        std::ecs::entity                            entity = default;
-        usize                                       part = 0;
+        usize                                       mesh = 0;               // its geometry's identity
+        usize                                       part = 0;               // of gpu_mesh.parts
         usize                                       variant = 0;
         u64                                         block = 0;
         std::array<f32, 12>                         model = default;
@@ -443,7 +478,7 @@ namespace path_tracer {
     }
 
 
-    // One part of a mesh on the GPU: its bottom-level structure over the part's triangles
+    // One part of a mesh at one of its levels of detail on the GPU: its bottom-level structure over the part's triangles
     struct gpu_part {
 
         vk::acceleration_structure<GLT::platform::vulkan> structure;
@@ -453,15 +488,29 @@ namespace path_tracer {
     }
 
 
-    // A geometry on the GPU: positions (3 floats, what the structures are built from), the other attributes, the
-    // indices (a list without indices gets 0, 1, 2, ...) and a structure per part
+    // A level of detail of a mesh on the GPU: its parts in gpu_mesh.parts and the size on the screen it takes over at
+    // (std::geometry::select_level, as the rasterizer picks its own)
+    struct gpu_level {
+
+        usize                                       first = 0;
+        usize                                       count = 0;
+        f32                                         screen_size = 1.0;
+    }
+
+
+    // A geometry on the GPU, once for every entity that shows it: positions (3 floats, what the structures are built
+    // from), the other attributes, the indices (a list without indices gets 0, 1, 2, ...) and a structure per part of
+    // each level of detail
     struct gpu_mesh {
 
         vk::buffer<GLT::platform::vulkan>           positions;
         vk::buffer<GLT::platform::vulkan>           vertices;
         vk::buffer<GLT::platform::vulkan>           indices;
-        std::darray<path_tracer::gpu_part>          parts = default;
-        u64                                         triangles = 0;
+        std::darray<path_tracer::gpu_part>          parts = default;    // level after level
+        std::darray<path_tracer::gpu_level>         levels = default;   // level 0 first (always there); those that are a picture aren't
+        std::math::vec4                             sphere = std::math::vec4::make(0.0, 0.0, 0.0, -1.0);  // around it, in its own space (w < 0: unknown)
+        f32                                         cull_size = 0.0;    // smaller on the screen it isn't shown at all
+        u64                                         triangles = 0;      // of level 0
         u64                                         serial = 0;
         // a skinned mesh's four joints (u16) and weights per vertex, 24 bytes each, and how many joints they name
         std::option<vk::buffer<GLT::platform::vulkan>> skin = std::none;
@@ -476,7 +525,7 @@ namespace path_tracer {
     struct pending_compaction {
 
         vk::compaction_queries<GLT::platform::vulkan> queries;
-        std::darray<std::ecs::entity>               meshes = default;   // whose parts, in order
+        std::darray<usize>                          meshes = default;   // whose parts, in order (their geometries' identities)
         std::darray<u64>                            serials = default;  // of those meshes (a newer one isn't compacted)
         std::darray<usize>                          parts = default;    // how many parts of each (its sizes in the query)
     }
@@ -497,17 +546,18 @@ namespace path_tracer {
         std::darray<f32>                            positions = default;
         std::darray<path_tracer::gpu_vertex>        vertices = default;
         std::darray<u32>                            indices = default;      // a triangle list
-        std::darray<GLT::render::submesh>           parts = default;
+        std::darray<GLT::render::submesh>           parts = default;        // level after level
+        std::darray<path_tracer::gpu_level>         levels = default;       // their parts here
+        std::math::vec4                             sphere = std::math::vec4::make(0.0, 0.0, 0.0, -1.0);
+        f32                                         cull_size = 0.0;
         std::darray<u32>                            skin = default;         // read_skin's (empty: none)
         u32                                         joint_count = 0;
     }
 
 
-    // One the mesh thread read for an entity: `number` tells it from a later one of the same entity
+    // One the mesh thread read
     struct mesh_read {
 
-        std::ecs::entity                            entity = default;
-        u64                                         number = 0;
         std::shared_ptr<GLT::render::geometry_data> source;
         std::result<path_tracer::mesh_data, std::string> data;
     }
@@ -769,11 +819,11 @@ namespace path_tracer {
         std::darray<path_tracer::retired_pipeline>  retired_pipelines = default;
 
         // meshes, materials, textures
-        std::hash_map<std::ecs::entity, path_tracer::gpu_mesh> meshes = std::hash_map<std::ecs::entity, path_tracer::gpu_mesh>::with_capacity(64);
+        GLT::render::shared_meshes<path_tracer::gpu_mesh> meshes = GLT::render::shared_meshes<path_tracer::gpu_mesh>::make();
         // of the world shown before this one
         GLT::render::mesh_keeper<path_tracer::gpu_mesh> kept = GLT::render::mesh_keeper<path_tracer::gpu_mesh>::make(10.0);
         std::darray<path_tracer::pending_compaction> compactions = default;
-        std::darray<std::ecs::entity>               unbuilt = default;  // meshes made this frame whose structures are built in it
+        std::darray<usize>                          unbuilt = default;  // meshes made this frame whose structures are built in it (identities)
         u64                                         mesh_serial = 0;    // meshes made so far
         std::darray<path_tracer::variant_shaders>   variants = default;
         std::hash_map<std::ecs::entity, path_tracer::deformed_mesh> deformed = std::hash_map<std::ecs::entity, path_tracer::deformed_mesh>::with_capacity(8);
@@ -784,18 +834,20 @@ namespace path_tracer {
         // needed; `skin_failed` when it couldn't be)
         std::option<vk::pipeline<GLT::platform::vulkan>> skin_deform = std::none;
         bool                                        skin_failed = false;
-        // emitting parts: what each part's material sends out (by part, mesh, values and variant), this frame's work and
-        // lights
+        // emitting parts: what each part's material sends out (by part, mesh, values and variant, and by entity for a
+        // material that looks different from place to place), this frame's work and lights
         std::hash_map<u64, path_tracer::emitter_cache> emitter_caches = std::hash_map<u64, path_tracer::emitter_cache>::with_capacity(32);
         std::darray<path_tracer::emission_job>      emission_jobs = default;
         std::darray<path_tracer::gpu_emitter>       emitters = default;
         u32                                         emitter_triangles = 0;
         std::darray<bool>                           variant_any_hit = default;
         std::darray<bool>                           variant_refracts = default;     // its code sets o.transmission
+        std::darray<bool>                           variant_by_place = default;     // its code reads where in the world it is drawn
         std::hash_map<u64, path_tracer::variant_state> variant_of = std::hash_map<u64, path_tracer::variant_state>::with_capacity(32);
         // what the render features published this frame, and the table's entries of it
         std::darray<GLT::render::published_texture> published = default;
         std::option<GLT::render::shade_view>        shade = std::none;      // and their shade on the sun
+        std::option<GLT::render::surface_wetness>   wet = std::none;        // and how wet they make surfaces
         std::darray<path_tracer::feature_image>              feature_images = default;
         std::hash_map<u64, path_tracer::gpu_texture> textures = std::hash_map<u64, path_tracer::gpu_texture>::with_capacity(64);
         std::string                                 device_defines = default;
@@ -811,8 +863,8 @@ namespace path_tracer {
         u64                                         scene_hash = 0;     // of the structure's instances it was moved on for
         u64                                         motion_hash = 0;    // of where this frame's instances are
         u64                                         look_hash = 0;      // of what they look like (which materials, flags)
-        // last frame's parameter blocks per part: their hash, and 1 when they had changed then too
-        std::hash_map<std::ecs::entity, std::darray<u64>> block_hashes = std::hash_map<std::ecs::entity, std::darray<u64>>::with_capacity(64);
+        // what each entity looked like when it was last traced
+        std::hash_map<std::ecs::entity, path_tracer::shown_look> looks = std::hash_map<std::ecs::entity, path_tracer::shown_look>::with_capacity(64);
         std::math::vec3                             eye_delta = default;  // where the camera was last frame from where it is
         u64                                         triangles = 0;      // of the instances
         std::darray<path_tracer::gpu_particle>      particles = default;    // this frame's

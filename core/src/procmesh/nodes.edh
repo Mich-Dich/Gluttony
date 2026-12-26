@@ -702,6 +702,88 @@ namespace GLT::procmesh {
     }
 
 
+    // ---- Levels of detail ----
+
+    // What is linked in as another level of detail of the mesh: merge it with the finest version (which needs no lod node)
+    // into what the graph outputs. A level is drawn from its distance on, up to the next one's (procmesh::levels); without
+    // a distance from where its triangles, or its picture's pixels, are too small to tell
+    @GLT::procmesh::node{ .name = "lod", .category = "Levels", .description = "Make this a level of detail: a simpler version for farther away" }
+    struct lod_node {
+
+        @GLT::procmesh::input{ .tooltip = "The simpler version (reduce makes one, or model it; an atlas of billboards for the last level)" } std::modeling::geometry source = default;
+        @GLT::procmesh::parameter{ .min = 0.0, .max = 7.0, .tooltip = "Which level: 0 is the finest, each higher one is for farther away" }
+        u32                                         level = 1;
+        @GLT::procmesh::parameter{ .tooltip = "From how far away it is seen (m; 0: worked out from its triangles or its picture)" }
+        f32                                         distance = 0.0;
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // One level of detail of something that has several, as something without levels: to put a finished plant into a bigger
+    // thing. Merged as it is, the bigger thing would show only the plant from the plant's level 1 on
+    @GLT::procmesh::node{ .name = "lod_only", .category = "Levels", .description = "Only one level of detail of what is linked in, as a plain geometry" }
+    struct lod_only_node {
+
+        @GLT::procmesh::input{ .tooltip = "Something with levels of detail (a tree included)" } std::modeling::geometry source = default;
+        @GLT::procmesh::parameter{ .min = 0.0, .max = 7.0, .tooltip = "Which level (0: the finest)" }
+        u32                                         level = 0;
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // Fewer triangles for the same shape (std::modeling::simplify; the simplify node only joins what lies in one plane)
+    @GLT::procmesh::node{ .name = "reduce", .category = "Levels", .description = "The same shape with fewer triangles" }
+    struct reduce_node {
+
+        @GLT::procmesh::input{ .tooltip = "The geometry to make simpler" } std::modeling::geometry source = default;
+        @GLT::procmesh::parameter{ .min = 0.0, .max = 1.0, .step = 0.01, .tooltip = "The share of its triangles to keep" }
+        f32                                         keep = 0.3;
+        @GLT::procmesh::parameter{ .min = 0.0, .max = 0.2, .step = 0.001, .tooltip = "Never farther than this off the shape (a share of its size; 0: as far as it takes)" }
+        f32                                         error = 0.0;
+        @GLT::procmesh::parameter{ .tooltip = "Leaves and other small loose parts go as a whole, and the ones left grow to cover as much" }
+        bool                                        thin = true;
+        @GLT::procmesh::parameter{ .min = 0.0, .max = 180.0, .tooltip = "Work out its normals anew: edges sharper than this stay sharp (degrees; 0: the corners keep the normals they have)" }
+        f32                                         cusp = 0.0;
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // A picture of the geometry from one side, on a flat card as large as what it shows (std::modeling::photograph). The
+    // camera stands `yaw` degrees around it and `pitch` degrees above it, looking at its middle, without perspective; the second
+    // output is the way from the geometry to the camera. In a loop over the angles with a variable that collects them
+    // (merge), the cards of all sides go into an atlas; two crossed ones do for grass
+    @GLT::procmesh::node{ .name = "billboard", .category = "Levels", .description = "A picture of the geometry from an angle, on a flat card",
+        .also = "direction:vector" }
+    struct billboard_node {
+
+        @GLT::procmesh::input{ .tooltip = "What the picture is taken of" } std::modeling::geometry source = default;
+        @GLT::procmesh::parameter{ .min = -360.0, .max = 360.0, .tooltip = "Where the camera stands around it (degrees; 0: in front, at +z; 90: at +x)" }
+        f32                                         yaw = 0.0;
+        @GLT::procmesh::parameter{ .min = -90.0, .max = 90.0, .tooltip = "How far above it the camera stands (degrees; 90: right above)" }
+        f32                                         pitch = 0.0;
+        @GLT::procmesh::parameter{ .min = 8.0, .max = 1024.0, .tooltip = "Pixels the whole geometry's longest side gets" }
+        u32                                         size = 128;
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // The pictures of all the billboards linked in stitched into one image, on a card that turns to the camera and shows the
+    // one taken from nearest there (engine:impostor): the last level of detail of a tree
+    @GLT::procmesh::node{ .name = "atlas", .category = "Levels", .description = "Billboards stitched into an atlas: a card that shows the right one from every side" }
+    struct atlas_node {
+
+        @GLT::procmesh::input{ .tooltip = "Billboards, from as many sides as it is seen from" } std::darray<std::modeling::geometry> billboards = default;
+        @GLT::procmesh::parameter{ .min = 0.0, .max = 32.0, .tooltip = "Pixels left free around each picture (its small mip levels stay clean)" }
+        u32                                         gap = 4;
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
     // The primitives of a group taken out (`keep`: all but them)
     @GLT::procmesh::node{ .name = "delete", .category = "Join", .description = "Take out a group's primitives" }
     struct delete_node {
@@ -748,17 +830,21 @@ namespace GLT::procmesh {
     }
 
 
-    // A copy of another procedural mesh asset at every point that becomes an entity of its own where the graph is built
-    // for one (procmesh::output: instances): boulders on a terrain, crates on a quay, each with the asset's own mesh,
-    // collider and variant. Link the asset's include in as the piece, so the graph and its preview show the copies
-    @GLT::procmesh::node{ .name = "instance", .category = "Out", .description = "Copies that become entities of their own" }
+    // A copy of another asset at every point that becomes an entity of its own where the graph is built for one
+    // (procmesh::output: instances): boulders on a terrain, crates on a quay. A static mesh (.gmesh: imported, or a
+    // procedural mesh exported) shows with its materials, levels of detail and the collider pieces beside it, and costs next
+    // to nothing however many there are; "plant/oak_#.gmesh" with 4 variants picks among oak_1 to oak_4. A procedural mesh is
+    // built for the copies (`variants`: how many seeds they share, so a forest is a handful of meshes). Link the asset's include in as the piece, so the graph and its preview show the copies
+    @GLT::procmesh::node{ .name = "instance", .category = "Out", .description = "Copies that become entities of their own: static meshes, or procedural ones" }
     struct instance_node {
 
         @GLT::procmesh::input{ .tooltip = "What the copies look like here: the asset included" } std::modeling::geometry piece = default;
         @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::points, .tooltip = "The places (their N and up turn the copies, pscale sizes them)" } std::modeling::geometry points = default;
         @GLT::procmesh::names{ .of = GLT::procmesh::names_of::recipe }
-        @GLT::procmesh::parameter{ .tooltip = "The procedural mesh asset each copy becomes" }
+        @GLT::procmesh::parameter{ .tooltip = "The asset each copy becomes: a static mesh (.gmesh; a # in its name is the variant's number) or a procedural mesh" }
         std::string                                 recipe = default;
+        @GLT::procmesh::parameter{ .max = 64.0, .tooltip = "How many different ones there are: copies share this many meshes (0: each copy is one of its own, dear with many)" }
+        u32                                         variants = 0;
         @GLT::procmesh::names{ .of = GLT::procmesh::names_of::group }
         @GLT::procmesh::parameter{ .tooltip = "Only this group's points (empty: all of them)" }
         std::string                                 group = default;
@@ -1154,6 +1240,64 @@ namespace GLT::procmesh {
         std::math::vec3                             facing = std::math::vec3::make(0.0, 0.0, 1.0);
         @GLT::procmesh::parameter{ .tooltip = "Which way is up for it" }
         std::math::vec3                             up = std::math::vec3::make(0.0, 1.0, 0.0);
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+    // A bone for the mesh to follow (procmesh::rig)
+    @GLT::procmesh::node{ .name = "bone", .category = "Bones", .description = "A bone: the mesh follows the skeleton made of them" }
+    struct bone_node {
+
+        @GLT::procmesh::input{ .tooltip = "The geometry the bone is added to" } std::modeling::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "The bone's name (animations find it by that)" }
+        std::string                                 name = std::string::from("body");
+        @GLT::procmesh::parameter{ .tooltip = "The bone it hangs on (empty: none, the first of the skeleton)" }
+        std::string                                 parent = default;
+        @GLT::procmesh::parameter{ .tooltip = "Where it turns" }
+        std::math::vec3                             at = default;
+        @GLT::procmesh::parameter{ .tooltip = "Which way it points (its z axis)" }
+        std::math::vec3                             ahead = std::math::vec3::make(0.0, 0.0, 1.0);
+        @GLT::procmesh::parameter{ .tooltip = "Which way is up for it (its y axis)" }
+        std::math::vec3                             up = std::math::vec3::make(0.0, 1.0, 0.0);
+        @GLT::procmesh::parameter{ .tooltip = "The same bone on the other side (x turned around), by this name; empty: none" }
+        std::string                                 other = default;
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // A chain of bones along a line, its input's points bound to it (procmesh::rig: lay_bones)
+    @GLT::procmesh::node{ .name = "bones_along", .category = "Bones", .description = "A chain of bones along a line: a spine, a tail; what follows no bone yet follows it" }
+    struct bones_along_node {
+
+        @GLT::procmesh::input{ .tooltip = "What the bones move: its points that follow none yet" } std::modeling::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "A curve to lay them along (nothing linked: from one place to the other)" } std::modeling::geometry along = default;
+        @GLT::procmesh::parameter{ .tooltip = "The bones are called this and a number: spine_1, spine_2" }
+        std::string                                 name = std::string::from("spine");
+        @GLT::procmesh::parameter{ .tooltip = "The bone the first one hangs on; what is before the line follows it" }
+        std::string                                 parent = default;
+        @GLT::procmesh::parameter{ .min = 1.0, .max = 64.0, .tooltip = "How many" }
+        i32                                         count = 5;
+        @GLT::procmesh::parameter{ .tooltip = "Where the first one is" }
+        std::math::vec3                             from = default;
+        @GLT::procmesh::parameter{ .tooltip = "Where the last one ends" }
+        std::math::vec3                             to = std::math::vec3::make(0.0, 0.0, -1.0);
+        @GLT::procmesh::parameter{ .tooltip = "Which way is up for them" }
+        std::math::vec3                             up = std::math::vec3::make(0.0, 1.0, 0.0);
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // Its input follows one bone as a whole
+    @GLT::procmesh::node{ .name = "bind_to_bone", .category = "Bones", .description = "What follows one bone as a whole: a fin, an eye, a jaw" }
+    struct bind_to_bone_node {
+
+        @GLT::procmesh::input{ .tooltip = "What follows it: its points that follow none yet" } std::modeling::geometry source = default;
+        @GLT::procmesh::parameter{ .tooltip = "The bone's name (it may be made later)" }
+        std::string                                 bone = std::string::from("body");
+        @GLT::procmesh::parameter{ .tooltip = "What the points on the other side (x below 0) follow; empty: the same" }
+        std::string                                 other = default;
 
         std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
     }
@@ -1881,6 +2025,27 @@ namespace GLT::procmesh {
         std::math::vec3                             amount = std::math::vec3::make(0.1, 0.0, 0.1);
         @GLT::procmesh::parameter{ .tooltip = "Another number moves them otherwise" }
         i64                                         seed = 0;
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
+    }
+
+
+    // Its points moved along `direction` onto the surface: the first place met coming from far away, so with (0, -1, 0)
+    // they fall onto the highest ground wherever they were (std::modeling's drop_points). The attribute `facing` gets the
+    // surface's normal there; points that meet nothing are left out, or stay where they are with `keep`. Points spread by
+    // random_points and dropped lie at the same places on a coarse and a fine copy of a surface; scatter's don't
+    @GLT::procmesh::node{ .name = "drop", .category = "Points", .description = "Points moved along a direction onto a surface", .gives = GLT::procmesh::value_kind::points }
+    struct drop_node {
+
+        @GLT::procmesh::input{ .kind = GLT::procmesh::value_kind::points, .tooltip = "The points to move" } std::modeling::geometry source = default;
+        @GLT::procmesh::input{ .tooltip = "What they land on" } std::modeling::geometry surface = default;
+        @GLT::procmesh::parameter{ .tooltip = "Which way they go (any length)" }
+        std::math::vec3                             direction = std::math::vec3::make(0.0, -1.0, 0.0);
+        @GLT::procmesh::names{ .of = GLT::procmesh::names_of::attribute }
+        @GLT::procmesh::parameter{ .tooltip = "The point attribute that gets the surface's normal (empty: none)" }
+        std::string                                 facing = std::string::from("ground");
+        @GLT::procmesh::parameter{ .tooltip = "Points that meet nothing stay where they are (else they are left out)" }
+        bool                                        keep = false;
 
         std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut;
     }

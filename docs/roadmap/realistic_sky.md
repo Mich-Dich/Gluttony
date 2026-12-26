@@ -4,7 +4,7 @@
 >
 > **Place:** a new plugin `plugin/realistic_sky` (namespace `sky`). It draws through render features (`docs/roadmap/render_features.md`) and reads and sets the engine's wind (`docs/roadmap/wind.md`). No renderer names it.
 >
-> **State (2026-12-24):** RS0 to RS4, RS6 and RS7 are done (the plugin, time and weather, the atmosphere, volumetric clouds with their light, shade and speed, rain and snow that know what is covered). Next: RS5 (weather that moves) or RS8 (wet surfaces, needs RF4). Since 2026-12-24 the planet, its orbit and its star can be set, and the weather is there while editing. Left of that: the air itself (its colour, thickness, the planet's radius) is still the Earth's (`shader/air.glsl`), more than one star or moon. This file is `Gluttony/docs/roadmap/realistic_sky.md`.
+> **State (2026-12-25):** RS0 to RS4, RS6 to RS9 and RS11 are done, of RS5 the weather by place (areas that you put into the world). Next: the rest of RS5 (weather that moves by itself, a schedule of storms), RS10 (snow on the ground) or RS12 (rain and thunder to hear). Left of the planet: the air itself (its colour, thickness, the planet's radius) is still the Earth's (`shader/air.glsl`), more than one star or moon. This file is `Gluttony/docs/roadmap/realistic_sky.md`.
 
 ## Goal
 
@@ -109,16 +109,16 @@ Sizes compare the milestones with each other (S, M, L); they are not dates. "Nee
 |---|---|---|---|
 | RS0 Plugin, time of day, weather state | S | W0, RF1 | done 2026-12-23 |
 | RS1 Atmosphere | M | RF2, RF3 | done 2026-12-23 |
-| RS2 Cloud shapes | L | RF6 | done 2026-12-24, but for high cirrus |
+| RS2 Cloud shapes | L | RF6 | done 2026-12-24, high cirrus 2026-12-25 |
 | RS3 Cloud light and cloud shadows | M | RF6 | done 2026-12-24, without a path traced reference |
 | RS4 Cloud speed | S | RF7 | done 2026-12-24, times on real GPUs open |
-| RS5 Weather that moves | M | RS2 | planned |
+| RS5 Weather that moves | M | RS2 | weather by place done 2026-12-25; moving by itself planned |
 | RS6 Cover map | S | RF5 | done 2026-12-23 |
-| RS7 Falling rain and snow | L | RS6 | done 2026-12-23, but for sleet and the rain shafts |
-| RS8 Wet surfaces and puddles | L | RF4, RS6 | planned |
-| RS9 Drips and runoff | M | RS8 | planned |
+| RS7 Falling rain and snow | L | RS6 | done 2026-12-23, rain shafts 2026-12-25; sleet open |
+| RS8 Wet surfaces and puddles | L | RF4, RS6 | done 2026-12-25 |
+| RS9 Drips and runoff | M | RS8 | drips done 2026-12-25; runoff planned |
 | RS10 Snow on the ground | L | RS8 | planned |
-| RS11 Thunderstorms | M | RS3, RS5 | planned |
+| RS11 Thunderstorms | M | RS3, RS5 | done 2026-12-25 |
 | RS12 Sound | S | RS6, RS7 | planned |
 | RS13 Editor tools | M | - | planned |
 | RS14 Later | - | - | ideas |
@@ -172,6 +172,7 @@ Sizes compare the milestones with each other (S, M, L); they are not dates. "Nee
 - `sky::storm`: a schedule of presets over time (Storm Keeper's phases). It also blends the ocean's presets, which closes the "storms that blend water presets" gap of the procedural roadmap.
 - `sky::weather_at(place, time)` for game code, and weather volumes that override an area.
 - **Done when:** a front is seen coming from the horizon, reaches the camera at the scheduled time, and it rains under it and not beside it; the ocean and the wind follow without a script touching them.
+- **As built (2026-12-25), the weather by place:** `sky::weather_area` on an entity: a circle or an outline through child entities, a transition in meters and in seconds. How areas mix is core's (`GLT::area`), so the water has the same for its seas; the two plugins stay independent, a storm's sky does not raise the sea. `sky::weather_at(world, place)`; the clouds, the rain under them, the haze and the lightning of an area are seen from outside, its wind is there. Seen up to 64 km away. **Open:** everything that moves by itself, the schedule, painting the map.
 
 ### RS6 Cover map
 
@@ -203,6 +204,7 @@ This is how rain knows what is covered.
 - Wet only looks wet with something to mirror: RF3's sky light everywhere, traced reflections on ray tracing GPUs, screen space reflections when renderer R8 has them.
 - The sea's run-up can write into the same wetness map, which gives dark wet sand behind a wave (open on `docs/todos.md`).
 - **Done when:** a quay and a deck darken and shine in rain and dry over minutes after it; under the pier stays dry; puddles stand in the dips and ripple only where rain reaches; the path tracer shows the same wet patches.
+- **As built (2026-12-25), simpler:** no maps of wetness. How wet the place around the camera is follows from its weather over time (`sky::wetness`), and the cover map says each frame where it is dry; so there is nothing to keep, a place that is reached after rain is wet, and the cost is a few reads a pixel while it is wet and none while it is dry. Not a `layer` material but `make_wet` in the material contract, called by both renderers after `surface()` (RF4). Puddles stand on level ground where a noise says. **Open:** streaks on walls, a material's own dips, the sea's run-up, the ground of a far storm seen from a dry place.
 
 ### RS9 Drips and runoff
 
@@ -212,6 +214,7 @@ This is how rain knows what is covered.
 - A drop lands on what the map shows just outside the edge: a splash, a wet line on the ground (into the wetness map), a dark streak on the wall under the edge.
 - Optional pieces to place by hand: `sky::drain` (a gutter's end, a scupper on the boat's deck) and `sky::leak` (a drip indoors).
 - **Done when:** a line of drops falls from the pier's and the deckhouse roof's edges once rain has run for some seconds, more at the low corner, still falling a minute after the rain; each lands on the surface below with a splash and leaves a wet line.
+- **As built (2026-12-25), the drips:** no list of edges: 9000 quads around the camera each search three meters of the cover map for an edge in `vertex()`; those that find one let drops fall from it. More while it rains and while puddles are full. **Open:** runoff to low corners, the splash and the wet line where they land, `sky::drain` and `sky::leak`.
 
 ### RS10 Snow on the ground
 
@@ -228,6 +231,7 @@ This is how rain knows what is covered.
 - `sky::lightning_strike{place, time}` as an event for game code.
 - A setting that limits the flash for players who are sensitive to it.
 - **Done when:** a storm cloud lights up from inside, a bolt lights the sea for a moment, and game code gets the strike's place.
+- **As built (2026-12-25):** flashes come at random times as often as the weather says (`src/lightning`), in the world's weather around the camera, in an area anywhere inside. A bolt is one mesh laid out from its number; the clouds are lit in a pass after they are put together, so a flash leaves nothing in the next frames; a point light lights the world, the haze gets paler. Game code reads `sky::now::thunder`. The game settings dim it or switch it off.
 
 ### RS12 Sound
 

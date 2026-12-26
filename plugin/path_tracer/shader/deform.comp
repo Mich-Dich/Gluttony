@@ -96,6 +96,9 @@ void main() {
     v.time = pc.frame.time;
     v.camera_world = pc.frame.camera_world.xyz;
     v.camera_tile = pc.frame.camera_tile.xyz;
+    v.object_position = vec3(pc.model[0].w, pc.model[1].w, pc.model[2].w);
+    v.object_axes = linear;
+    v.viewer = vec4(0.0, 0.0, 0.0, 1.0);
 #ifdef MATERIAL_HAS_VERTEX
     vertex(v);
 #endif

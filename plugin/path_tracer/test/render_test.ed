@@ -241,8 +241,60 @@ void run_frames(mut path_tracer::tracer& plugin, mut std::ecs::world& world, mut
 }
 
 
+// Which GPUs trace every frame of a game: one built into a processor doesn't, whatever it can do
+void who_traces_live() {
+
+    mut vk::gpu_info info = vk::gpu_info{ .name = std::string::from("a card"), .kind = vk::VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
+        .buffer_device_address = true, .descriptor_indexing = true, .ray_tracing = true };
+    run_time check (path_tracer::live_tracing_problem(info).is_none()) else "a card with ray tracing traces";
+    info.kind = vk::VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    run_time check (path_tracer::ray_tracing_problem(info).is_none()) else "a built in one can";
+    run_time check (path_tracer::live_tracing_problem(info).is_some()) else "but not every frame";
+    info.kind = vk::VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    info.ray_tracing = false;
+    run_time check (path_tracer::live_tracing_problem(info).is_some()) else "a card without ray tracing doesn't";
+}
+
+
+// A lost device: nothing waits for it any more
+void a_lost_device() {
+
+    vk::device<GLT::platform::vulkan> gpu = vk::device<GLT::platform::vulkan>::make(vk::device_options{
+        .application = "lost device test",
+        .prefer = vk::gpu_preference::software
+    }).expect("a Vulkan device");
+    mut vk::frames<GLT::platform::vulkan> frames = vk::frames<GLT::platform::vulkan>::make(gpu, 2).expect("frames");
+    vk::frame first = frames.begin();
+    run_time check (frames.end(first).is_ok() && !gpu.is_lost()) else "a frame on a device that works";
+    std::time::instant began = std::time::instant::now();
+    run_time check (!gpu.wait(gpu.submitted() + 1, std::time::duration::milliseconds(250))) else "a value nobody submits isn't reached";
+    f64 waited = began.elapsed().as_seconds_f64();
+    run_time check (waited > 0.2 && waited < 5.0) else f"as long as it was told to wait ({waited} s)";
+    gpu.wait_idle();
+    // another thread finds the loss while this one waits
+    vk::device<GLT::platform::vulkan> other = gpu.clone();
+    std::thread::handle<void> finder = std::thread::spawn(std::thread::options{ .name = "finder" }, [move other]() {
+        std::thread::sleep(std::time::duration::milliseconds(200));
+        other.note(vk::VK_ERROR_DEVICE_LOST);
+    });
+    std::time::instant lost_at = std::time::instant::now();
+    run_time check (!gpu.wait(gpu.submitted() + 1, std::time::duration::seconds(60))) else "nothing is reached any more";
+    run_time check (lost_at.elapsed().as_seconds_f64() < 10.0 && gpu.is_lost()) else "the wait ended with the device";
+    finder.join();
+    vk::frame second = frames.begin();
+    i32 code = match (frames.end(second)) {
+        std::ok(_) => vk::VK_SUCCESS,
+        std::error(c) => c,
+    };
+    run_time check (code == vk::VK_ERROR_DEVICE_LOST) else "a submission says so";
+    gpu.wait_idle();
+}
+
+
 std::exit_code main() {
 
+    who_traces_live();
+    a_lost_device();
     vk::device<GLT::platform::vulkan> gpu = vk::device<GLT::platform::vulkan>::make(vk::device_options{
         .application = "path tracer test",
         .validation = true,

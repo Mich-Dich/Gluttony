@@ -1,0 +1,78 @@
+import std;
+import physics::body;
+import render::material;
+import render::mesh;
+import render::scene;
+import animation::skeleton;
+import procmesh::component;
+import procmesh::levels;
+import procmesh::output;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// A procedural mesh written out as a normal static mesh asset: a .gmesh like an imported one, with the levels of detail
+// the graph made (lod nodes), its materials by its slots' names, its collider pieces and sockets beside it, and for each
+// picture (billboards, atlases) its textures and a material instance:
+//
+//     life/plant/oak.gmesh                 the mesh with its levels
+//     life/plant/oak.gmesh.colliders       the pieces of its collider nodes (when it has some)
+//     life/plant/oak_far.gminst            the material of its last level, oak_far_color.gtex and so on
+//
+// Nothing of it runs a graph again: the graph is only where it came from. Making one has two halves, so an editor can do
+// the first on a worker and ask in between: make_export (any thread) builds the mesh and knows its levels with sensible
+// distances; write_export (the thread of the registry) writes the files
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // How a mesh is exported
+    struct export_settings {
+
+        // per level after level 0, from how far away it is shown (m; missing or 0: the graph's lod node says, or what
+        // usual_size works out)
+        std::darray<f32>                            distances = default;
+        f32                                         hidden_from = 0.0;      // from there on it isn't drawn at all (m; 0: always drawn)
+        bool                                        colliders = true;       // its collider nodes' pieces beside it
+        bool                                        pictures = true;        // with the levels that are pictures
+        // levels made by simplifying the finest one, between it and a picture, where the graph has none of its own (0: none)
+        u32                                         made_levels = 0;
+    }
+
+
+    // A mesh ready to be written: the asset, what belongs beside it, the pictures its materials show, its levels (with the
+    // distances they got) and its bounding sphere's radius (distance_for takes it)
+    struct mesh_export {
+
+        GLT::render::mesh_asset                     mesh;
+        std::darray<GLT::procmesh::socket>          sockets = default;
+        std::darray<GLT::physics::collider_piece>   colliders = default;
+        std::option<GLT::animation::skeleton_asset> skeleton = std::none;   // of a graph with bones: written as .gskel beside the mesh
+        std::darray<std::shared_ptr<std::modeling::picture>> pictures = default;
+        std::darray<GLT::procmesh::geometry_level>  levels = default;
+        f32                                         radius = 0.0;
+        usize                                       left_out = 0;           // instances and hanging pieces: they aren't part of one mesh
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The mesh of `g` as `settings` say. Any thread
+    std::result<GLT::procmesh::mesh_export, std::string> make_export(std::modeling::geometry& g, GLT::procmesh::export_settings& settings);
+
+
+    // Puts other distances into a mesh made before (as export_settings has them)
+    void set_distances(mut GLT::procmesh::mesh_export& made, std::span<f32> distances, f32 hidden_from);
+
+
+    // Writes `made` as the content's .gmesh at `path` with everything beside it (replacing what is there); the files written
+    std::result<std::darray<std::string>, std::string> write_export(mut std::asset::registry& assets, std::str path, GLT::procmesh::mesh_export& made);
+
+}

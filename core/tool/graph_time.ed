@@ -3,7 +3,7 @@
 // last run the slowest nodes (their time, how often they ran, their id and title).
 //
 //     graph_time <content folder> <graph's path in it> [--runs N] [--threads N] [--node ID] [--top N] [--obj FILE]
-//                [--tile X Z] [--tiles] [--detail N]
+//                [--tile X Z] [--tiles] [--detail N] [--entity]
 //
 //     --runs N      build it N times (default 1; the first run reads the included graphs, the next ones don't)
 //     --threads N   the build's worker threads (default: as many as the machine has; 1: none)
@@ -15,6 +15,7 @@
 //     --tiles       a tiled graph: build every tile once, as the editor shows them (sharing what doesn't depend on the
 //                   tile), and print each tile's time; --obj writes them all where they are in the world
 //     --detail N    build the tiles N times coarser (as the editor's preview does)
+//     --entity      build as for an entity of the game: copies that become entities of their own are only marked
 //
 // Built with `edaxc build graph_time --mode=release` in core (build/graph_time/release/graph_time).
 import std;
@@ -39,6 +40,7 @@ struct request {
     std::option<std::array<i32, 2>>             tile = std::none;
     bool                                        all_tiles = false;
     u32                                         detail = 1;
+    bool                                        entity = false;
 }
 
 
@@ -73,7 +75,7 @@ void obj_lines(mut std::string& lines, std::modeling::geometry& g, u32 base) {
 
 // Builds every tile of `program` once (`detail` times coarser) and prints how long each took; writes them all to `obj`
 // when it isn't empty
-i32 time_tiles(GLT::procmesh::graph_program& program, GLT::procmesh::graph_tiles& tiles, u32 detail, std::str obj) {
+i32 time_tiles(GLT::procmesh::graph_program& program, GLT::procmesh::graph_tiles& tiles, u32 detail, bool entity, std::str obj) {
 
     mut std::string lines = std::string::from("# written by graph_time: every tile\n");
     mut u32 written = 0;
@@ -88,6 +90,7 @@ i32 time_tiles(GLT::procmesh::graph_program& program, GLT::procmesh::graph_tiles
     for (GLT::procmesh::tile_place& t : all) {
         mut GLT::procmesh::context ctx = GLT::procmesh::context::make(program.asset.seed);
         ctx.tile = std::some(t);
+        ctx.for_entity = entity;
         std::time::instant began = std::time::instant::now();
         GLT::procmesh::graph_result r = GLT::procmesh::evaluate_graph(program, std::darray<GLT::script::field_value>{}.as_span(), 0,
             mut cache, mut ctx);
@@ -172,6 +175,11 @@ std::result<request, std::string> read_request(std::span<std::str> args) {
             i += 1;
             continue;
         }
+        if (a == "--entity") {
+            out.entity = true;
+            i += 1;
+            continue;
+        }
         if (a == "--detail") {
             if (i + 1 >= args.length()) { return std::error(std::string::from("--detail needs a number")); }
             out.detail = match (number_of(args[i + 1])) {
@@ -204,7 +212,7 @@ i32 main(std::span<std::str> args) {
         std::ok(r) => move r,
         std::error(why) => {
             std::println(f"graph_time: {why.as_str()}");
-            std::println("usage: graph_time <content folder> <graph's path in it> [--runs N] [--threads N] [--node ID] [--top N] [--obj FILE] [--tile X Z] [--tiles] [--detail N]");
+            std::println("usage: graph_time <content folder> <graph's path in it> [--runs N] [--threads N] [--node ID] [--top N] [--obj FILE] [--tile X Z] [--tiles] [--detail N] [--entity]");
             return 2;
         },
     };
@@ -241,7 +249,7 @@ i32 main(std::span<std::str> args) {
     match (asset.tiles) {
         std::some(tiles) => {
             std::println(f"tiles of {tiles.size} m from ({tiles.first_x}, {tiles.first_z}) to ({tiles.last_x}, {tiles.last_z}): {tiles.count()}");
-            if (asked.all_tiles) { return time_tiles(program, tiles, asked.detail, asked.obj.as_str()); }
+            if (asked.all_tiles) { return time_tiles(program, tiles, asked.detail, asked.entity, asked.obj.as_str()); }
             mut GLT::procmesh::tile_place t = tiles.first_tile();
             match (asked.tile) {
                 std::some(xz) => { t = tiles.place(xz[0], xz[1], 1); },
@@ -260,6 +268,7 @@ i32 main(std::span<std::str> args) {
         mut GLT::procmesh::graph_cache cache = GLT::procmesh::graph_cache{};
         mut GLT::procmesh::context ctx = GLT::procmesh::context::make(asset.seed);
         ctx.tile = tile;
+        ctx.for_entity = asked.entity;
         std::time::instant began = std::time::instant::now();
         GLT::procmesh::graph_result r = GLT::procmesh::evaluate_graph(program, std::darray<GLT::script::field_value>{}.as_span(), asked.node,
             mut cache, mut ctx);

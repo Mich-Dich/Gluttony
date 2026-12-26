@@ -79,6 +79,12 @@ namespace GLT::editor {
     // A general graph's window: the canvas, three quarters wide, beside the Details over the Members
     std::ui::dock::layout graph_document_layout(std::str canvas, std::str details, std::str members);
 
+    // An animation graph's window: the canvas, two thirds wide, beside the preview over the Details over the Inputs
+    std::ui::dock::layout animation_document_layout(std::str canvas, std::str preview, std::str details, std::str inputs);
+
+    // A bone map's window: the bones, half of it, beside the preview over the Details
+    std::ui::dock::layout bone_map_document_layout(std::str table, std::str preview, std::str details);
+
     // The layout an input file's window starts with: its main panel left, Details right
     std::ui::dock::layout input_document_layout(std::str main, std::str details);
 

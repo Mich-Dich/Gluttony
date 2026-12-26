@@ -1,0 +1,93 @@
+// A bolt of lightning ("sky:bolt"): a jagged channel from the cloud to the ground with branches, and a glow around both. src/lightning
+// makes the mesh (ribbons whose corners know which branch they are of and how far along it) and says where the bolt goes; vertex()
+// lays them out and turns them to the camera. Black but for its own light, so that the rain and the haze before it take of it
+
+material {
+    blend = additive;
+    shading = lit;
+    two_sided = true;
+}
+
+parameters {
+    vec4    way = (0, -600, 0, 1)       { group = "Bolt (set by the plugin)"; description = "From the cloud to where it ends (m), its number: what it looks like"; }
+    float   brightness = 0              { group = "Bolt (set by the plugin)"; min = 0; max = 2; }
+    float   width = 0.9                 { group = "Look"; min = 0.05; max = 10; description = "How wide the channel is (m)"; }
+    float   glow_width = 26             { group = "Look"; min = 1; max = 200; description = "How wide the glow around it is (m)"; }
+    float   light = 60                  { group = "Look"; min = 0; max = 1000; description = "How bright the channel is"; }
+}
+
+float chance(float x, float which) {
+    vec3 p = fract(vec3(x, which, x + which * 1.7) * vec3(0.1031, 0.1130, 0.0973));
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+// A line of the bolt's own number that goes from -1 to 1 and back, with a corner at each whole `x`
+float jagged(float x, float which) {
+    float at = floor(x);
+    return mix(chance(at, which), chance(at + 1.0, which), x - at) * 2.0 - 1.0;
+}
+
+// How far the channel (`which`: of which line) is off its straight way `along` it, in its height
+vec2 off_way(float along, float which) {
+    vec2 off = vec2(0.0);
+    float size = 0.075;
+    float corners = 6.0;
+    for (int i = 0; i < 4; i++) {
+        off += size * vec2(jagged(along * corners, which + float(i) * 3.0), jagged(along * corners, which + float(i) * 3.0 + 1.5));
+        size *= 0.46;
+        corners *= 2.6;
+    }
+    return off * min(1.0, 7.0 * along) * min(1.0, 5.0 * (1.0 - along) + 0.25);
+}
+
+vec3 on_channel(float along) {
+    float high = length(params.way.xyz);
+    vec2 off = off_way(along, params.way.w * 7.13) * high;
+    return params.way.xyz * along + vec3(off.x, 0.0, off.y);
+}
+
+vec3 on_branch(float branch, float along) {
+    float seed = params.way.w * 3.77 + branch * 19.1;
+    float high = length(params.way.xyz);
+    float begins = 0.08 + 0.13 * branch + 0.08 * chance(1.0, seed);
+    float turn = 6.2831853 * chance(2.0, seed);
+    float reach = high * (0.12 + 0.3 * chance(3.0, seed)) * (1.0 - 0.5 * begins);
+    vec3 way = vec3(cos(turn) * 0.8, -0.75, sin(turn) * 0.8) * reach;
+    vec2 off = off_way(along, seed + 5.0) * reach * 1.6;
+    return on_channel(begins) + way * along + vec3(off.x, 0.0, off.y);
+}
+
+void vertex(inout vertex_data v) {
+    float branch = v.color.x;
+    bool glows = v.color.y > 0.5;
+    float along = v.uv.y;
+    float high = -params.way.y;
+    // (the mesh's corners lie around the way: from there back to where the bolt begins)
+    vec3 from = v.world_position - vec3(v.uv.x * 0.4, -along, v.uv.x * 0.4) * high;
+    float step_size = 0.004;
+    vec3 p = from + (branch < 0.5 ? on_channel(along) : on_branch(branch, along));
+    vec3 next = from + (branch < 0.5 ? on_channel(along + step_size) : on_branch(branch, along + step_size));
+    float away = length(p);
+    vec3 across = cross(normalize(next - p), p / max(away, 1e-3));
+    across = across / max(length(across), 1e-3);
+    // (never thinner than about a pixel, only fainter)
+    float own = params.width * (branch < 0.5 ? 1.0 : 0.6 * (1.0 - 0.7 * along));
+    float drawn = max(own, away * 0.0015);
+    float wide = glows ? params.glow_width * (branch < 0.5 ? 1.0 : 0.5) : drawn;
+    float bright = params.brightness * params.light * (branch < 0.5 ? 1.0 : 0.45 * (1.0 - along));
+    bright *= glows ? 0.012 : own / drawn;
+    v.world_position = params.brightness > 0.0 ? p + across * v.uv.x * wide * 0.5 : vec3(0.0);     // (dark: nothing of it)
+    v.world_normal = vec3(0.0, 1.0, 0.0);
+    v.color = vec4(bright, glows ? 1.0 : 0.0, 0.0, 1.0);
+}
+
+void surface(surface_input i, inout surface_output o) {
+    float side = 1.0 - abs(i.uv.x);
+    float shape = i.color.y > 0.5 ? side * side : smoothstep(0.0, 0.7, side);
+    o.base_color = vec3(0.0);
+    o.specular = 0.0;
+    o.roughness = 1.0;
+    o.emissive = vec3(0.72, 0.82, 1.0) * i.color.x * shape;
+    o.opacity = 1.0;
+}

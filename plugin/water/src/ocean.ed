@@ -109,6 +109,27 @@ namespace water {
     }
 
 
+    // The values `ripple_rest_<i>`: for each of `ripples`, how steep it and those after it are, squared and added up
+    private void add_steepness(mut std::darray<GLT::render::parameter_override>& out, std::span<water::wave> ripples) {
+
+        mut std::darray<f32> rest = default;
+        rest.resize(cast<usize>(water::ripple_count), 0.0);
+        mut f64 sum = 0.0;
+        for (usize back : 0..rest.length()) {
+            usize i = rest.length() - 1 - back;
+            if (i < ripples.length()) {
+                f64 steep = water::wave_number(ripples[i]) * cast<f64>(ripples[i].amplitude);
+                sum += steep * steep;
+            }
+            rest[i] = cast::round<f32>(sum);
+        }
+        for (usize i : 0..rest.length() / 4) {
+            out.push(GLT::render::parameter_override{ .name = std::format(f"ripple_rest_{i}"),
+                .value = GLT::render::parameter_value::vector(std::math::vec4::make(rest[i * 4], rest[i * 4 + 1], rest[i * 4 + 2], rest[i * 4 + 3])) });
+        }
+    }
+
+
     // The waves' sideways moves at (x, z), relative to where they started. `land`: what the land does to the waves
     // around there (GLT::render::water_over)
     private std::math::vec2<f64> sideways(water::sea& s, f64 x, f64 z, f64 seconds, GLT::render::water_land& land) {
@@ -142,7 +163,16 @@ namespace water {
 
     // FUNCTION IMPLEMENTATION =========================================================================================
 
-    water::sea sea_of(water::ocean& o) {
+    water::sea_form form_of(water::ocean& o) {
+
+        return water::sea_form{ .swell = o.swell_height > 0.0, .breaker_height = if (o.breaking > 0.0) { o.breaker_height.max(0.0) } else { 0.0 } };
+    }
+
+
+    water::sea sea_of(water::ocean& o) { return water::sea_of(o, water::form_of(o)); }
+
+
+    water::sea sea_of(water::ocean& o, water::sea_form form) {
 
         f64 speed = cast<f64>(o.wind_speed).max(0.5);
         f64 fetch = (cast<f64>(o.fetch) * 1000.0).max(100.0);
@@ -153,7 +183,7 @@ namespace water {
         // the surface's waves in fixed bands from 200 m down to 1.2 m (shorter ones are too small for the mesh), the
         // ripples from there down to 5 cm: the spectrum only says how high each is
         mut water::random rng = water::random{ .state = cast<u64>(o.seed) *% 0x2545f4914f6cdd1d +% 1 };
-        bool swell = o.swell_height > 0.0;
+        bool swell = form.swell;
         u32 wind_waves = if (swell) { water::wind_count } else { water::wind_count_alone };
         mut water::sea s = water::sea{
             .waves = water::waves_between(mut rng, wind_waves, water::longest_wave, water::shortest_wave, speed, fetch, depth, wind),
@@ -178,7 +208,7 @@ namespace water {
                 mut water::wave w = water::wave{
                     .n = std::math::vec2::make(cast::round<f32>(std::math::round(std::math::cos(std::math::rad_f64(heading)) * per_tile)),
                         cast::round<f32>(std::math::round(std::math::sin(std::math::rad_f64(heading)) * per_tile))),
-                    .amplitude = cast::round<f32>(cast<f64>(o.swell_height) * 0.5 * share)
+                    .amplitude = cast::round<f32>(cast<f64>(o.swell_height.max(0.0)) * 0.5 * share)
                 };
                 if (w.n.x == 0.0 && w.n.y == 0.0) { w.n.x = 1.0; }
                 w.omega = cast::round<f32>(water::frequency(water::wave_number(w), depth));
@@ -192,7 +222,7 @@ namespace water {
 
         // the breakers: two trains along the wind (the second smaller and turned), each a wave and two side waves that
         // make it travel in groups; after the swell, before the wind's waves
-        if (o.breaking > 0.0 && o.breaker_height > 0.0) {
+        if (form.breaker_height > 0.0) {
             mut water::random picks = water::random{ .state = cast<u64>(o.seed) *% 0x9e3779b97f4a7c15 +% 77 };
             usize first = if (swell) { cast<usize>(water::swell_count) } else { 0 };
             mut std::darray<water::wave> all = default;
@@ -200,8 +230,8 @@ namespace water {
             std::array<(f64, f64), 2> trains = [(1.0, -9.0), (0.7, 14.0)];
             f64 gain = cast<f64>(GLT::render::water_breaker{}.gain);
             for ((f64 size, f64 turned) : trains) {
-                f64 height = cast<f64>(o.breaker_height) * size;
-                f64 length = (height * 9.0).clamp(8.0, 60.0);
+                f64 height = if (o.breaking > 0.0) { cast<f64>(o.breaker_height.max(0.0)) * size } else { 0.0 };
+                f64 length = (cast<f64>(form.breaker_height) * size * 9.0).clamp(8.0, 60.0);
                 f64 heading = wind + std::math::pi_f64 / 180.0 * turned;
                 f64 per_tile = water::tile / length;
                 mut water::wave carrier = water::wave{
@@ -450,13 +480,43 @@ namespace water {
     }
 
 
+    water::sea sea_over(water::sea& s, GLT::render::water_land& land) {
+
+        mut water::sea out = water::sea{ .waves = s.waves.clone(), .breakers = s.breakers.clone(), .breaking = s.breaking * land.open,
+            .chop = s.chop * land.open, .swell_waves = s.swell_waves, .soft = 0.05 };
+        for (mut water::wave& w : out.waves) { w.amplitude *= land.open; }
+        if (s.places is std::some(places)) {
+            for (usize i : 0..(*places).list.length().min(GLT::render::most_places)) {
+                GLT::render::water_place& p = (*places).list[i];
+                f32 share = land.places[i];
+                if (share <= 0.0) { continue; }
+                out.breaking += p.breaking * share;
+                out.chop += p.chop * share;
+                for (usize k : 0..out.waves.length().min(p.heights.length())) { out.waves[k].amplitude += p.heights[k] * share; }
+            }
+        }
+        return out;
+    }
+
+
     water::surface_point sample(water::sea& s, f64 x, f64 z, f64 seconds) {
 
         // (what the land does to the waves here: looked up once, over the point asked for)
-        GLT::render::water_land land = match (s.calm) {
+        mut GLT::render::water_land land = match (s.calm) {
             std::some(calm) => GLT::render::water_over(*calm, x, z),
             std::none => GLT::render::water_land{ .at = std::math::vec2<f64>::make(x, z) },
         };
+        if (s.places is std::some(places)) {
+            GLT::render::places_over(*places, x, z, mut land);
+            if (land.open < 1.0) { return water::sample_with(water::sea_over(s, land), x, z, seconds, land); }
+        }
+        return water::sample_with(s, x, z, seconds, land);
+    }
+
+
+    // The surface over (x, z) of the waves `s` has, as `land` leaves them
+    private water::surface_point sample_with(water::sea& s, f64 x, f64 z, f64 seconds, GLT::render::water_land& land) {
+
         // the point the waves move over (x, z): x0 + sideways(x0) = x, found by a few fixed point steps
         mut f64 x0 = x;
         mut f64 z0 = z;
@@ -547,7 +607,8 @@ namespace water {
             ("sky_horizon", std::math::vec4::make(o.sky_horizon.x, o.sky_horizon.y, o.sky_horizon.z, 1.0)),
             ("sky_zenith", std::math::vec4::make(o.sky_zenith.x, o.sky_zenith.y, o.sky_zenith.z, 1.0)),
             ("absorption", std::math::vec4::make(o.absorption.x, o.absorption.y, o.absorption.z, 0.0)),
-            ("look", std::math::vec4::make(o.glow, o.roughness, o.foam, 0.0)),
+            // (the swell's waves come first, then the breakers' trains, three each; the wind's after them have an order)
+            ("look", std::math::vec4::make(o.glow, o.roughness, o.foam, cast::round<f32>(cast<usize>(s.swell_waves) + 3 * s.breakers.length()))),
             ("foam_shape", std::math::vec4::make(std::math::cos(std::math::rad(wind)), std::math::sin(std::math::rad(wind)),
                 o.foam_size.max(0.5), o.choppiness.clamp(0.0, 1.0))),
         ];
@@ -582,6 +643,7 @@ namespace water {
         // the waves where they are now
         water::add_waves(mut out, "wave", s.waves.as_span(), water::wave_count, seconds);
         water::add_waves(mut out, "ripple", s.ripples.as_span(), water::ripple_count, seconds);
+        water::add_steepness(mut out, s.ripples.as_span());
         return out;
     }
 
@@ -595,7 +657,8 @@ namespace water {
             .scatter = o.water_color,
             .caustics = o.caustics,
             .chop = s.chop,
-            .calm = s.calm.clone()
+            .calm = s.calm.clone(),
+            .places = s.places.clone()
         };
         for (water::wave& w : s.waves) { v.waves.push(std::math::vec4::make(w.n.x, w.n.y, w.amplitude, water::phase_at(w, seconds))); }
         for (water::wave& w : s.lenses) { v.ripples.push(std::math::vec4::make(w.n.x, w.n.y, w.amplitude, water::phase_at(w, seconds))); }
@@ -619,7 +682,8 @@ namespace water {
             .across_phase = cast::round<f32>((across - across_whole) * std::math::tau_f64),
             .across_turns = cast::round<f32>(across_whole - std::math::floor(across_whole / 4096.0) * 4096.0),
             .share = s.breaking,
-            .seed = b.seed
+            .seed = b.seed,
+            .soft = s.soft
         };
     }
 

@@ -7,6 +7,9 @@ layout(location = 0) out vec4 out_color;
 
 layout(set = 1, binding = 2) uniform samplerCube sky_cube;
 
+// The depth of the water's surface as it is drawn (forward.frag)
+layout(set = 1, binding = 3) uniform sampler2D front_depth;
+
 layout(push_constant, std430) uniform sky_constants {
     frame_data frame;
 #ifdef MATERIAL_DOMAIN_SKY
@@ -34,18 +37,26 @@ void main() {
     vec4 view = f.inverse_projection * vec4(v_ndc, 1.0, 1.0);
     vec3 d = normalize(transpose(mat3(f.view)) * normalize(view.xyz / view.w));
 
-    // a clear colour for a sky: only the deep water under a surface is drawn here, the clear colour stays elsewhere
-    if (f.sky.x < 0.5) {
-        if (!water_on(f)) {
-            discard;
+    // water: under it the sky is seen through the water up to its surface as it is drawn, and not at all where that is far or
+    // there is none; above it, a view going down into the water's square with nothing below meets deep water
+    float in_water = 0.0;
+    bool deep = false;
+    if (water_on(f)) {
+        if (camera_under_water(f)) {
+            float front = texelFetch(front_depth, ivec2(gl_FragCoord.xy), 0).r;
+            in_water = front < 1.0 ? depth_ahead(f, front) * length(view.xyz / view.z) : 0.0;
+            deep = d.y <= 1e-4 || front >= 1.0 || hidden_by_water(f, in_water);
+        } else {
+            deep = d.y < -1e-4 && over_water(f, d.xz * (f.water_level.x / d.y));
         }
-        float level = f.water_level.x;
-        bool deep = camera_under_water(f) ? d.y <= 1e-4 : (d.y < -1e-4 && over_water(f, d.xz * (level / d.y)));
-        if (!deep) {
-            discard;
-        }
+    }
+    if (deep) {
         out_color = vec4(deep_water(f), 1.0);
         return;
+    }
+    // (a clear colour for a sky: it stays where no water is)
+    if (f.sky.x < 0.5) {
+        discard;
     }
 
     int sun_index = int(f.sun.z);
@@ -91,16 +102,10 @@ void main() {
     }
 #endif
     color = mix(color, fog_rgb, fogged);
+    color = beams_before(f, color, gl_FragCoord.xy, d * 1e5);
 
-    // water: under it the sky is seen through the water up to the surface (and not at all looking down); above it, a
-    // view going down into the water's square with nothing below meets deep water
-    if (water_on(f)) {
-        float level = f.water_level.x;
-        if (camera_under_water(f)) {
-            color = d.y > 1e-4 ? through_water(f, color, water_crossing(f, d)) : deep_water(f);
-        } else if (d.y < -1e-4 && over_water(f, d.xz * (level / d.y))) {
-            color = deep_water(f);
-        }
+    if (in_water > 0.0) {
+        color = through_water(f, color, in_water);
     }
     out_color = vec4(color, 1.0);
 }

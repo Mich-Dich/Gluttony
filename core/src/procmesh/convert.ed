@@ -1364,6 +1364,12 @@ namespace GLT::procmesh {
             w.out.push_str(std::format(f"{indent}std::modeling::geometry {name} = GLT::procmesh::run_node({literal.as_str()}, mut ctx);\n").as_str());
         }
         GLT::procmesh::made(mut w, GLT::procmesh::output_pin(n.id, 0), name);
+        std::darray<GLT::procmesh::node_output> more = GLT::procmesh::also_outputs(table);
+        for (usize k : 0..more.length()) {
+            std::string other = GLT::procmesh::local_name(mut w, std::format(f"{name}_{more[k].name.as_str()}").as_str());
+            w.out.push_str(std::format(f"{indent}std::modeling::geometry {other.as_str()} = GLT::procmesh::also_value({name}, \"{more[k].name.as_str()}\");\n").as_str());
+            GLT::procmesh::made(mut w, GLT::procmesh::output_pin(n.id, cast::truncate<u32>(k + 1)), other.as_str());
+        }
         return std::ok();
     }
 
@@ -1644,7 +1650,7 @@ namespace GLT::procmesh {
         inline_text.push_str("        }\n    }\n\n}\n");
 
         GLT::procmesh::recipe_asset recipe = GLT::procmesh::recipe_asset{
-            .header = std::format(f"// A procedural mesh made by the generator \"{generator.as_str()}\" (code/src/mesh/{generator.as_str()}.ed), converted from {source.as_str()}\n"),
+            .header = std::format(f"A procedural mesh made by the generator \"{generator.as_str()}\" (code/src/mesh/{generator.as_str()}.ed), converted from {source.as_str()}"),
             .generator = generator.clone(),
             .seed = asset.seed,
         };

@@ -83,6 +83,7 @@ namespace GLT::animation {
             std::none => return std::none,
         };
         world.resource_mut<GLT::animation::animation_cache>().skeletons.insert(id, made.clone());
+        world.resource_mut<GLT::animation::animation_cache>().skeletons_held.insert(id, move found);
         return std::some((id, move made));
     }
 
@@ -103,6 +104,7 @@ namespace GLT::animation {
             std::none => return std::none,
         };
         world.resource_mut<GLT::animation::animation_cache>().clip_sets.insert(id, made.clone());
+        world.resource_mut<GLT::animation::animation_cache>().clip_sets_held.insert(id, move found);
         return std::some((id, move made));
     }
 

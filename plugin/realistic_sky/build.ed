@@ -47,6 +47,9 @@ namespace build {
             graph.import_modules(pictures, core, "engine");
             graph.import_modules(pictures, raster, "forward_plus");
             graph.import_modules(pictures, tracer, "path_tracer");
+            std::build::target looks = graph.add_executable(std::build::edax_target{ .name = "life_look", .root = "test/life_look.ed", .modules = "src" });
+            graph.import_modules(looks, core, "engine");
+            graph.import_modules(looks, raster, "forward_plus");
         }
 
         // built on its own: next to the project's game code (../../build/plugin from <project>/plugin/realistic_sky); in

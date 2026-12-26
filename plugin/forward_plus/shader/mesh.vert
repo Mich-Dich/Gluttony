@@ -83,6 +83,9 @@ void main() {
     v.time = pc.frame.time;
     v.camera_world = pc.frame.camera_world.xyz;
     v.camera_tile = pc.frame.camera_tile.xyz;
+    v.object_position = model[3].xyz;
+    v.object_axes = mat3(model);
+    v.viewer = pc.frame.viewer;
 #ifdef HAS_NORMAL
     vec3 n = transpose(inverse(mat3(model))) * local_normal;
     v.world_normal = dot(n, n) > 1e-12 ? normalize(n) : vec3(0.0);

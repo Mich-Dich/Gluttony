@@ -1,0 +1,153 @@
+import std;
+import engine::render::material;
+import engine::render::water;
+import engine::world::area;
+import ocean;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Other seas in places: a storm around an island, a calm bay. A water::sea_area on an entity says where (a circle or an
+// outline, GLT::area) and what the sea is like there. It has nothing to do with the weather: a stormy sky does not make it,
+// nor it a stormy sky.
+//
+// The sea in an area has the waves of the ocean it lies in, one by one, with other heights, so there is no seam and what
+// runs into the area runs on in it. That is what the ocean's fixed bands of waves are for (a wind changes how high they are,
+// never how long); only the breakers are as long as the highest ones among the ocean's and its areas' ask for
+
+namespace water {
+
+    // CONSTANTS =======================================================================================================
+
+    // The texture that has how far outlines reach (a channel for each place), and its texels a side
+    compile_time std::static_str places_texture = "water:places";
+    compile_time u32 places_texels = 256;
+
+    // COMPONENTS ======================================================================================================
+
+    // The sea in one place: an area around its entity (or inside an outline, or along one) where the oceans have other waves
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "water.sea_area" }
+    struct sea_area {
+
+        @std::ui::group{ .name = "Area" }
+        @std::ui::tooltip{ .text = "Off: the sea here goes back to what it is without this area" }
+        bool                                        active = true;
+        @std::ui::group{ .name = "Area" }
+        @std::ui::flatten
+        GLT::area::edge                             edge = GLT::area::edge{ .radius = 1000.0, .width = 300.0, .transition = 500.0 };
+        @std::ui::group{ .name = "Area" }
+        @std::ui::label{ .text = "Transition time" }
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::unit{ .text = "s" }
+        @std::ui::tooltip{ .text = "How long a change takes: these waves rise slowly when the area is switched on or changed, and sink slowly when it is switched off (while no game runs: a second at most)" }
+        f32                                         blend = 30.0;
+        @std::ui::group{ .name = "Area" }
+        @std::ui::label{ .text = "Show its edge" }
+        @std::ui::tooltip{ .text = "Lines in the Scene: where the sea is all this one, and fainter where its transition ends" }
+        bool                                        show_edge = true;
+
+        @std::ui::group{ .name = "Sea" }
+        @std::ui::tooltip{ .text = "A ready-made sea: sets every value below. A value changed afterwards makes it custom. Areas whose seas differ by less than a tenth are one where they overlap; of others the one changed or switched on last counts" }
+        water::preset                               preset = water::preset::storm;
+        @std::ui::group{ .name = "Sea" }
+        @std::ui::label{ .text = "Wind" }
+        @std::ui::unit{ .text = "m/s" }
+        @std::ui::range{ .min = 0.0, .max = 60.0 }
+        @std::ui::tooltip{ .text = "The waves are as high as this wind makes them; they run the way the ocean's do (nothing else feels this wind)" }
+        f32                                         wind_speed = 20.0;
+        @std::ui::group{ .name = "Sea" }
+        @std::ui::unit{ .text = "km" }
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::tooltip{ .text = "How far that wind has blown over open water: longer grows longer, higher waves" }
+        f32                                         fetch = 200.0;
+        @std::ui::group{ .name = "Sea" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How sharp the crests are (1: as sharp as they can get without folding over)" }
+        f32                                         choppiness = 0.95;
+        @std::ui::group{ .name = "Sea" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::range{ .min = 0.0, .max = 12.0 }
+        @std::ui::tooltip{ .text = "Long rolling waves, crest to trough (0: none); as long as the ocean's and the same way" }
+        f32                                         swell_height = 3.0;
+        @std::ui::group{ .name = "Sea" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How many of the wave groups break (0: none)" }
+        f32                                         breaking = 0.7;
+        @std::ui::group{ .name = "Sea" }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::range{ .min = 0.0, .max = 12.0 }
+        @std::ui::tooltip{ .text = "How high the breaking waves stand at a group's top, crest to trough" }
+        f32                                         breaker_height = 3.5;
+        @std::ui::group{ .name = "Look" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How much foam the crests get" }
+        f32                                         foam = 1.0;
+        @std::ui::group{ .name = "Look" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How steep a crest gets before it breaks into foam: lower foams more" }
+        f32                                         foam_start = 0.3;
+        @std::ui::group{ .name = "Look" }
+        @std::ui::range{ .min = 0.02, .max = 1.0 }
+        f32                                         roughness = 0.18;
+
+        // when it was changed last, among the world's areas
+        @std::ui::hidden
+        u64                                         changed = 0;
+    }
+
+    // TYPES ===========================================================================================================
+
+    // A world's sea areas
+    struct sea_places {
+
+        GLT::area::field                            areas = default;        // (their values: as_values)
+        std::darray<(std::ecs::entity, water::preset)> presets = default;   // as they were in the last pass
+    }
+
+
+    // What an ocean keeps of its places from one pass to the next
+    struct places_drawn {
+
+        std::darray<(water::ocean, water::sea)>     seas = default;         // made for the areas' values, newest last
+        std::array<u64, 4>                          outlines = default;     // what each channel of its texture was drawn for
+        std::darray<u8>                             texels = default;       // rgba, places_texels a side
+        std::array<std::math::vec4, 4>              looks = default;        // of each place: its foam, where that starts, its roughness, its choppiness
+        std::array<f32, 4>                          winds = default;        // the wind that makes each one's waves (m/s)
+    }
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The sea of `a` as numbers GLT::area compares and mixes, and what each of them ranges over
+    std::array<f32, 16> as_values(water::sea_area& a);
+    std::array<f32, 16> value_spans();
+
+    // `o` with the sea of such numbers
+    water::ocean with_sea(water::ocean o, std::array<f32, 16>& values);
+
+    // `a` after it was changed from `before`: a preset picked sets its values, values that aren't the preset's make it custom
+    water::sea_area settled(water::sea_area a, water::preset before);
+
+    // `p` as the world's components say now, `seconds` after the last pass; `edited`: changes take a second at most
+    void follow_areas(mut std::ecs::world& world, mut water::sea_places& p, f32 seconds, bool edited);
+
+    // Which waves an ocean `o` needs for itself and for every area there is
+    water::sea_form form_with(water::ocean& o, water::sea_places& p);
+
+    // The places of `p` that reach the square of `half` meters each way around `center`, for the sea `now` (of `o`; `wanted`:
+    // what it is on its way to) of the form `form`; none without any
+    std::option<std::shared_ptr<GLT::render::water_places>> places_of(water::sea_places& p, mut water::places_drawn& kept, water::ocean& o,
+        water::sea& now, water::sea& wanted, water::sea_form form, std::math::vec2<f64> center, f64 half);
+
+    // The material's values for `places` with the looks `kept` has; the texture `texture` has their outlines
+    void add_place_values(mut std::darray<GLT::render::parameter_override>& values, GLT::render::water_places& places, water::places_drawn& kept,
+        std::str texture);
+
+    // Draws the outlines of `places` into the texels `kept` has; whether anything of them is another now
+    bool draw_outlines(mut water::places_drawn& kept, GLT::render::water_places& places);
+
+    // The debug layer "sea areas": the edges of the areas that show them, in an editor's world (`edited`)
+    void draw_edges(mut std::ecs::world& world, bool edited);
+
+}

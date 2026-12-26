@@ -152,7 +152,7 @@ the instance broken.
 
 - Content files: paths relative to the content folder, `material/stone.gmat`, `material/stone_wet.gminst`,
   `texture/rock.gtex`.
-- The engine's: `engine:standard` (metallic-roughness with maps, the default), `engine:unlit`, `engine:glass` (tint, roughness, index of refraction, transmission, the inside's colour after a distance), `engine:error`, the background `engine:sky` (zenith, horizon and ground colours); textures
+- The engine's: `engine:standard` (metallic-roughness with maps, the default), `engine:unlit`, `engine:glass` (tint, roughness, index of refraction, transmission, the inside's colour after a distance), `engine:error`, `engine:impostor` (a card that turns to the camera and shows the picture of an atlas taken from nearest there: the last level of detail of a tree, made by the graphs' *atlas* node), the background `engine:sky` (zenith, horizon and ground colours); textures
   `engine:white`, `engine:black`, `engine:grey`, `engine:flat_normal`, `engine:checker`.
 - From code: any name with a `:` (`demo:gold`), added with `add_material`, `add_instance`, `add_texture`.
 
@@ -167,10 +167,14 @@ What a material's code can use, the same in every renderer:
   the camera is, for anything that repeats every 4096 m or a fraction of it (waves, tiling patterns).
 - `surface_output` with the defaults the renderer fills in: base colour (white), metallic (0), roughness (0.5),
   specular (0.5 = 4 %), emissive (black), opacity (1), normal (tangent space, (0, 0, 1)), occlusion (1),
-  transmission (0), ior (1.5), absorption (black), scattering (black), translucency (0).
+  transmission (0), ior (1.5), absorption (black), scattering (black), translucency (0), thickness (0; of a flat card that stands for something thick: how far off the thing
+  itself may be, so it doesn't stand in its own shadow).
 - `vertex_data`: world position (relative to the camera), normal, tangent, uv, colour, time, `camera_world` and
-  `camera_tile`.
-- `sample_texture`, `sample_texture_level` (also in `vertex()`), `texture_size`, `unpack_normal`, `PI`.
+  `camera_tile`; the vertex in its object's own space (`object_position`), the object's axes in the world
+  (`object_axes`) and where it is seen from (`viewer`: the camera, in a shadow map the light).
+- `sample_texture`, `sample_texture_level` (also in `vertex()`), `texture_level` (which mip `sample_texture` reads), `texture_size`, `unpack_normal`, `PI`.
+- `parameter_at(first, number)`: the vec4 or color parameter `number` places after `first`, for parameters written one after another (`wave_0`, `wave_1`, …). For loops over many of them, instead of copying them into an array: a large array
+  doesn't fit into a GPU's registers and is kept in slow memory (the water did that and took several times as long).
 - `wind_at(position)`: the world's wind there now (m/s along the world's axes, gusts included; 0 without a wind), what
   `GLT::wind::at` gives the bodies and the particles. `position` as `surface_input` and `vertex_data` have it. For
   `vertex()` first of all: it costs twelve sines. A renderer has `wind_field wind;` in its frame's data

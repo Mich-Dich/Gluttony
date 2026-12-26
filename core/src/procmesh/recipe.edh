@@ -2,6 +2,7 @@ import std;
 import script::script;
 import procmesh::world;
 import asset::templates;
+import procmesh::looks;
 
 
 
@@ -115,6 +116,9 @@ namespace GLT::procmesh {
         // A value node whose value has a type no value kind names: that type (procmesh::types: "spline_point"); its
         // `gives` is then text, as such a value is kept as its text
         std::static_str                             gives_type = "";
+        // More results of a step node beside its geometry, "name:vector, name:number": values it leaves on the geometry
+        // as detail attributes of those names (also_value)
+        std::static_str                             also = "";
     }
 
 
@@ -226,6 +230,9 @@ namespace GLT::procmesh {
         u64                                         seed = 1;
         u64                                         step_limit = 4000000;
         f64                                         time_limit = 10.0;      // seconds (0: none)
+        // the content folder, for nodes that read assets (looks_of); "": there is none
+        std::filesystem::path                       content = default;
+        std::option<std::shared_ptr<GLT::procmesh::known_looks>> looks = std::none;    // the materials they read so far
         // set by someone else to stop the run (the editor, when a newer change makes it pointless); may be null
         std::option<std::shared_ptr<std::atomic<bool>>> cancel = std::none;
         // the registry's builds (generator_registry::begin_build): its halt stops the run like cancel
@@ -236,6 +243,8 @@ namespace GLT::procmesh {
         std::option<std::shared_ptr<std::thread_pool>> workers = std::none;
         // the tile a tiled graph builds (none: the graph isn't tiled, or it builds its first tile)
         std::option<GLT::procmesh::tile_place>      tile = std::none;
+        // it builds for an entity: copies that become entities of their own are only marked, not made (nobody sees them)
+        bool                                        for_entity = false;
         u64                                         steps = 0;              // counted so far
         GLT::procmesh::stop_reason                  stopped = GLT::procmesh::stop_reason::none;
         std::string                                 message = default;      // what fail() said, or why it stopped
@@ -330,6 +339,7 @@ namespace GLT::procmesh {
         // and the type of what a value node gives when no value kind names it (@node's gives_type; "" otherwise)
         std::darray<std::string>                    setting_holds = default;
         std::string                                 gives_type = default;
+        std::string                                 also = default;         // its further results (@node's also)
         // what each text setting names among what the first input holds (@names; as `parameters` lists them)
         std::darray<GLT::procmesh::names_of>        parameter_names = default;
         bool                                        code = false;
@@ -426,18 +436,16 @@ namespace GLT::procmesh {
     // A value as a recipe asset's text (numbers, integers, bools, vectors, texts; other kinds: none)
     std::option<std::string> text_of(GLT::script::field_value& v);
 
-    // Reads and writes recipe assets:
+    // Reads and writes recipe assets, YAML files (the format before it, in braces, is still read):
     //
-    //     // comments
-    //     procedural_mesh {
-    //         generator = "crate";
-    //         seed = 7;
-    //     }
-    //     parameters {
-    //         size = 1.5;
-    //         lid = false;
-    //         color = (0.8, 0.5, 0.2);
-    //     }
+    //     # a comment
+    //     generator: crate
+    //     seed: 7
+    //     parameters:
+    //       size: 1.5
+    //       lid: false
+    //       color: (0.8, 0.5, 0.2)
+    //       name: "a text"
     std::result<GLT::procmesh::recipe_asset, std::text::problem> parse_recipe(std::str text);
     std::string write_recipe(GLT::procmesh::recipe_asset& asset);
 

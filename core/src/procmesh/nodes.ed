@@ -1,9 +1,13 @@
 import std;
 import procmesh::recipe;
 import procmesh::edits;
+import procmesh::levels;
+import procmesh::looks;
 import procmesh::output;
+import procmesh::rig;
 import procmesh::collider;
 import physics::body;
+import render::scene;
 import procmesh::types;
 
 // hot code: optimized in every build, debug included
@@ -716,15 +720,98 @@ namespace GLT::procmesh {
     }
 
 
+    struct lod_node {
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            if (level >= GLT::render::max_lods) {
+                ctx.fail(std::format(f"there are {GLT::render::max_lods} levels, 0 to {GLT::render::max_lods - 1}").as_str());
+                return std::modeling::geometry{};
+            }
+            mut std::modeling::geometry g = std::take(mut source);
+            GLT::procmesh::mark_level(mut g, level, distance);
+            return g;
+        }
+    }
+
+
+    struct lod_only_node {
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut { return GLT::procmesh::level_alone(source, level); }
+    }
+
+
+    struct reduce_node {
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut std::modeling::geometry g = std::take(mut source);
+            std::modeling::simplify(mut g, std::modeling::simplify_settings{ .keep = keep, .error = error, .thin = thin, .cusp = cusp });
+            return g;
+        }
+    }
+
+
+    struct billboard_node {
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            std::darray<std::modeling::look> looks = GLT::procmesh::looks_of(ctx.content, ctx.looks.clone().value_or(GLT::procmesh::known_looks::make()), source);
+            std::math::vec3 from = std::modeling::direction_at(yaw, pitch);
+            std::modeling::picture seen = std::modeling::photograph(source, looks.as_span(), from,
+                std::modeling::photograph_settings{ .size = size.clamp(8, 2048) });
+            if (seen.width == 0 && source.primitive_count() > 0) {
+                ctx.fail("there is nothing to see from there: link polygons in");
+                return std::modeling::geometry{};
+            }
+            std::shared_ptr<std::modeling::picture> shared = std::shared_ptr<std::modeling::picture>::make(move seen);
+            mut std::modeling::geometry g = std::modeling::card(shared.clone(), GLT::procmesh::picture_slot(*shared).as_str());
+            std::array<f32, 3> none = [0.0, 0.0, 0.0];
+            std::modeling::handle direction = g.add_attribute(std::modeling::owner::detail, "direction", 3, none.as_span());
+            g.set_vec3(direction, 0, from);
+            return g;
+        }
+    }
+
+
+    struct atlas_node {
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut std::darray<std::shared_ptr<std::modeling::picture>> seen = default;
+            for (std::modeling::geometry& g : billboards) {
+                for (std::shared_ptr<std::modeling::picture>& p : std::modeling::pictures_shown(g)) { if (!(*p).is_atlas()) { seen.push(p.clone()); } }
+            }
+            if (seen.is_empty()) {
+                ctx.fail("link billboards in (a loop collects them in a variable)");
+                return std::modeling::geometry{};
+            }
+            if (seen.length() > 255) {
+                ctx.fail(std::format(f"{seen.length()} billboards: an atlas holds 255").as_str());
+                return std::modeling::geometry{};
+            }
+            std::shared_ptr<std::modeling::picture> atlas = std::shared_ptr<std::modeling::picture>::make(std::modeling::stitch(seen.as_span(), gap.min(64)));
+            return std::modeling::card(atlas.clone(), GLT::procmesh::picture_slot(*atlas).as_str());
+        }
+    }
+
+
     struct instance_node {
 
         std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
 
             if (recipe.is_empty()) {
-                ctx.fail("name the procedural mesh asset the copies become");
+                ctx.fail("name the asset the copies become: a static mesh (.gmesh) or a procedural mesh");
                 return std::modeling::geometry{};
             }
-            return GLT::procmesh::instance_copies(piece, points, this.group.as_str(), recipe.as_str());
+            if (recipe.contains("#") && variants == 0) {
+                ctx.fail(std::format(f"{recipe.as_str()} stands for several meshes: say in variants how many there are (# becomes 1, 2, ...)").as_str());
+                return std::modeling::geometry{};
+            }
+            if (ctx.for_entity) { return GLT::procmesh::instance_copies(std::modeling::geometry{}, points, this.group.as_str(), recipe.as_str(), variants); }
+            // (what the graph window shows of them: the finest level, for the ground has none of its own)
+            std::modeling::geometry finest = GLT::procmesh::level_alone(piece, 0);
+            return GLT::procmesh::instance_copies(finest, points, this.group.as_str(), recipe.as_str(), variants);
         }
     }
 
@@ -843,6 +930,53 @@ namespace GLT::procmesh {
 
             mut std::modeling::geometry g = std::take(mut source);
             GLT::procmesh::add_socket(mut g, name.as_str(), at, facing, up);
+            return g;
+        }
+    }
+
+
+    struct bone_node {
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut std::modeling::geometry g = std::take(mut source);
+            GLT::procmesh::add_bone(mut g, name.as_str(), parent.as_str(), at, ahead, up);
+            if (!other.is_empty()) {
+                GLT::procmesh::add_bone(mut g, other.as_str(), parent.as_str(), std::math::vec3::make(-at.x, at.y, at.z), std::math::vec3::make(-ahead.x, ahead.y, ahead.z),
+                    std::math::vec3::make(-up.x, up.y, up.z));
+            }
+            return g;
+        }
+    }
+
+
+    struct bones_along_node {
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut std::modeling::geometry g = std::take(mut source);
+            mut std::darray<std::math::vec3> line = default;
+            if (along.primitive_count() > 0) {
+                u32 first = along.first_vertex(0);
+                for (u32 k : 0..along.size_of(0)) { line.push(along.positions[cast<usize>(along.vertex_points[cast<usize>(first + k)])]); }
+            }
+            if (line.length() < 2) {
+                line.clear();
+                line.push(from);
+                line.push(to);
+            }
+            GLT::procmesh::lay_bones(mut g, name.as_str(), parent.as_str(), line.as_span(), cast::saturate<u32>(count.max(1)), up);
+            return g;
+        }
+    }
+
+
+    struct bind_to_bone_node {
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut std::modeling::geometry g = std::take(mut source);
+            GLT::procmesh::bind_points(mut g, bone.as_str(), other.as_str());
             return g;
         }
     }
@@ -1413,6 +1547,18 @@ namespace GLT::procmesh {
     }
 
 
+    struct drop_node {
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
+
+            mut std::modeling::geometry g = std::take(mut source);
+            std::darray<bool> met = std::modeling::drop_points(mut g, surface, direction, facing.as_str());
+            if (!keep) { g.keep_points(met.as_span()); }
+            return g;
+        }
+    }
+
+
     struct curve_through_node {
 
         std::modeling::geometry build(mut GLT::procmesh::context& ctx) mut {
@@ -1430,6 +1576,11 @@ namespace GLT::procmesh {
     void register_builtin_nodes(mut GLT::procmesh::generator_registry& registry) {
 
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::box_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::lod_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::lod_only_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::reduce_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::billboard_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::atlas_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::grid_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::tile_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::tube_node>());
@@ -1489,6 +1640,9 @@ namespace GLT::procmesh {
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::group_every_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::group_attribute_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::socket_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::bone_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::bones_along_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::bind_to_bone_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::hang_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::instance_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::falloff_node>());
@@ -1521,6 +1675,7 @@ namespace GLT::procmesh {
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::scatter_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::points_on_curve_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::jitter_node>());
+        registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::drop_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::curve_through_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::null_node>());
         registry.add_node(GLT::procmesh::node_table_of<GLT::procmesh::reroute_node>());

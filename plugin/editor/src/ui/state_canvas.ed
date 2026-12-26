@@ -1,0 +1,415 @@
+import std;
+import ui::skin;
+
+
+
+// IMPLEMENTATION ======================================================================================================
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A way as it is drawn: its ends and its button (screen coordinates)
+    private struct drawn_way {
+
+        std::ui::vec2                               from = default;
+        std::ui::vec2                               to = default;
+        std::ui::vec2                               button = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Where the line from the middle of `r` along `toward` leaves it
+    private std::ui::vec2 edge_of(std::ui::rect r, std::ui::vec2 start, std::ui::vec2 toward) {
+
+        f32 across = if (toward.x > 0.0001) { (r.right() - start.x) / toward.x } else if (toward.x < -0.0001) { (r.x - start.x) / toward.x } else { 100000.0 };
+        f32 down = if (toward.y > 0.0001) { (r.bottom() - start.y) / toward.y } else if (toward.y < -0.0001) { (r.y - start.y) / toward.y } else { 100000.0 };
+        f32 far = across.min(down).max(0.0);
+        return std::ui::vec2{ .x = start.x + toward.x * far, .y = start.y + toward.y * far };
+    }
+
+
+    private std::ui::vec2 along(std::ui::vec2 from, std::ui::vec2 to) {
+
+        f32 x = to.x - from.x;
+        f32 y = to.y - from.y;
+        f32 long = (x * x + y * y).sqrt();
+        if (long < 0.001) { return std::ui::vec2{ .x = 1.0, .y = 0.0 }; }
+        return std::ui::vec2{ .x = x / long, .y = y / long };
+    }
+
+
+    private f32 far_from(std::ui::vec2 a, std::ui::vec2 b) {
+
+        f32 x = a.x - b.x;
+        f32 y = a.y - b.y;
+        return (x * x + y * y).sqrt();
+    }
+
+
+    // An arrow's head at `tip`, pointing along `way`
+    private void arrow_head(mut std::ui::painter& p, std::ui::vec2 tip, std::ui::vec2 way, f32 size, std::ui::color c) {
+
+        std::ui::vec2 back = std::ui::vec2{ .x = tip.x - way.x * size, .y = tip.y - way.y * size };
+        std::array<std::ui::vec2, 3> points = [tip, std::ui::vec2{ .x = back.x - way.y * size * 0.55, .y = back.y + way.x * size * 0.55 },
+            std::ui::vec2{ .x = back.x + way.y * size * 0.55, .y = back.y - way.x * size * 0.55 }];
+        p.list.fill_polygon(points.as_span(), c);
+    }
+
+
+    // The ways' places: a straight line from the middle of the one ring to the other's, beside the ones of the same two states
+    private std::darray<GLT::editor::drawn_way> place_ways(std::span<GLT::editor::state_way> ways, std::hash_map<u64, std::ui::rect>& rings, f32 zoom) {
+
+        mut std::darray<GLT::editor::drawn_way> out = default;
+        for (usize i : 0..ways.length()) {
+            GLT::editor::state_way& way = ways[i];
+            std::ui::rect a = rings.get(way.from).value_or(std::ui::rect{});
+            std::ui::rect b = rings.get(way.to).value_or(std::ui::rect{});
+            // which of the ways between the two states it is, whichever way they go: they stand beside each other
+            mut f32 all = 0.0;
+            mut f32 nth = 0.0;
+            for (usize k : 0..ways.length()) {
+                bool same = ways[k].from == way.from && ways[k].to == way.to;
+                bool back = ways[k].from == way.to && ways[k].to == way.from;
+                if (!same && !back) { continue; }
+                if (k < i) { nth += 1.0; }
+                all += 1.0;
+            }
+            std::ui::vec2 start = a.center();
+            std::ui::vec2 end = b.center();
+            // the side is measured along the same direction for both ways
+            std::ui::vec2 line = if (way.from < way.to) { GLT::editor::along(start, end) } else { GLT::editor::along(end, start) };
+            f32 aside = (nth - (all - 1.0) * 0.5) * 26.0 * zoom;
+            std::ui::vec2 shift = std::ui::vec2{ .x = -line.y * aside, .y = line.x * aside };
+            std::ui::vec2 way_on = GLT::editor::along(start, end);
+            std::ui::vec2 from_shifted = std::ui::vec2{ .x = start.x + shift.x, .y = start.y + shift.y };
+            std::ui::vec2 to_shifted = std::ui::vec2{ .x = end.x + shift.x, .y = end.y + shift.y };
+            std::ui::vec2 leaves = GLT::editor::edge_of(a, from_shifted, way_on);
+            std::ui::vec2 arrives = GLT::editor::edge_of(b, to_shifted, std::ui::vec2{ .x = -way_on.x, .y = -way_on.y });
+            out.push(GLT::editor::drawn_way{ .from = leaves, .to = arrives,
+                .button = std::ui::vec2{ .x = (leaves.x + arrives.x) * 0.5, .y = (leaves.y + arrives.y) * 0.5 } });
+        }
+        return out;
+    }
+
+
+    // The lines of the canvas behind the states
+    private void canvas_lines(mut std::ui::painter& p, std::ui::styled::tokens& t, std::ui::rect r, GLT::editor::state_view& view) {
+
+        p.list.fill(r, t.sunken, 0.0);
+        mut f32 step = 20.0 * view.zoom;
+        while (step < 14.0) { step *= 5.0; }
+        std::ui::vec2 origin = std::ui::vec2{ .x = r.x + view.pan.x, .y = r.y + view.pan.y };
+        i32 left = cast::truncate<i32>(((r.x - origin.x) / step).floor());
+        i32 right = cast::truncate<i32>(((r.right() - origin.x) / step).ceil());
+        for (i32 i : left..right) {
+            f32 x = (origin.x + cast::round<f32>(i) * step).round();
+            p.list.line(std::ui::vec2{ .x = x, .y = r.y }, std::ui::vec2{ .x = x, .y = r.bottom() }, 1.0,
+                t.line.with_alpha(if (i % 5 == 0) { 0.55 } else { 0.22 }));
+        }
+        i32 top = cast::truncate<i32>(((r.y - origin.y) / step).floor());
+        i32 bottom = cast::truncate<i32>(((r.bottom() - origin.y) / step).ceil());
+        for (i32 i : top..bottom) {
+            f32 y = (origin.y + cast::round<f32>(i) * step).round();
+            p.list.line(std::ui::vec2{ .x = r.x, .y = y }, std::ui::vec2{ .x = r.right(), .y = y }, 1.0,
+                t.line.with_alpha(if (i % 5 == 0) { 0.55 } else { 0.22 }));
+        }
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::ui::vec2 state_size() { return std::ui::vec2{ .x = 160.0, .y = 48.0 }; }
+
+
+    f32 state_ring() { return 14.0; }
+
+
+    GLT::editor::state_edits state_canvas(mut std::ui::immediate::scope& w, u64 id, std::ui::styled::tokens& t,
+        std::span<GLT::editor::state_box> states, std::span<GLT::editor::state_way> ways, mut GLT::editor::state_view& view,
+        f64 clock, bool delete_key) {
+
+        mut GLT::editor::state_edits out = default;
+        std::ui::rect r = w.allocate(std::ui::vec2{ .x = w.available_width(), .y = w.available_height().max(160.0) });
+        view.area = r;
+        std::ui::immediate::response hit = w.interact(id, r);
+        std::ui::vec2 cursor = w.ctx.in.cursor;
+        std::ui::vec2 size = GLT::editor::state_size();
+        f32 ring = GLT::editor::state_ring();
+
+        // the whole machine in the middle
+        if (view.fit_next && r.width > 40.0) {
+            view.fit_next = false;
+            if (!states.is_empty()) {
+                mut std::ui::vec2 low = states[0].at;
+                mut std::ui::vec2 high = states[0].at;
+                for (GLT::editor::state_box& s : states) {
+                    low = std::ui::vec2{ .x = low.x.min(s.at.x), .y = low.y.min(s.at.y) };
+                    high = std::ui::vec2{ .x = high.x.max(s.at.x), .y = high.y.max(s.at.y) };
+                }
+                f32 wide = high.x - low.x + size.x + 120.0;
+                f32 tall = high.y - low.y + size.y + 100.0;
+                view.zoom = (r.width / wide).min(r.height / tall).clamp(0.3, 1.15);
+                view.pan = std::ui::vec2{ .x = (r.width - (low.x + high.x + size.x) * view.zoom) * 0.5,
+                    .y = (r.height - (low.y + high.y + size.y) * view.zoom) * 0.5 };
+            }
+        }
+        // the wheel zooms at the cursor; the middle button moves the canvas
+        if (hit.state.hovered && w.ctx.in.scroll != 0.0 && w.scroll_unused()) {
+            w.take_scroll();
+            f32 after = (view.zoom * (1.0 + 0.12 * w.ctx.in.scroll)).clamp(0.2, 2.5);
+            f32 under_x = (cursor.x - r.x - view.pan.x) / view.zoom;
+            f32 under_y = (cursor.y - r.y - view.pan.y) / view.zoom;
+            view.zoom = after;
+            view.pan = std::ui::vec2{ .x = cursor.x - r.x - under_x * after, .y = cursor.y - r.y - under_y * after };
+        }
+        std::ui::vec2 step = if (w.ctx.in.mouse_pressed) { std::ui::vec2{} } else { cursor - view.last };
+        view.last = cursor;
+        bool pan_held = w.ctx.in.middle_down || (w.ctx.in.alt && w.ctx.in.mouse_down);
+        if (hit.state.hovered && (w.ctx.in.middle_pressed || (w.ctx.in.alt && w.ctx.in.mouse_pressed))) { view.panning = true; }
+        if (!pan_held) { view.panning = false; }
+        if (view.panning) { view.pan = view.pan + step; }
+
+        f32 z = view.zoom;
+        std::ui::vec2 origin = std::ui::vec2{ .x = r.x + view.pan.x, .y = r.y + view.pan.y };
+        std::ui::vec2 at_cursor = std::ui::vec2{ .x = (cursor.x - origin.x) / z, .y = (cursor.y - origin.y) / z };
+
+        // where everything is
+        mut std::hash_map<u64, std::ui::rect> boxes = default;
+        mut std::hash_map<u64, std::ui::rect> rings = default;
+        for (GLT::editor::state_box& s : states) {
+            std::ui::rect box = std::ui::rect{ .x = origin.x + s.at.x * z, .y = origin.y + s.at.y * z, .width = size.x * z, .height = size.y * z };
+            boxes.insert(s.id, box);
+            rings.insert(s.id, std::ui::rect{ .x = box.x - ring * z, .y = box.y - ring * z, .width = box.width + ring * 2.0 * z,
+                .height = box.height + ring * 2.0 * z });
+        }
+        std::darray<GLT::editor::drawn_way> drawn = GLT::editor::place_ways(ways, rings, z);
+        f32 button = (12.0 * z).max(7.0);
+
+        // what is under the cursor: a way's button before a state's box before its ring
+        mut u64 over_way = 0;
+        mut u64 over_box = 0;
+        mut u64 over_ring = 0;
+        if (hit.state.hovered || view.way_from != 0) {
+            for (usize i : 0..ways.length()) { if (GLT::editor::far_from(cursor, drawn[i].button) <= button + 3.0) { over_way = ways[i].id; } }
+            for (GLT::editor::state_box& s : states) {
+                if (boxes.get(s.id).value_or(std::ui::rect{}).contains(cursor)) { over_box = s.id; }
+                else if (rings.get(s.id).value_or(std::ui::rect{}).contains(cursor)) { over_ring = s.id; }
+            }
+            if (over_way != 0) {
+                over_box = 0;
+                over_ring = 0;
+            }
+            if (over_box != 0) { over_ring = 0; }
+        }
+
+        // a press: picks, and starts what a drag does
+        if (hit.state.hovered && w.ctx.in.mouse_pressed && !w.ctx.in.alt) {
+            view.pressed_at = cursor;
+            u64 pressed = if (over_way != 0) { over_way } else { over_box };
+            bool again = pressed != 0 && view.last_press == pressed && clock - view.last_press_at < 0.4;
+            view.last_press = if (again) { 0 } else { pressed };
+            view.last_press_at = clock;
+            if (over_way != 0) {
+                view.picked.clear();
+                view.picked_way = over_way;
+                out.picked = true;
+                if (again) { out.opened_way = std::some(over_way); }
+            } else if (over_box != 0) {
+                view.picked_way = 0;
+                if (w.ctx.in.shift || w.ctx.in.control) {
+                    if (view.picked.contains(over_box)) { view.picked.retain([over_box](u64& one) { return one != over_box; }); }
+                    else { view.picked.push(over_box); }
+                } else if (!view.picked.contains(over_box)) {
+                    view.picked.clear();
+                    view.picked.push(over_box);
+                }
+                out.picked = true;
+                view.moving = !again;
+                view.moved = false;
+                if (again) { out.opened = std::some(over_box); }
+            } else if (over_ring != 0) {
+                view.way_from = over_ring;
+            } else {
+                view.boxing = true;
+                view.picked.clear();
+                view.picked_way = 0;
+                out.picked = true;
+            }
+        }
+
+        // the picked states move with the cursor and land on the grid
+        if (view.moving) {
+            if (!w.ctx.in.mouse_down) { view.moving = false; }
+            else if (view.moved || GLT::editor::far_from(cursor, view.pressed_at) > 4.0) {
+                if (!view.moved) { out.move_started = true; }
+                std::ui::vec2 shift = if (view.moved) { step } else { cursor - view.pressed_at };
+                view.moved = true;
+                for (GLT::editor::state_box& s : states) {
+                    if (!view.picked.contains(s.id)) { continue; }
+                    out.moved.push((s.id, std::ui::vec2{ .x = s.at.x + shift.x / z, .y = s.at.y + shift.y / z }));
+                }
+            }
+        } else if (view.moved) {
+            view.moved = false;
+            for (GLT::editor::state_box& s : states) {
+                if (view.picked.contains(s.id)) {
+                    out.moved.push((s.id, std::ui::vec2{ .x = (s.at.x / 20.0).round() * 20.0, .y = (s.at.y / 20.0).round() * 20.0 }));
+                }
+            }
+        }
+
+        // a way let go: on a state, or on nothing
+        u64 target = if (over_box != 0) { over_box } else { over_ring };
+        bool may_end = target != 0 && target != view.way_from && !states.any([target](GLT::editor::state_box& s) { return s.id == target && s.source_only; });
+        if (view.way_from != 0 && !w.ctx.in.mouse_down) {
+            if (may_end) { out.linked = std::some((view.way_from, target)); }
+            else if (target == 0 && GLT::editor::far_from(cursor, view.pressed_at) > 40.0 && r.contains(cursor)) {
+                out.linked_to_nothing = std::some((view.way_from, std::ui::vec2{ .x = ((at_cursor.x - size.x * 0.5) / 20.0).round() * 20.0,
+                    .y = ((at_cursor.y - size.y * 0.5) / 20.0).round() * 20.0 }));
+            }
+            view.way_from = 0;
+        }
+        std::ui::rect boxed = std::ui::rect{ .x = view.pressed_at.x.min(cursor.x), .y = view.pressed_at.y.min(cursor.y),
+            .width = (cursor.x - view.pressed_at.x).abs(), .height = (cursor.y - view.pressed_at.y).abs() };
+        if (view.boxing) {
+            view.picked.clear();
+            for (GLT::editor::state_box& s : states) {
+                std::ui::rect box = boxes.get(s.id).value_or(std::ui::rect{});
+                if (box.x < boxed.right() && box.right() > boxed.x && box.y < boxed.bottom() && box.bottom() > boxed.y) { view.picked.push(s.id); }
+            }
+            if (!w.ctx.in.mouse_down) {
+                view.boxing = false;
+                out.picked = true;
+            }
+        }
+        if (hit.state.hovered && w.ctx.in.right_pressed) {
+            out.menu_at = std::some(at_cursor);
+            out.menu_state = if (over_box != 0) { over_box } else { over_ring };
+            out.menu_way = over_way;
+            if (out.menu_way != 0) {
+                view.picked.clear();
+                view.picked_way = over_way;
+                out.picked = true;
+            } else if (out.menu_state != 0 && !view.picked.contains(out.menu_state)) {
+                view.picked.clear();
+                view.picked.push(out.menu_state);
+                view.picked_way = 0;
+                out.picked = true;
+            }
+        }
+        if (hit.state.hovered && delete_key && w.ctx.editing == 0) { out.remove = true; }
+
+        // ---- drawn ----
+        mut std::ui::painter p = w.painter();
+        p.list.push_clip(r);
+        GLT::editor::canvas_lines(mut p, t, r, view);
+        f32 line = (2.0 * z).max(1.2);
+        for (usize i : 0..ways.length()) {
+            GLT::editor::state_way& way = ways[i];
+            GLT::editor::drawn_way d = drawn[i];
+            bool picked = view.picked_way == way.id;
+            std::ui::color c = if (way.share >= 0.0 || picked) { t.accent } else if (over_way == way.id) { t.text } else { t.muted };
+            std::ui::vec2 on = GLT::editor::along(d.from, d.to);
+            p.list.line(d.from, std::ui::vec2{ .x = d.to.x - on.x * 6.0 * z, .y = d.to.y - on.y * 6.0 * z }, if (picked) { line * 1.5 } else { line }, c);
+            GLT::editor::arrow_head(mut p, d.to, on, 11.0 * z, c);
+        }
+        if (view.way_from != 0) {
+            std::ui::rect from = rings.get(view.way_from).value_or(std::ui::rect{});
+            std::ui::vec2 on = GLT::editor::along(from.center(), cursor);
+            std::ui::vec2 leaves = GLT::editor::edge_of(from, from.center(), on);
+            std::ui::color c = if (may_end) { t.accent } else { t.muted };
+            p.list.line(leaves, cursor, line * 1.25, c);
+            GLT::editor::arrow_head(mut p, cursor, on, 11.0 * z, c);
+        }
+        for (GLT::editor::state_box& s : states) {
+            std::ui::rect box = boxes.get(s.id).value_or(std::ui::rect{});
+            std::ui::rect around = rings.get(s.id).value_or(std::ui::rect{});
+            if (around.right() < r.x || around.x > r.right() || around.bottom() < r.y || around.y > r.bottom()) { continue; }
+            bool picked = view.picked.contains(s.id);
+            bool aimed = (over_ring == s.id && view.way_from == 0 && !view.moving && !view.boxing) || view.way_from == s.id || (view.way_from != 0 && target == s.id && may_end);
+            f32 round = (10.0 * z).max(2.0);
+            // the ring: quiet until the cursor is on it
+            p.list.fill(around, if (aimed) { t.accent.with_alpha(0.34) } else { t.line_strong.with_alpha(0.5) }, round + ring * z * 0.7);
+            if (aimed) { p.list.stroke(around, t.accent, round + ring * z * 0.7, 1.5); }
+            if (s.lit > 0.01) { p.list.glow(box, round, t.accent.with_alpha(0.55 * s.lit), 14.0 * z); }
+            p.list.fill(box, t.panel, round);
+            if (s.source_only) { p.list.fill(box, t.warn.with_alpha(0.10), round); }
+            if (s.lit > 0.01) { p.list.fill(box, t.accent.with_alpha(0.22 * s.lit), round); }
+            p.list.stroke(box, if (picked) { t.accent } else if (s.wrong) { t.danger } else if (over_box == s.id) { t.line_strong } else { t.line }, round,
+                if (picked) { 2.0 } else { 1.0 });
+            f32 text = 14.0 * z;
+            if (text >= 4.0) {
+                p.list.push_clip(box);
+                f32 wide = p.measure(s.title.as_str(), GLT::editor::ui_strong(text, t.text)).x;
+                f32 title_y = if (s.note.is_empty()) { box.y + (box.height - text * 1.3) * 0.5 } else { box.y + 8.0 * z };
+                p.text(std::ui::vec2{ .x = box.x + ((box.width - wide) * 0.5).max(6.0 * z), .y = title_y }, s.title.as_str(), GLT::editor::ui_strong(text, t.text));
+                if (!s.note.is_empty()) {
+                    f32 note_wide = p.measure(s.note.as_str(), GLT::editor::ui_text(text * 0.8, t.muted)).x;
+                    p.text(std::ui::vec2{ .x = box.x + ((box.width - note_wide) * 0.5).max(6.0 * z), .y = title_y + text * 1.35 }, s.note.as_str(),
+                        GLT::editor::ui_text(text * 0.8, t.muted));
+                }
+                p.list.pop_clip();
+            }
+            // where the machine starts
+            if (s.start) {
+                std::ui::vec2 tip = std::ui::vec2{ .x = around.x, .y = around.y + around.height * 0.5 };
+                std::ui::vec2 tail = std::ui::vec2{ .x = tip.x - 34.0 * z, .y = tip.y };
+                p.list.line(tail, std::ui::vec2{ .x = tip.x - 6.0 * z, .y = tip.y }, line, t.accent);
+                p.list.circle(tail, 6.0 * z, t.accent);
+                GLT::editor::arrow_head(mut p, tip, std::ui::vec2{ .x = 1.0, .y = 0.0 }, 11.0 * z, t.accent);
+            }
+        }
+        for (usize i : 0..ways.length()) {
+            GLT::editor::state_way& way = ways[i];
+            std::ui::vec2 middle = drawn[i].button;
+            bool picked = view.picked_way == way.id;
+            p.list.circle(middle, button, if (picked) { t.accent } else if (over_way == way.id) { t.chrome } else { t.panel });
+            p.list.circle_stroke(middle, button, if (way.wrong) { t.danger } else if (picked || over_way == way.id) { t.accent } else { t.line_strong }, 1.5);
+            if (way.share >= 0.0) { p.list.arc(middle, button + 3.0, -1.5708, -1.5708 + 6.2832 * way.share.min(1.0), 3.0, t.accent); }
+            f32 half = button * 0.62;
+            p.list.draw_icon(way.mark, std::ui::rect{ .x = middle.x - half, .y = middle.y - half, .width = half * 2.0, .height = half * 2.0 },
+                if (picked) { t.on_accent } else { t.text });
+            if (!way.number.is_empty() && z > 0.5) {
+                p.text(std::ui::vec2{ .x = middle.x + button + 3.0, .y = middle.y - button - 6.0 * z }, way.number.as_str(), GLT::editor::ui_text(11.0 * z, t.muted));
+            }
+        }
+        if (view.boxing && boxed.width + boxed.height > 6.0) {
+            p.list.fill(boxed, t.accent.with_alpha(0.12), 2.0);
+            p.list.stroke(boxed, t.accent, 2.0, 1.0);
+        }
+        // what the way under the cursor does
+        if (over_way != 0 && view.way_from == 0) {
+            for (usize i : 0..ways.length()) {
+                if (ways[i].id != over_way || ways[i].hint.is_empty()) { continue; }
+                f32 wide = GLT::editor::pill_width(mut p, ways[i].hint.as_str());
+                GLT::editor::pill(mut p, std::ui::vec2{ .x = (drawn[i].button.x - wide * 0.5).max(r.x + 4.0), .y = drawn[i].button.y + button + 6.0 }, ways[i].hint.as_str(),
+                    t.text, t.chrome);
+            }
+        }
+        p.list.pop_clip();
+        return out;
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

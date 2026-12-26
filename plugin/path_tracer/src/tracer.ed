@@ -143,10 +143,11 @@ namespace path_tracer {
 
     // A body of water as a medium: its absorption, and a scattering that shows about its deep colour under the sun (as
     // the water plugin's material makes it for the surface: 2 × absorption × colour / (1 − colour))
-    // A body of water's level (world) and how bright its caustics are
+    // A body of water's level (world), how bright its caustics are and what it takes at least of any light per metre
     private struct water_level {
         f64 level = 0.0;
         f32 caustics = 1.0;
+        f32 takes = 0.0;
     }
 
 
@@ -213,6 +214,15 @@ namespace path_tracer {
             return std::some(std::format(f"{info.name.as_str()} has no ray tracing hardware (its driver only emulates it)"));
         if (!info.buffer_device_address || !info.descriptor_indexing)
             return std::some(std::format(f"{info.name.as_str()} has no buffer device addresses or descriptor indexing"));
+        return std::none;
+    }
+
+
+    std::option<std::string> live_tracing_problem(vk::gpu_info& info) {
+
+        if (path_tracer::ray_tracing_problem(info) is std::some(problem)) { return std::some(problem.clone()); }
+        if (info.kind == vk::VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && std::env::variable("GLT_TRACE_ON_INTEGRATED").is_none())
+            return std::some(std::format(f"{info.name.as_str()} is built into the processor and too slow to trace every frame"));
         return std::none;
     }
 
@@ -288,12 +298,14 @@ namespace path_tracer {
         }
 
 
-        void set_published(std::darray<GLT::render::published_texture> textures, std::option<GLT::render::shade_view> shade) mut {
+        void set_published(std::darray<GLT::render::published_texture> textures, std::option<GLT::render::shade_view> shade,
+            std::option<GLT::render::surface_wetness> wet) mut {
 
             match (mut state) {
                 std::some(s) => {
                     s.published = move textures;
                     s.shade = shade;
+                    s.wet = wet;
                 },
                 std::none => {},
             }
@@ -443,7 +455,8 @@ namespace path_tracer {
                 match (GLT::render::water_near(bodies, eye_world.x, eye_world.z)) {
                     std::some(i) => {
                         water_near_eye = std::some(path_tracer::water_level{ .level = bodies.volumes[i].center.y,
-                            .caustics = bodies.volumes[i].caustics });
+                            .caustics = bodies.volumes[i].caustics,
+                            .takes = bodies.volumes[i].absorption.x.min(bodies.volumes[i].absorption.y.min(bodies.volumes[i].absorption.z)).max(0.0) });
                         if (GLT::render::under_water(bodies.volumes[i], eye_world)) {
                             camera_medium = std::some(path_tracer::medium_of(bodies.volumes[i]));
                         }
@@ -581,13 +594,13 @@ namespace path_tracer {
         bool                                                    reset = false;                  // drop every mesh first
         bool                                                    restart = false;                // the history starts again (restart_history)
         std::darray<path_tracer::upload>                        geometry_uploads = default;
-        // the mesh threads (made when they first have something to read), which of their reads each entity waits for, and what
-        // they have read that no frame had time for yet
+        // the mesh threads (made when they first have something to read), the geometries they read now, which of them each
+        // entity waits for, and what they have read that no frame had time for yet (geometries by GLT::render::identity_of)
         std::option<std::thread_pool>                           reader = std::none;
         std::option<std::channel_sender<path_tracer::mesh_read>> to_renderer = std::none;
         std::option<std::channel_receiver<path_tracer::mesh_read>> from_reader = std::none;
-        std::hash_map<std::ecs::entity, u64>                    reading = default;
-        u64                                                     reads = 0;
+        std::hash_map<usize, bool>                              reading = default;
+        std::hash_map<std::ecs::entity, usize>                  wanted_by = default;
         std::darray<path_tracer::mesh_read>                     waiting = default;
         std::darray<std::ecs::entity>                           removals = default;
         std::darray<path_tracer::placement>                     placements = default;
@@ -666,6 +679,7 @@ namespace path_tracer {
             mut std::darray<GLT::render::material> wanted = default;
             mut std::darray<std::ecs::entity> wanting = default;
             mut std::darray<usize> slot_counts = default;
+            mut std::darray<std::darray<std::string>> own_materials = default;      // the meshes' own, per slot
             for (path_tracer::located& l : where) {
                 if (material_cache.contains(l.entity)) { continue; }
                 wanting.push(l.entity);
@@ -674,15 +688,18 @@ namespace path_tracer {
                     std::none => GLT::render::material{},
                 });
                 mut usize slots = 1;
+                mut std::darray<std::string> own = default;
                 match (ctx.world.find<GLT::render::geometry>(l.entity)) {
                     std::some(g) => {
                         for (GLT::render::submesh& part : (*g.data).get_submeshes()) {
                             slots = slots.max(cast<usize>(part.material_slot) + 1);
                         }
+                        own = std::darray<std::string>::from((*g.data).get_materials());
                     },
                     std::none => {},
                 }
                 slot_counts.push(slots);
+                own_materials.push(move own);
             }
             std::option<GLT::api::preview_request> asked = match (target) {
                 std::some(t) => (*t).take_preview(),
@@ -708,7 +725,7 @@ namespace path_tracer {
             for (usize i : 0..wanting.length()) {
                 mut std::darray<std::shared_ptr<GLT::render::material_instance>> found = default;
                 for (usize slot : 0..slot_counts[i]) {
-                    found.push(library.find_with(wanted[i].for_slot(slot), wanted[i].overrides.as_span()));
+                    found.push(library.find_with(wanted[i].for_slot_of(slot, if (slot < own_materials[i].length()) { own_materials[i][slot].as_str() } else { "" }), wanted[i].overrides.as_span()));
                 }
                 material_cache.insert(wanting[i], std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>>::make(move found));
             }
@@ -1181,26 +1198,18 @@ namespace path_tracer {
         // shown before that are of the same geometry (a play session, a copy of the edited world, has nearly all of them)
         void sync_meshes(vk::device<GLT::platform::vulkan>& g, mut path_tracer::render_state& s) mut {
 
-            mut std::hash_map<u64, std::ecs::entity> moved_to = default;            // by serial: the entity that took a mesh over
             if (reset) {
-                reading = std::hash_map<std::ecs::entity, u64>::with_capacity(16);
-                waiting.clear();
+                wanted_by = std::hash_map<std::ecs::entity, usize>::with_capacity(16);
                 // (one whose structures were not built yet is made again)
-                for (std::ecs::entity e : s.unbuilt) { s.meshes.remove(e); }
-                s.unbuilt.clear();
-                mut std::darray<std::ecs::entity> all = default;
-                for (std::map_entry<std::ecs::entity, path_tracer::gpu_mesh> held : s.meshes.entries()) { all.push(held.key); }
-                for (std::ecs::entity e : all) {
-                    path_tracer::gpu_mesh mesh = s.meshes.remove(e).expect("listed above");
-                    usize made_of = path_tracer::identity_of(mesh);
-                    s.kept.keep(made_of, move mesh);
+                std::darray<usize> half_made = std::take(mut s.unbuilt);
+                for ((usize identity, path_tracer::gpu_mesh mesh) : s.meshes.take_all().drain()) {
+                    if (!half_made.contains(identity)) { s.kept.keep(identity, move mesh); }
                 }
                 reset = false;
             }
             for (std::ecs::entity e : removals) {
-                reading.remove(e);
-                s.meshes.remove(e);
-                s.unbuilt.retain([e](std::ecs::entity& other) { return other != e; });
+                wanted_by.remove(e);
+                s.meshes.take_from(e);
             }
             removals.clear();
             mut u64 made_triangles = 0;
@@ -1215,26 +1224,25 @@ namespace path_tracer {
                 },
                 std::none => {},
             }
-            // what the mesh threads have read, unless its entity is gone or got another geometry: as many as fit into some
-            // milliseconds (the first always), the rest in the next frames
+            // what the mesh threads have read, unless no entity wants it any more: as many as fit into some milliseconds (the
+            // first always), the rest in the next frames
             std::time::instant began = std::time::instant::now();
             mut usize used = 0;
             while (used < waiting.length() && (used == 0 || began.elapsed().as_seconds_f64() * 1000.0 < path_tracer::upload_for)) {
                 path_tracer::mesh_read& one = waiting[used];
                 used += 1;
-                bool wanted = match (reading.get(one.entity)) {
-                    std::some(number) => number == one.number,
-                    std::none => false,
-                };
-                if (!wanted) { continue; }
-                std::ecs::entity e = one.entity;
-                reading.remove(e);
+                usize identity = GLT::render::identity_of(*one.source);
+                reading.remove(identity);
+                mut std::darray<std::ecs::entity> takers = default;
+                for (std::map_entry<std::ecs::entity, usize> wish : wanted_by.entries()) { if (wish.value == identity) { takers.push(wish.key); } }
+                if (takers.is_empty()) { continue; }
+                for (std::ecs::entity e : takers) { wanted_by.remove(e); }
                 s.mesh_serial += 1;
                 std::result<path_tracer::gpu_mesh, std::string> made = match (one.data) {
                     std::ok(data) => path_tracer::upload_mesh(g, data, s.mesh_serial),
                     std::error(why) => std::error(why.clone()),
                 };
-                made_triangles += keep_mesh(mut s, e, one.source.clone(), move made);
+                made_triangles += keep_mesh(mut s, takers.as_span(), one.source.clone(), move made);
             }
             if (used > 0) {
                 mut std::darray<path_tracer::mesh_read> later = default;
@@ -1248,42 +1256,29 @@ namespace path_tracer {
             }
             mut usize read_here = 0;            // vertices
             for (path_tracer::upload& u : geometry_uploads) {
-                usize made_of = GLT::render::identity_of(*u.data);
+                usize identity = GLT::render::identity_of(*u.data);
+                wanted_by.remove(u.entity);
                 // (a component written with the geometry it had)
-                if (s.meshes.get(u.entity) is std::some(has) && path_tracer::identity_of(has) == made_of) {
-                    reading.remove(u.entity);
-                    continue;
+                if (s.meshes.shown_by(u.entity) == identity) { continue; }
+                if (!s.meshes.has(identity)) {
+                    if (s.kept.take(identity) is std::some(mesh)) { s.meshes.add(identity, move mesh); }
                 }
-                match (s.kept.take(made_of)) {
-                    std::some(mesh) => {
-                        std::ecs::entity taker = u.entity;
-                        reading.remove(taker);
-                        s.unbuilt.retain([taker](std::ecs::entity& other) { return other != taker; });
-                        moved_to.insert(mesh.serial, taker);
-                        s.meshes.insert(u.entity, move mesh);
-                        continue;
-                    },
-                    std::none => {},
+                if (s.meshes.has(identity)) {
+                    s.meshes.give(u.entity, identity);
+                    continue;
                 }
                 // beside another renderer's frames a big one (a terrain tile that streams in), and what is left of many, is read
                 // on the mesh threads: until it is there, the rays meet what the entity had
                 usize count = (*u.data).get_element_count();
-                if (hosted && read_here + count > path_tracer::read_a_frame) {
-                    read_beside(u);
+                if (reading.contains(identity) || (hosted && read_here + count > path_tracer::read_a_frame)) {
+                    wanted_by.insert(u.entity, identity);
+                    if (!reading.contains(identity)) { read_beside(u); }
                     continue;
                 }
                 read_here += count;
-                reading.remove(u.entity);
                 s.mesh_serial += 1;
-                made_triangles += keep_mesh(mut s, u.entity, u.data.clone(), path_tracer::make_mesh(g, *u.data, s.mesh_serial));
-            }
-            // (the sizes of structures that are still measured belong to whoever has the mesh now)
-            if (moved_to.length() > 0) {
-                for (mut path_tracer::pending_compaction& measured : s.compactions) {
-                    for (usize i : 0..measured.meshes.length()) {
-                        if (moved_to.get(measured.serials[i]) is std::some(e)) { measured.meshes[i] = e; }
-                    }
-                }
+                std::array<std::ecs::entity, 1> taker = [u.entity];
+                made_triangles += keep_mesh(mut s, taker.as_span(), u.data.clone(), path_tracer::make_mesh(g, *u.data, s.mesh_serial));
             }
             // many at once (a lot of meshes changed in one frame): their structures are all built in this frame, which shows as
             // a long one
@@ -1295,25 +1290,26 @@ namespace path_tracer {
         }
 
 
-        // `made` as the mesh of `e` from now on, made of `source`, its structures to be built; its triangles. Without one `e`
-        // isn't traced (the log says why, once)
-        u64 keep_mesh(mut path_tracer::render_state& s, std::ecs::entity e, std::shared_ptr<GLT::render::geometry_data> source,
+        // `made` as the mesh of `takers` from now on, made of `source`, its structures to be built; its triangles. Without one
+        // they aren't traced (the log says why, once)
+        u64 keep_mesh(mut path_tracer::render_state& s, std::span<std::ecs::entity> takers, std::shared_ptr<GLT::render::geometry_data> source,
             std::result<path_tracer::gpu_mesh, std::string> made) mut {
 
             match (move made) {
                 std::ok(made_mesh) => {
                     mut path_tracer::gpu_mesh mesh = move made_mesh;
+                    usize identity = GLT::render::identity_of(*source);
                     mesh.source = std::some(move source);
                     u64 triangles = mesh.triangles;
-                    s.meshes.insert(e, move mesh);
-                    if (!s.unbuilt.contains(e)) { s.unbuilt.push(e); }
+                    s.meshes.add(identity, move mesh);
+                    if (!s.unbuilt.contains(identity)) { s.unbuilt.push(identity); }
+                    for (std::ecs::entity e : takers) { s.meshes.give(e, identity); }
                     return triangles;
                 },
                 std::error(why) => {
-                    s.meshes.remove(e);
-                    mut bool told = false;
-                    for (std::ecs::entity w : warned) { if (w == e) { told = true; } }
-                    if (!told) {
+                    for (std::ecs::entity e : takers) {
+                        s.meshes.take_from(e);
+                        if (warned.contains(e)) { continue; }
                         std::log::info(f"path tracer: {e} isn't traced: {why.as_str()}");
                         warned.push(e);
                     }
@@ -1332,10 +1328,7 @@ namespace path_tracer {
                 to_renderer = std::some(channel.sender());
                 from_reader = std::some(channel.receiver());
             }
-            reads += 1;
-            u64 number = reads;
-            std::ecs::entity e = u.entity;
-            reading.insert(e, number);
+            reading.insert(GLT::render::identity_of(*u.data), true);
             std::shared_ptr<GLT::render::geometry_data> data = u.data.clone();
             std::channel_sender<path_tracer::mesh_read> to = match (to_renderer) {
                 std::some(sender) => sender.clone(),
@@ -1343,9 +1336,9 @@ namespace path_tracer {
             };
             match (mut reader) {
                 std::some(pool) => {
-                    pool.spawn([move data, move to, e, number]() {
+                    pool.spawn([move data, move to]() {
                         std::trace::zone traced = std::trace::begin("tracer: read mesh");
-                        _ = to.send(path_tracer::mesh_read{ .entity = e, .number = number, .source = data.clone(), .data = path_tracer::read_mesh(*data) });
+                        _ = to.send(path_tracer::mesh_read{ .source = data.clone(), .data = path_tracer::read_mesh(*data) });
                     }).detach();
                 },
                 std::none => {},
@@ -1521,6 +1514,7 @@ namespace path_tracer {
             if (!hosted) {
                 s.published = features.published();
                 s.shade = features.shaded_sun();
+                s.wet = features.wetness();
             }
 
             // a new sky
@@ -1568,6 +1562,9 @@ namespace path_tracer {
                             .reports = *r,
                             .fallback = fb.clone(),
                             .frame = frames_drawn,
+                            .focal = cast<f32>(1.0 / std::math::tan(std::math::rad(cast<f32>(view_camera.vertical_fov) * 0.5))),
+                            .smallest = if (hosted) { path_tracer::smallest_traced } else { 0.0 },
+                            .lighting = hosted,
                         };
                         std::trace::zone traced = std::trace::begin("tracer: instances");
                         mut std::result<void, std::string> done = path_tracer::prepare_instances(g, mut s, mut ictx, placements.as_span());
@@ -1820,6 +1817,15 @@ namespace path_tracer {
                     | (if (settings.reuse_bounces) { path_tracer::reuse_bounces } else { 0 }),
             };
 
+            // how wet the rain made the world
+            if (s.wet is std::some(wet)) {
+                GLT::render::surface_wetness known = wet;
+                u32 near_cover = path_tracer::published_index(mut s, known.near).value_or(u32::max);
+                u32 far_cover = path_tracer::published_index(mut s, known.far).value_or(u32::max);
+                // (sampler: clamped, the nearest texel)
+                if (near_cover != u32::max && far_cover != u32::max) { data.wet = GLT::render::wet_world_of(known, near_cover, far_cover, s.sampler_indices[3]); }
+            }
+
             // the render features' shade on the sun
             match (s.shade) {
                 std::some(shaded_by) => {
@@ -1986,6 +1992,7 @@ namespace path_tracer {
             match (water_near_eye) {
                 std::some(water) => {
                     data.water_level = cast::round<f32>(water.level - eye_world.y);
+                    data.camera_absorption.w = water.takes;
                     if (settings.caustics && sun_light >= 0 && water.caustics > 0.0) {
                         if (s.caustic_maps.length() != 2) {
                             for (u32 i : 0..2) {

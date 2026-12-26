@@ -107,6 +107,7 @@ hit_surface surface_at_hit(float cone_width) {
     h.o.absorption = vec3(0.0);
     h.o.scattering = vec3(0.0);
     h.o.translucency = 0.0;
+    h.o.thickness = 0.0;
     surface(h.i, h.o);
 
     // the material's normal in the mesh's tangent frame, or one from the texture coordinates
@@ -141,15 +142,22 @@ hit_surface surface_at_hit(float cone_width) {
             h.normal = dot(shaded, -dir) > 0.0 ? shaded : n;
         }
     }
+    if ((h.flags & (INSTANCE_UNLIT | INSTANCE_BLENDED | INSTANCE_REFRACTS)) == 0u) {
+        make_wet(pc.frame.wet, h.o, h.normal, n, h.i.world_position, pc.frame.camera_world.xyz, pc.frame.time, false);
+    }
     return h;
 }
 
 // Whether a hit on a masked or blended instance counts: masked under the cutoff doesn't; blended counts with the
-// opacity's probability for shadow rays (`stochastic`), always for radiance rays (the path goes through it then)
+// opacity's probability for shadow rays (`stochastic`; an additive one takes no light), always for radiance rays (the path goes
+// through it then)
 bool hit_counts(hit_surface h, uint seed, bool stochastic) {
     instance_data inst = pc.frame.instances.items[gl_InstanceCustomIndexEXT];
     if ((h.flags & INSTANCE_MASKED) != 0u) {
         return h.o.opacity >= inst.alpha_cutoff;
+    }
+    if (stochastic && (h.flags & INSTANCE_ADDITIVE) != 0u) {
+        return false;
     }
     if (stochastic && (h.flags & INSTANCE_BLENDED) != 0u) {
         uint s = pcg_hash(seed ^ pcg_hash(uint(gl_PrimitiveID) * 9781u + uint(gl_InstanceCustomIndexEXT)));

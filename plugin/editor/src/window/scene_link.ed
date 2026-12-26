@@ -458,8 +458,16 @@ namespace GLT::editor {
     void sync_procmesh_previews(mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st) {
 
         for (mut GLT::editor::procmesh_document& d : st.procmesh.open.as_mut_span()) {
-            GLT::editor::sync_preview(mut g, mut d.preview, GLT::api::detail_controls{});
+            GLT::api::detail_controls shown = GLT::api::detail_controls{ .forced_level = d.level_shown };
+            GLT::editor::sync_preview(mut g, mut d.preview, shown);
         }
+    }
+
+
+    void sync_animation_previews(mut GLT::editor::gpu_parts& g, mut GLT::editor::state& st) {
+
+        for (mut GLT::editor::animation_document& d : st.animations.open.as_mut_span()) { GLT::editor::sync_preview(mut g, mut d.preview, GLT::api::detail_controls{}); }
+        for (mut GLT::editor::bone_map_document& d : st.animations.maps.as_mut_span()) { GLT::editor::sync_preview(mut g, mut d.preview, GLT::api::detail_controls{}); }
     }
 
 

@@ -634,13 +634,14 @@ namespace GLT::procmesh {
     }
 
 
-    std::modeling::geometry instance_copies(std::modeling::geometry& piece, std::modeling::geometry& points, std::str group, std::str recipe) {
+    std::modeling::geometry instance_copies(std::modeling::geometry& piece, std::modeling::geometry& points, std::str group, std::str recipe, u32 variants) {
 
         // the piece as the origin's copy: each point carries the frame (the origin and the axes), which copy_to_points
         // then moves and turns with it
         mut std::modeling::geometry marked = piece.clone();
         std::array<f32, 3> zero = [0.0, 0.0, 0.0];
         std::modeling::handle named = marked.add_text_attribute(std::modeling::owner::primitive, std::modeling::instance_name, "");
+        marked.add_integer_attribute(std::modeling::owner::primitive, GLT::procmesh::instance_variants_name, cast::saturate<i32>(variants));
         std::modeling::handle at = marked.add_attribute(std::modeling::owner::point, std::modeling::instance_at_name, 3, zero.as_span());
         std::modeling::handle x = marked.add_attribute(std::modeling::owner::point, std::modeling::instance_x_name, 3, zero.as_span());
         std::modeling::handle y = marked.add_attribute(std::modeling::owner::point, std::modeling::instance_y_name, 3, zero.as_span());
@@ -1219,7 +1220,7 @@ namespace GLT::procmesh {
         mut std::darray<std::string> point_names = default;
         for (usize a : 0..g.attributes.length()) {
             std::modeling::attribute& at = g.attributes[a];
-            if (at.kind != std::modeling::attribute_kind::number || at.name.as_str() == name) { continue; }
+            if (at.kind != std::modeling::attribute_kind::number) { continue; }
             if (at.owner == o) {
                 own.push(std::modeling::handle{ .index = cast::truncate<u32>(a) });
                 own_names.push(at.name.clone());

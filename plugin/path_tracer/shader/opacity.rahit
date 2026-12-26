@@ -1,5 +1,5 @@
-// A radiance ray's any hit on a masked or blended instance: holes under the cutoff (blended surfaces always count: the
-// ray generation shader lets the path through them)
+// A radiance ray's any hit on a masked instance: holes under the cutoff (blended surfaces always count, so their materials
+// have none: the ray generation shader lets the path through them)
 
 layout(location = 0) rayPayloadInEXT radiance_payload payload;
 

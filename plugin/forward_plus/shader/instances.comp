@@ -42,7 +42,7 @@ void main() {
                 if (size < r.cull_size) {
                     return;
                 }
-                for (uint i = 1u; i < r.level_count; i++) {
+                for (uint i = 1u; i < min(r.level_count, 8u); i++) {
                     if (size <= r.screen_size[i >> 2u][i & 3u]) {
                         chosen = i;
                     }
@@ -83,7 +83,7 @@ void main() {
         if (visible && size < r.cull_size) {
             visible = false;
         }
-        for (uint i = 1u; i < r.level_count; i++) {
+        for (uint i = 1u; i < min(r.level_count, 8u); i++) {
             if (size <= r.screen_size[i >> 2u][i & 3u]) {
                 level = i;
             }

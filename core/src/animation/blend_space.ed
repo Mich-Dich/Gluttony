@@ -1,0 +1,178 @@
+import std;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // `at` with each used axis from 0 to 1 over its range, the others 0
+    private std::math::vec3 in_ranges(std::span<GLT::animation::space_axis> axes, std::math::vec3 at) {
+
+        std::array<f32, 3> given = [at.x, at.y, at.z];
+        mut std::array<f32, 3> out = [0.0, 0.0, 0.0];
+        for (usize i : 0..axes.length().min(3)) {
+            f32 range = axes[i].max - axes[i].min;
+            out[i] = if (range.abs() > 1.0e-6) { (given[i] - axes[i].min) / range } else { given[i] };
+        }
+        return std::math::vec3::make(out[0], out[1], out[2]);
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void space_weights(std::span<GLT::animation::space_axis> axes, std::span<GLT::animation::space_point> points, std::math::vec3 at,
+        mut std::darray<f32>& out) {
+
+        usize n = points.length();
+        out.clear();
+        out.resize(n, 0.0);
+        if (n == 0) { return; }
+        if (n == 1 || axes.is_empty()) {
+            out[0] = 1.0;
+            return;
+        }
+        std::math::vec3 inside = GLT::animation::in_ranges(axes, at);
+        std::math::vec3 p = std::math::vec3::make(inside.x.clamp(0.0, 1.0), inside.y.clamp(0.0, 1.0), inside.z.clamp(0.0, 1.0));
+        if (axes.length() == 1) {
+            // the nearest point at or below, and the nearest at or above
+            mut std::option<usize> below = std::none;
+            mut std::option<usize> above = std::none;
+            for (usize i : 0..n) {
+                f32 x = GLT::animation::in_ranges(axes, points[i].at).x;
+                if (x <= p.x) {
+                    bool nearer = match (below) {
+                        std::some(b) => x > GLT::animation::in_ranges(axes, points[b].at).x,
+                        std::none => true,
+                    };
+                    if (nearer) { below = std::some(i); }
+                }
+                if (x >= p.x) {
+                    bool nearer = match (above) {
+                        std::some(a) => x < GLT::animation::in_ranges(axes, points[a].at).x,
+                        std::none => true,
+                    };
+                    if (nearer) { above = std::some(i); }
+                }
+            }
+            usize a = below.value_or(above.value_or(0));
+            usize b = above.value_or(a);
+            f32 from = GLT::animation::in_ranges(axes, points[a].at).x;
+            f32 span = GLT::animation::in_ranges(axes, points[b].at).x - from;
+            f32 share = if (a == b || span <= 1.0e-6) { 0.0 } else { (p.x - from) / span };
+            out[a] = 1.0 - share;
+            if (a != b) { out[b] = share; }
+            return;
+        }
+        // gradient bands: a point's weight is the least, over every other point, of how far the position is from that
+        // point towards this one (1 on this point, 0 on the other)
+        mut std::darray<std::math::vec3> places = default;
+        for (GLT::animation::space_point& one : points) { places.push(GLT::animation::in_ranges(axes, one.at)); }
+        mut f32 sum = 0.0;
+        for (usize i : 0..n) {
+            mut f32 w = 1.0;
+            for (usize j : 0..n) {
+                if (i == j) { continue; }
+                std::math::vec3 edge = places[j] - places[i];
+                f32 length = std::math::dot(edge, edge);
+                if (length <= 1.0e-12) { continue; }
+                w = w.min((1.0 - std::math::dot(p - places[i], edge) / length).clamp(0.0, 1.0));
+            }
+            out[i] = w;
+            sum += w;
+        }
+        if (sum <= 1.0e-6) {
+            mut usize nearest = 0;
+            for (usize i : 1..n) {
+                if (std::math::length(places[i] - p) < std::math::length(places[nearest] - p)) { nearest = i; }
+            }
+            for (usize i : 0..n) { out[i] = 0.0; }
+            out[nearest] = 1.0;
+            return;
+        }
+        for (usize i : 0..n) { out[i] = out[i] / sum; }
+    }
+
+
+    void space_entries(mut std::serialize::yaml& file, mut GLT::animation::blend_space& space) {
+
+        f32 zero = 0.0;
+        f32 one = 1.0;
+        bool yes = true;
+        file.entry_unless("looping", mut space.looping, yes);
+        file.list("axes", mut space.axes, [&zero](mut std::serialize::yaml& item, mut GLT::animation::space_axis& a) {
+            item.entry("name", mut a.name);
+            item.entry_unless("min", mut a.min, zero);
+            item.entry("max", mut a.max);
+            item.entry_unless("smooth", mut a.smooth, zero);
+        });
+        usize count = space.axes.length().clamp(1, 3);
+        file.list("points", mut space.points, [&one, count](mut std::serialize::yaml& item, mut GLT::animation::space_point& p) {
+            item.entry("animation", mut p.animation);
+            mut std::darray<f32> at = default;
+            if (item.saving()) {
+                std::array<f32, 3> all = [p.at.x, p.at.y, p.at.z];
+                for (usize i : 0..count) { at.push(all[i]); }
+            }
+            item.entry("at", mut at);
+            if (!item.saving()) {
+                at.resize(3, 0.0);
+                p.at = std::math::vec3::make(at[0], at[1], at[2]);
+            }
+            item.entry_unless("speed", mut p.speed, one);
+        });
+    }
+
+
+    std::string write_space(GLT::animation::blend_space& space) {
+
+        mut GLT::animation::blend_space held = space.clone();
+        mut std::serialize::yaml file = std::serialize::yaml::save_text();
+        file.comment(mut held.header);
+        GLT::animation::space_entries(mut file, mut held);
+        return file.text();
+    }
+
+
+    std::result<GLT::animation::blend_space, std::text::problem> read_space(std::str text) {
+
+        mut GLT::animation::blend_space out = GLT::animation::blend_space{};
+        mut std::serialize::yaml file = std::serialize::yaml::load_text(text);
+        file.comment(mut out.header);
+        GLT::animation::space_entries(mut file, mut out);
+        if (out.axes.is_empty() || out.axes.length() > 3) { file.problem("axes", "a blend space has one to three axes"); }
+        file.close()?;
+        return std::ok(move out);
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct blend_space {
+
+        static GLT::animation::blend_space of(usize count) {
+
+            std::array<std::static_str, 3> names = ["x", "y", "z"];
+            mut GLT::animation::blend_space out = GLT::animation::blend_space{};
+            for (usize i : 0..count.clamp(1, 3)) { out.axes.push(GLT::animation::space_axis{ .name = std::string::from(names[i]) }); }
+            return out;
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

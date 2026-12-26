@@ -4,6 +4,7 @@
 // material's parameter block is read through `params`, which main() sets.
 
 const uint DRAW_UNLIT = 1u;     // points and lines: base colour plus emissive, unlit
+const uint DRAW_MOVES = 4u;     // it moves by itself (a body, or a part of one): no puddles stand on it
 const uint DRAW_SKINNED = 2u;   // `skin` holds the matrices of the joints its vertices name
 
 // A skin's matrices: three rows each, joint after joint

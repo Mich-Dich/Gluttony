@@ -199,6 +199,7 @@ namespace GLT::animation {
 
             mut GLT::animation::animation_asset out = default;
             in.read("clips", mut out.clips)?;
+            if (in.has("skeleton")) { in.read("skeleton", mut out.skeleton)?; }
             for (GLT::animation::animation_clip& c : out.clips) {
                 match (GLT::animation::validate_clip(c)) {
                     std::some(why) => return std::error(std::asset::failure::of(std::asset::error::corrupt,
@@ -213,6 +214,7 @@ namespace GLT::animation {
         std::result<void, std::asset::failure> save(GLT::animation::animation_asset& value, mut std::asset::writer& out) mut {
 
             out.write("clips", value.clips);
+            out.write("skeleton", value.skeleton);
             return std::ok();
         }
     }

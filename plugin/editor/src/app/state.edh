@@ -18,11 +18,18 @@ import engine::script::script;
 import engine::procmesh::recipe;
 import engine::procmesh::types;
 import engine::procmesh::world;
+import engine::procmesh::export;
 import engine::procmesh::graph;
 import engine::input::definition;
 import engine::loading::report;
 import engine::ui::loading_screen;
 import engine::ui::layer;
+import engine::animation::graph;
+import engine::animation::bake;
+import engine::animation::bone_map;
+import engine::animation::skeleton;
+import ui::state_canvas;
+import ui::space_canvas;
 
 
 
@@ -704,6 +711,51 @@ namespace GLT::editor {
     }
 
 
+    // What the export window's thread sends: which run of it, the variant's number (from 1) and its mesh
+    struct mesh_export_result {
+
+        u64                                         run = 0;
+        u32                                         number = 1;
+        std::result<GLT::procmesh::mesh_export, std::string> made;
+    }
+
+
+    // The export window's procedural mesh: what builds it, where it goes, how, and the run on its thread
+    struct mesh_export_document {
+
+        std::string                                 path = default;         // the graph or recipe it comes from
+        GLT::procmesh::generator_table              table;
+        std::darray<GLT::script::field_value>       values = default;
+        std::string                                 target = default;       // the .gmesh to write (a # is the variant's number)
+        u32                                         variants = 1;
+        u64                                         first_seed = 1;
+        GLT::procmesh::export_settings              settings = default;
+        std::option<GLT::procmesh::mesh_export>     ready = std::none;      // the first variant, as the window shows it
+        bool                                        stale = true;           // it has to be built (again)
+        // the thread: the first variant for the window, or every one to be written
+        u64                                         run = 0;
+        u32                                         left = 0;               // meshes it still sends
+        bool                                        writing = false;
+        u32                                         written = 0;
+        usize                                       files = 0;
+        bool                                        done = false;
+        std::string                                 problem = default;
+        std::option<std::shared_ptr<std::atomic<bool>>> cancel = std::none;
+        std::option<std::channel<GLT::editor::mesh_export_result>> channel = std::none;
+        std::option<std::channel_receiver<GLT::editor::mesh_export_result>> results = std::none;
+        std::option<std::thread::handle<void>>      thread = std::none;
+    }
+
+
+    // How a procedural mesh was exported the last time (in this session): what the window starts with
+    struct exported_before {
+
+        std::string                                 target = default;
+        u32                                         variants = 1;
+        GLT::procmesh::export_settings              settings = default;
+    }
+
+
     // A procedural mesh (.gpmesh) open in a window of its own: its recipe as edited, the parameters' values, the last
     // build and the preview
     struct procmesh_document {
@@ -774,6 +826,10 @@ namespace GLT::editor {
         bool                                        show_request = false;
         bool                                        save_request = false;
         bool                                        bake_request = false;
+        bool                                        export_request = false;
+        std::option<u32>                            level_shown = std::none;    // the View draws this level of detail (none: by its size)
+        u32                                         edges_level = 0;        // the level `edges` and `triangles` are of
+        u64                                         pictures_given = 0;     // the result whose pictures the material library has
         // a graph recipe (.gpgraph): the graph as edited (its parameters' values are the parameters' defaults), the
         // node whose settings Parameters shows, the results kept between builds (with the build while it runs), the
         // threads its nodes run on, what the last build said per node
@@ -885,6 +941,8 @@ namespace GLT::editor {
         std::graph::editor::look                      look = default;
         u64                                         look_version = 0;
         std::string                                 clipboard = default;    // nodes copied from a graph (a graph's text)
+        std::option<GLT::editor::mesh_export_document> exporting = std::none;  // the export window (panel::mesh_export)
+        std::hash_map<std::string, GLT::editor::exported_before> exported = default;   // by path: how each was exported last
         // the layout the user last gave a graph's window and an Edax recipe's (by part, `layout_by_part`), read once
         std::string                                 graph_layout = default;
         std::string                                 code_layout = default;
@@ -1147,6 +1205,142 @@ namespace GLT::editor {
     }
 
 
+    // What the animation graph editor shows in its window: a graph of nodes (a part), a state machine or a blend space
+    enum animation_place_kind : u8 {
+
+        part = 0,
+        machine,
+        space,
+    }
+
+
+    struct animation_place {
+
+        GLT::editor::animation_place_kind           kind = GLT::editor::animation_place_kind::part;
+        u64                                         id = 0;
+    }
+
+
+    // An animation graph (or a blend space in a file of its own) open in the animation graph editor: the file as edited,
+    // the way down to what the window shows, the shown part's canvas, how the machines and spaces are looked at, the edits
+    // to undo and redo (the file's text before each), the preview and the values given to its inputs there
+    struct animation_document {
+
+        std::string                                 file = default;
+        std::string                                 path = default;
+        bool                                        is_space = false;       // a .gblendspace: its space is the graph's only one
+        GLT::animation::animation_graph_file        graph = default;
+        std::darray<GLT::editor::animation_place>   way = default;          // the last one is shown
+        GLT::editor::document_names                 names = default;
+        std::string                                 problem = default;
+        std::graph::library                         library = default;
+        bool                                        library_stale = true;
+        std::graph::document                        doc = default;          // the part `shown_part` with the graph's inputs and outputs
+        u64                                         shown_part = 0;
+        std::graph::editor::canvas                  canvas = default;
+        std::hash_map<u64, std::graph::editor::canvas> canvases = default;  // of the parts not shown now
+        std::graph::document                        members = default;      // the inputs and outputs, for their panel
+        std::graph::editor::canvas                  members_canvas = default;
+        std::option<std::graph::library>            members_library = std::none;        // the types and controls their panel draws with
+        u64                                         members_version = 0;    // the version they are of
+        bool                                        members_changed = false;    // edited, not in the graph yet (a name being typed)
+        std::hash_map<u64, GLT::editor::state_view> machine_views = default;
+        std::hash_map<u64, GLT::editor::space_view> space_views = default;
+        std::option<std::ui::vec2>                  menu_at = std::none;    // the canvas menu of a machine: where its state goes (canvas units)
+        std::ui::vec2                               menu_screen = default;
+        bool                                        menu_flip = false;
+        u64                                         menu_state = 0;         // what was under the click
+        u64                                         menu_way = 0;
+        u64                                         pressed_node = 0;       // for double clicks: what was pressed and when
+        f64                                         pressed_at = -10.0;
+        u64                                         version = 1;
+        u64                                         saved_version = 1;
+        std::darray<std::string>                    undo = default;
+        std::darray<std::string>                    redo = default;
+        std::string                                 typing = default;       // the edit the last undo step was for: more of it makes none
+        std::darray<GLT::animation::graph_finding>  findings = default;     // what is wrong with the graph, for `findings_for`
+        u64                                         findings_for = 0;
+        std::darray<GLT::animation::graph_finding>  play_findings = default;    // what the preview's skeleton has against it
+        bool                                        show_request = false;
+        bool                                        close_request = false;
+        bool                                        save_request = false;
+        bool                                        undo_request = false;
+        bool                                        redo_request = false;
+        // the preview
+        GLT::editor::mesh_preview                   preview = default;
+        bool                                        playing = true;
+        bool                                        restart = false;
+        bool                                        only_shown = false;     // it plays only the part shown
+        bool                                        show_bones = false;
+        u64                                         played_version = 0;     // the version, the place and the body the preview plays
+        std::string                                 played_place = default;
+        std::darray<std::graph::setting>            tries = default;        // the inputs' values there
+        u64                                         tries_version = 1;
+        u64                                         tries_given = 0;
+        std::darray<std::string>                    fired = default;        // the triggers pressed since the last pass
+        std::darray<std::string>                    bones = default;        // the skeleton's
+        std::darray<(u64, u64, u64, f32)>           states = default;       // as states_of gives them
+        std::darray<(std::string, std::string)>     outputs = default;      // what the outputs hold, as text
+        std::darray<(std::string, f64)>             events = default;       // the last events and when they came
+        std::string                                 preview_note = default; // what is missing to show it
+        GLT::animation::shown_body                  body = default;         // what it is shown on: the graph's own, or guessed from its animations
+        u64                                         body_version = 0;
+        std::string                                 bounds_for = default;   // the body the preview was measured for
+        // what is asked of Bake: the animation file and the clip it writes what the preview plays into
+        std::string                                 bake_file = default;    // ("": beside the skeleton)
+        GLT::animation::bake_settings               bake = default;
+        bool                                        bake_request = false;
+        std::option<std::result<std::string, std::string>> bake_answer = std::none;    // what came of it, until it is told
+        bool                                        show_values = true;     // the Inputs panel: values to try (off: the inputs and outputs themselves)
+    }
+
+
+    // A bone map open in its editor: the file as edited, the two skeletons, the pair picked, and the preview (an animation of
+    // the source on the target)
+    struct bone_map_document {
+
+        std::string                                 file = default;
+        std::string                                 path = default;
+        GLT::animation::bone_map                    map = default;
+        GLT::editor::document_names                 names = default;
+        std::option<GLT::animation::skeleton_asset> source = std::none;
+        std::option<GLT::animation::skeleton_asset> target = std::none;
+        std::string                                 loaded_for = default;   // the two paths they were loaded for
+        std::string                                 problem = default;
+        usize                                       picked = 0;             // a bone of the target
+        std::string                                 search = default;
+        std::string                                 mesh = default;         // the preview's: the target's mesh and an animation of the source
+        std::string                                 animation = default;
+        u64                                         version = 1;
+        u64                                         saved_version = 1;
+        std::darray<std::string>                    undo = default;
+        std::darray<std::string>                    redo = default;
+        std::string                                 typing = default;
+        bool                                        show_request = false;
+        bool                                        close_request = false;
+        bool                                        save_request = false;
+        bool                                        undo_request = false;
+        bool                                        redo_request = false;
+        GLT::editor::mesh_preview                   preview = default;
+        std::ecs::entity                            source_body = std::ecs::entity::null();     // the source's bones beside the target
+        u64                                         played_version = 0;
+        std::string                                 played = default;
+        std::string                                 bounds_for = default;   // the body the preview was measured for
+    }
+
+
+    // The animation graphs and bone maps open in their editors, and the ones whose panels draw
+    struct animation_window {
+
+        std::darray<GLT::editor::animation_document> open = default;
+        usize                                       active = 0;
+        std::darray<GLT::editor::bone_map_document> maps = default;
+        usize                                       active_map = 0;
+        std::hash_map<std::string, i64>             clips_read = default;   // when each animation file was read for its clips' names
+        f64                                         clips_looked = -10.0;
+    }
+
+
     // Where the profiler's Export stands: asked for (its window says so in the frames before the file is written, which
     // holds the editor up for a moment), written, or failed
     enum export_step : u8 {
@@ -1399,6 +1593,7 @@ namespace GLT::editor {
         GLT::editor::mesh_window                    mesh = default;
         GLT::editor::procmesh_window                procmesh = default;
         GLT::editor::graph_window                   graphs = default;
+        GLT::editor::animation_window               animations = default;
         u64                                         plugins = 0;                  // active plugins (application_ready)
         std::string                                 code_status = default;        // the game code's build: "", building, built, failed
         std::string                                 code_output = default;        // what the last build of the game code wrote

@@ -111,6 +111,8 @@ The ocean's: a direction in degrees says where the wind blows to, from +x toward
 
 ### W2 Local sources
 
+- **There since 2026-12-25:** areas with another speed and gustiness than the world's (`GLT::wind::by_place`, set by the sky for its weather areas): `at` and `prevailing_at` know them, `prevailing` stays the world's. They blow the world's way. Shaders have the wind of the place the camera is at.
+
 - `GLT::wind::zone`: a shape (sphere, box, cone), a kind (one direction, outwards, a whirl), strength, falloff, and a pulse for blasts. Zones move with their entity.
 - **Done when:** a fan pushes a crate and bends the rain in front of it; a blast throws spray outwards once.
 

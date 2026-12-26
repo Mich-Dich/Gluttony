@@ -1,0 +1,104 @@
+import std;
+import animation::skeleton;
+import animation::clip;
+import animation::pose;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// What animation graphs do to poses beside blending them (animation::pose) and reaching for places (animation::ik):
+// poses mirrored, a wave run down a line of bones, a change of motion smoothed out (inertialization), and the way a
+// clip's root goes over the ground taken out of it.
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A pass's way over the ground, in the entity's space: how far, and how far turned around up (radians)
+    struct root_motion {
+
+        std::math::vec3                             translation = default;
+        f32                                         yaw = 0.0;
+
+        // Between this and `other`
+        GLT::animation::root_motion mixed(GLT::animation::root_motion other, f32 share);
+    }
+
+
+    // How a skeleton mirrors: by bone, the one on the other side (itself for one in the middle), the axis across, and how
+    // every bone rests in the body's space
+    struct mirror_plan {
+
+        std::darray<u32>                            partner = default;
+        u32                                         across = 0;             // 0 x, 1 y, 2 z
+        std::darray<std::math::quat>                rest = default;
+    }
+
+
+    // A change of motion being smoothed out: by bone, how far the new pose was from what was seen, going to nothing over
+    // `duration`, starting as fast as the seen pose moved
+    struct inertia {
+
+        bool                                        active = false;
+        f32                                         elapsed = 0.0;
+        f32                                         duration = 0.0;
+        std::darray<std::math::vec3>                direction = default;    // of the move
+        std::darray<std::math::vec4>                move = default;         // its length's x0, v0, t1
+        std::darray<std::math::vec3>                axis = default;         // of the turn
+        std::darray<std::math::vec4>                turn = default;         // its angle's x0, v0, t1
+        std::darray<std::math::vec3>                scale = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // How `skeleton` mirrors across `across` (0 x, 1 y, 2 z): a bone whose name holds `left` with the one whose name holds
+    // `right` there instead
+    GLT::animation::mirror_plan mirror_of(GLT::animation::skeleton_asset& skeleton, u32 across, std::str left, std::str right);
+
+    // `out` made `p` seen in the mirror
+    void mirror_pose(GLT::animation::skeleton_asset& skeleton, GLT::animation::mirror_plan& plan, GLT::animation::pose& p, mut GLT::animation::pose& out);
+
+    // The bones from `from` down to `to` (both included), none when `to` isn't below `from`
+    std::darray<u32> line_between(GLT::animation::skeleton_asset& skeleton, usize from, usize to);
+
+    // A list of bones the other way round
+    void turn_around(mut std::darray<u32>& bones);
+
+    // Turns the bones of `line` around the body's axis `around` as a wave runs down them: by `angle` (radians) at its end
+    // and `start` times that at its beginning, `waves` of them along it, `phase` (0 to 1) of a beat in; `rest`: how the
+    // bones rest in the body's space
+    void wave_line(std::span<u32> line, std::span<std::math::quat> rest, std::math::vec3 around, f32 angle, f32 start, f32 waves, f32 phase,
+        f32 weight, mut GLT::animation::pose& p);
+
+    // Moves (by `by`, m), turns and scales bone `bone` of `p` on top of what the pose does, along the body's axes or (`own`) its own
+    void move_bone(GLT::animation::skeleton_asset& skeleton, usize bone, std::math::vec3 by, std::math::quat turn, std::math::vec3 scale, bool own,
+        f32 weight, mut GLT::animation::pose& p);
+
+    // Starts smoothing the change from `shown` to `target` over `duration` seconds; `before` is what was seen `step`
+    // seconds before `shown` (step 0: it stood still)
+    void start_inertia(mut GLT::animation::inertia& in, GLT::animation::pose& before, GLT::animation::pose& shown, f32 step,
+        GLT::animation::pose& target, f32 duration);
+
+    // Lays what is left of the change over `p`, `dt` seconds on
+    void apply_inertia(mut GLT::animation::inertia& in, mut GLT::animation::pose& p, f32 dt);
+
+    // How far bone track `track` goes over the ground from `from` to `to` (seconds of a clip `duration` long, around its end
+    // when `wrapped`), its parent resting at `above`
+    GLT::animation::root_motion root_moved(GLT::animation::bone_track& track, std::math::mat4x3 above, f32 from, f32 to, f32 duration, bool wrapped);
+
+    // `now`, the root bone in a clip, put back over the ground to where and how it stood in its first frame `first`; its
+    // parent rests at `above`
+    std::math::transform root_locked(std::math::transform now, std::math::transform first, std::math::mat4x3 above);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

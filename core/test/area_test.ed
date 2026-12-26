@@ -1,0 +1,143 @@
+import std;
+import render::scene;
+import world::area;
+import world::space;
+
+
+
+// Areas without a window: how far they reach (a circle, an outline, a band), that alike ones are one and different ones give
+// way to the last changed, and that every change is a slow one. `edaxc test` in core runs it
+
+GLT::area::asked circle_at(std::ecs::entity e, f64 x, f32 radius, f32 value) {
+
+    mut GLT::area::asked a = GLT::area::asked{ .place = e, .seconds = 10.0 };
+    a.shape = GLT::area::shape{ .middle = std::math::vec2<f64>::make(x, 0.0), .radius = radius, .transition = 100.0, .reach = radius + 100.0 };
+    a.values[0] = value;
+    return a;
+}
+
+
+// The value at (x, 0) where 0 is without areas
+f32 value_at(GLT::area::field& f, f64 x) { return GLT::area::values_at(f, std::math::vec2<f64>::make(x, 0.0), default)[0]; }
+
+
+std::darray<GLT::area::asked> three(GLT::area::asked& a, GLT::area::asked& b, GLT::area::asked& c) {
+
+    return std::darray<GLT::area::asked>::from([a.clone(), b.clone(), c.clone()]);
+}
+
+
+std::exit_code main() {
+
+    mut std::ecs::world world = std::ecs::world::make();
+    world.register_component<GLT::render::transform>();
+    GLT::area::register_areas(mut world);
+    std::ecs::entity e1 = world.spawn(GLT::render::transform{ .local = std::math::mat4x3::identity(), .world = std::math::mat4x3::identity() });
+    std::ecs::entity e2 = world.spawn(GLT::render::transform{ .local = std::math::mat4x3::identity(), .world = std::math::mat4x3::identity() });
+    std::ecs::entity e3 = world.spawn(GLT::render::transform{ .local = std::math::mat4x3::identity(), .world = std::math::mat4x3::identity() });
+
+    // shapes: a circle, a band around it, the outline its points make
+    GLT::area::shape disc = GLT::area::shape_of(mut world, e1, GLT::area::edge{ .radius = 300.0, .transition = 100.0 });
+    run_time check (GLT::area::share_at(disc, std::math::vec2<f64>::make(299.0, 0.0)) == 1.0) else "all of it inside";
+    run_time check ((GLT::area::share_at(disc, std::math::vec2<f64>::make(0.0, 350.0)) - 0.5).abs() < 1.0e-4) else "half in the middle of the transition";
+    run_time check (GLT::area::share_at(disc, std::math::vec2<f64>::make(401.0, 0.0)) == 0.0) else "nothing outside";
+    GLT::area::shape ring = GLT::area::shape_of(mut world, e1, GLT::area::edge{ .radius = 300.0, .filled = false, .width = 50.0, .transition = 100.0 });
+    run_time check (GLT::area::share_at(ring, std::math::vec2<f64>::make(0.0, 0.0)) == 0.0 && GLT::area::share_at(ring, std::math::vec2<f64>::make(260.0, 0.0)) == 1.0 &&
+        GLT::area::share_at(ring, std::math::vec2<f64>::make(400.0, 0.0)) > 0.4) else "a band has a hole";
+    GLT::area::shape without = GLT::area::shape_of(mut world, e1, GLT::area::edge{ .form = GLT::area::form::outline, .radius = 300.0 });
+    run_time check (without.corners.is_empty() && without.radius == 300.0) else "no points: a circle";
+    GLT::area::add_points(mut world, e1, 300.0);
+    GLT::area::add_points(mut world, e1, 300.0);
+    GLT::area::shape line = GLT::area::shape_of(mut world, e1, GLT::area::edge{ .form = GLT::area::form::outline, .transition = 100.0 });
+    run_time check (line.corners.length() == 60 && line.reach < 420.0) else f"six points, once ({line.corners.length()} corners)";
+    std::array<std::math::vec2, 2> through = [std::math::vec2::make(300.0, 0.0), std::math::vec2::make(-150.0, 259.8)];
+    for (std::math::vec2& p : through) {
+        run_time check (GLT::area::distance_to(line, p.to<f64>()).abs() < 1.0) else "the line goes through its points";
+    }
+    run_time check (GLT::area::distance_to(line, std::math::vec2<f64>::make(10.0, 20.0)) < -240.0) else "inside of the line";
+    run_time check (GLT::area::distance_to(line, std::math::vec2<f64>::make(500.0, 0.0)) > 195.0) else "outside of it";
+
+    // three that say the same are one: nowhere more than the strongest of them
+    mut GLT::area::field f = default;
+    f.spans[0] = 1.0;
+    GLT::area::asked a = circle_at(e1, 0.0, 300.0, 1.0);
+    GLT::area::asked b = circle_at(e2, 400.0, 300.0, 1.0);
+    GLT::area::asked c = circle_at(e3, 200.0, 300.0, 0.95);
+    run_time check (GLT::area::follow(mut f, three(a, b, c), 0.0, false).is_empty()) else "what is there at the start is no change";
+    for (i32 x : 0..80) {
+        f64 at = cast<f64>(x) * 10.0 - 400.0;
+        f32 most = GLT::area::share_at(a.shape, std::math::vec2<f64>::make(at, 0.0)).max(GLT::area::share_at(b.shape, std::math::vec2<f64>::make(at, 0.0)));
+        run_time check (value_at(f, at) <= most.max(GLT::area::share_at(c.shape, std::math::vec2<f64>::make(at, 0.0))) + 1.0e-5) else f"no doubling at {at}";
+        run_time check (value_at(f, at) >= most * 0.95 - 1.0e-5) else f"as strong as the strongest at {at} ({value_at(f, at)} of {most})";
+    }
+
+    // one changes its mind: it counts from now on, slowly, and the others keep what is only theirs
+    mut GLT::area::asked other = circle_at(e1, 0.0, 300.0, 0.2);
+    std::darray<(std::ecs::entity, u64)> noted = GLT::area::follow(mut f, three(other, b, c), 0.0, false);
+    run_time check (noted.length() == 1 && noted[0].0 == e1 && noted[0].1 == 1) else "one was changed";
+    other.changed = 1;
+    mut f32 before = value_at(f, 100.0);
+    run_time check (before > 0.94) else f"nothing jumps ({before})";
+    for (u32 i : 0..100) {
+        GLT::area::follow(mut f, three(other, b, c), 0.1, false);
+        f32 now = value_at(f, 100.0);
+        run_time check (now <= before + 1.0e-5 && before - now < 0.05) else f"slowly down ({before} to {now})";
+        before = now;
+    }
+    GLT::area::follow(mut f, three(other, b, c), 0.1, false);
+    run_time check ((before - 0.2).abs() < 1.0e-3 && f.layers.length() == 3) else f"the last one counts ({before})";
+    run_time check (value_at(f, 600.0) > 0.99) else "where it doesn't reach the others do";
+
+    // the lowest of two that differ changes: it comes up from under the other without a jump
+    mut GLT::area::field deep = default;
+    deep.spans[0] = 1.0;
+    mut GLT::area::asked low = circle_at(e1, 0.0, 300.0, 0.0);
+    low.changed = 1;
+    mut GLT::area::asked high = circle_at(e2, 0.0, 300.0, 0.5);
+    high.changed = 2;
+    mut GLT::area::asked away = circle_at(e3, 9000.0, 300.0, 0.0);
+    GLT::area::follow(mut deep, three(low, high, away), 0.0, false);
+    mut f32 last = value_at(deep, 0.0);
+    for (u32 i : 0..220) {
+        // (it goes on changing for the first half)
+        low.values[0] = 0.9 + 0.001 * cast::round<f32>(i.min(100));
+        GLT::area::follow(mut deep, three(low, high, away), 0.1, false);
+        f32 now = value_at(deep, 0.0);
+        run_time check ((now - last).abs() < 0.03 && deep.layers.length() <= 6) else f"from below ({last} to {now}, {deep.layers.length()} layers)";
+        last = now;
+    }
+    run_time check ((last - 1.0).abs() < 1.0e-3 && deep.layers.length() == 3) else f"and counts ({last}, {deep.layers.length()})";
+
+    // changed back halfway, and switched off: still nothing jumps
+    GLT::area::asked again = circle_at(e1, 0.0, 300.0, 1.0);
+    for (u32 i : 0..60) {
+        GLT::area::follow(mut f, three(if (i < 30) { again } else { other }, b, c), 0.1, false);
+        f32 now = value_at(f, 0.0);
+        run_time check ((now - before).abs() < 0.06) else f"there and back ({before} to {now})";
+        before = now;
+    }
+    mut GLT::area::asked off = other.clone();
+    off.on = false;
+    before = value_at(f, 0.0);
+    for (u32 i : 0..120) {
+        GLT::area::follow(mut f, three(off, b, c), 0.1, false);
+        f32 now = value_at(f, 0.0);
+        run_time check ((now - before).abs() < 0.06) else f"off ({before} to {now})";
+        before = now;
+    }
+    run_time check (before > 0.94 && f.layers.length() == 2) else f"what is under it is back ({before}, {f.layers.length()} layers)";
+
+    // saved and loaded: the same order
+    mut GLT::area::field loaded = default;
+    loaded.spans[0] = 1.0;
+    mut GLT::area::asked old = circle_at(e1, 0.0, 300.0, 0.0);
+    old.changed = 7;
+    mut GLT::area::asked newer = circle_at(e2, 0.0, 300.0, 1.0);
+    newer.changed = 9;
+    GLT::area::follow(mut loaded, three(newer, old, c), 0.0, false);
+    run_time check (value_at(loaded, 0.0) == 1.0) else "the last changed one is on top";
+    std::darray<(std::ecs::entity, u64)> next = GLT::area::follow(mut loaded, three(newer, circle_at(e1, 0.0, 300.0, 0.5), c), 1.0, false);
+    run_time check (next.length() == 1 && next[0].1 == 10) else "and counting goes on from there";
+    std::println("areas ok");
+    return std::exit_code::success;
+}

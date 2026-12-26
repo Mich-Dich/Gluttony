@@ -7,6 +7,8 @@ import almanac;
 import weather;
 import air;
 import fall;
+import places;
+import lightning;
 
 
 
@@ -174,11 +176,12 @@ namespace sky {
 
     // RESOURCES =======================================================================================================
 
-    // How the clouds are to be drawn (the plugin's game settings; medium without it)
+    // How the clouds and lightning are to be drawn (the plugin's game settings; medium without it)
     @std::ecs::resource
     struct clouds_wanted {
 
         sky::cloud_quality                          quality = sky::cloud_quality::medium;
+        f32                                         flashes = 1.0;          // how bright lightning is drawn (0: not at all)
     }
 
 
@@ -187,9 +190,14 @@ namespace sky {
     struct now {
 
         sky::almanac::heavens                       heavens = default;
-        sky::conditions                             weather = default;
+        sky::conditions                             weather = default;      // where the camera is
+        sky::conditions                             world_wide = default;   // and where no weather area is
+        sky::weather_places                         places = default;       // the areas with another one
+        std::math::vec3<f64>                        eye = default;          // the camera
         sky::air::haze                              haze = default;
         sky::falling                                fall = default;
+        sky::thunder                                thunder = default;
+        sky::wetness                                wet = default;
         f64                                         hours = 0.0;            // since the first day's start: the clock
         f32                                         ground = 0.0;           // m
         f32                                         sunlight = 0.0;         // before the air
@@ -198,7 +206,9 @@ namespace sky {
         f32                                         moon_size = 0.52;       // degrees
         f32                                         stars = 0.0;
         sky::cloud_quality                          clouds = sky::cloud_quality::medium;
+        f32                                         flashes = 1.0;          // how bright lightning is: less by night, when eyes are wide open
         std::math::vec3<f64>                        drift = default;        // m the wind has carried the clouds (y: how far their shapes rose through them)
+        std::math::vec2<f64>                        high_drift = default;   // m the wind up there has carried the high clouds
         std::math::vec3                             aloft = default;        // the way it carries them (0 in still air)
         // for sky::update: what it wrote last, to tell what somebody else changed
         f32                                         wrote_time = -1.0;
@@ -220,6 +230,9 @@ namespace sky {
     // the weather only when that is to be shown while editing. Without a sky::day the world gets its own surroundings back,
     // without a sky::weather its own wind
     void update(mut std::ecs::world& world, f32 seconds, bool running, bool edited);
+
+    // The weather of `world` at the world point `at`, its areas counted (clear's without a sky)
+    sky::conditions weather_at(std::ecs::world& world, std::math::vec3<f64> at);
 
     // The light of the sun or the moon at the camera, whichever is up (black: neither): from where, and rgb
     (std::math::vec3, std::math::vec3) light_of(sky::now& n);

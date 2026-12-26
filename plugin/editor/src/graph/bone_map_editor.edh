@@ -1,0 +1,50 @@
+import std;
+import app::state;
+import engine::game::services;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The bone map editor (.gbonemap): which bone of one skeleton is which of another, so that the animations of the one play on
+// the other. The two skeletons on top, below them every bone of the target with its partner (Guess works them out from the
+// names and the chains), the details of the picked one, and a preview: an animation of the source on the target, the
+// source's bones beside it.
+
+namespace GLT::editor {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    bool is_bone_map_path(std::str path);
+
+    // Opens the bone map at `file` (absolute; `path` content-relative) in a window of its own (one that is open shows itself)
+    void open_bone_map(mut GLT::editor::state& st, std::str file, std::str path);
+
+    bool bone_map_dirty(GLT::editor::bone_map_document& d);
+
+    bool save_bone_map(mut GLT::editor::state& st, usize at);
+
+    // Before a frame: undo and redo, and the skeletons it names loaded
+    void bone_map_requests(mut GLT::editor::bone_map_document& d, mut GLT::game::services& services);
+
+    // The panels of the active bone map (st.animations.active_map)
+    void bone_map_table(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+    void bone_map_preview(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+    void bone_map_details(mut std::ui::immediate::scope& w, mut GLT::editor::state& st);
+
+    // Keeps the preview's world of the open bone map `at` in step with it
+    void update_bone_map_world(mut std::ecs::world& world, mut GLT::editor::state& st, usize at, mut GLT::game::services& services);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

@@ -1,0 +1,92 @@
+// Water that drips from the edges of what is over dry ground ("sky:drip"): from eaves, bridges and railings while it rains and for a
+// while after. Each quad looks from a place of its own for an edge in the cover (what lies further down on one side than on the
+// other), and lets drops fall from there to what is under it. src/fall makes the entity
+
+material {
+    blend = translucent;
+    shading = lit;
+    two_sided = true;
+}
+
+parameters {
+    texture state = "sky:state"         { group = "Tables"; usage = linear; wrap = clamp; filter = nearest; }
+    texture cover = "sky:cover"         { group = "Tables"; usage = linear; wrap = clamp; filter = nearest; }
+    texture cover_far = "sky:cover_far" { group = "Tables"; usage = linear; wrap = clamp; filter = nearest; }
+    float   kind = 4                    { group = "Kind"; min = 4; max = 4; }
+    float   drop_width = 0.009          { group = "Drops"; min = 0.001; max = 0.05; description = "How wide a drop is (m)"; }
+    float   opacity = 0.85              { group = "Drops"; min = 0; max = 1; }
+}
+
+const float SIDE = 32.0;                        // the quads' places repeat after so many meters
+const float FINEST = 0.0008;                    // about the angle a pixel covers
+
+float cover_at(vec2 uv) {
+    return sample_texture_level(params.cover, uv, 0.0).x;
+}
+
+void vertex(inout vertex_data v) {
+    vec4 own = v.color;
+    vec2 corner = v.uv;
+    v.world_position = vec3(0.0, -1e5, 0.0);    // (every corner at one point: nothing to draw)
+    v.color = vec4(0.0);
+    float amount = state_of(20).w;
+    if (own.w >= amount) {
+        return;
+    }
+    // from a place of the world on, over some three meters one way: the first edge with a drop beyond it
+    vec4 across = state_of(14);
+    vec4 down = state_of(15);
+    vec4 along = state_of(16);
+    float width = 1.0 / length(across.xyz);
+    vec2 at = mod(own.xy * SIDE - v.camera_world.xz, SIDE) - 0.5 * SIDE;
+    vec2 uv = cover_place(14, vec3(at.x, 0.0, at.y)).xy;
+    float turn = own.z * 6.2831853;
+    vec2 step_uv = vec2(cos(turn), sin(turn)) * 0.16 / width;
+    float here = cover_at(uv);
+    float edge = -1.0;
+    float beyond = 0.0;
+    for (int i = 0; i < 20; i++) {
+        uv += step_uv;
+        float next = cover_at(uv);
+        if (next - here > 0.7) {
+            edge = here;
+            beyond = next;
+            break;
+        }
+        here = next;
+    }
+    if (edge < 0.0 || any(lessThan(uv, vec2(0.01))) || any(greaterThan(uv, vec2(0.99)))) {
+        return;
+    }
+    // where that is (the cover's axes stand square on each other)
+    vec3 p = across.xyz * width * ((uv.x - across.w) * width) + down.xyz * width * ((uv.y - down.w) * width) + along.xyz * (edge - along.w);
+
+    // it gathers, then it falls
+    float period = mix(2.6, 0.5, amount) * (0.6 + 0.8 * own.x);
+    float falls = fract(v.time / period + own.y * 13.0) * period - period * 0.35;
+    float reach = (beyond - edge) * abs(along.y);
+    float fallen = 4.905 * falls * falls;
+    if (falls > 0.0 && fallen > reach) {
+        return;
+    }
+    float away = length(p);
+    float hangs = falls <= 0.0 ? smoothstep(-0.35 * period, 0.0, falls) : 1.0;
+    p.y -= falls > 0.0 ? fallen : 0.0;
+    float wide = max(params.drop_width * (0.5 + 0.5 * hangs), away * FINEST);
+    float tall = max(wide, falls > 0.0 ? 9.81 * falls * 0.022 : wide);
+    vec3 to_camera = -p / max(away, 1e-3);
+    vec3 side = cross(vec3(0.0, 1.0, 0.0), to_camera);
+    side /= max(length(side), 1e-3);
+    v.world_position = p + side * (corner.x - 0.5) * wide + vec3(0.0, 1.0, 0.0) * (corner.y - 0.5) * tall;
+    v.world_normal = normalize(to_camera + vec3(0.0, 0.9, 0.0));
+    v.color = vec4(own.xyz, hangs * params.drop_width / wide * (1.0 - smoothstep(12.0, 16.0, away)));
+}
+
+void surface(surface_input i, inout surface_output o) {
+    vec2 at = i.uv * 2.0 - 1.0;
+    o.base_color = vec3(0.85, 0.88, 0.92);
+    o.roughness = 1.0;
+    o.specular = 0.0;
+    o.translucency = 0.5;
+    o.opacity = (1.0 - at.x * at.x) * smoothstep(1.0, 0.5, abs(at.y)) * i.color.a * params.opacity;
+}

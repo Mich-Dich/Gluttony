@@ -1,0 +1,108 @@
+import std;
+import engine::render::scene;
+import engine::wind::wind;
+import engine::world::area;
+import engine::world::space;
+import weather;
+
+
+
+namespace sky {
+
+    // CONSTANTS =======================================================================================================
+
+    private compile_time std::static_str edges_layer = "sky areas";
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Everything somebody changed in an area, put in order: a preset picked sets the values, others make it custom
+    private void settle_areas(mut std::ecs::world& world, mut sky::weather_places& p, std::darray<std::ecs::entity>& list) {
+
+        mut std::darray<(std::ecs::entity, sky::weather_preset)> now = default;
+        for (std::ecs::entity e : list) {
+            mut sky::weather_preset before = sky::weather_preset::custom;
+            for ((std::ecs::entity, sky::weather_preset)& known : p.presets) {
+                if (known.0 == e) { before = known.1; }
+            }
+            sky::weather_area asked = world.get<sky::weather_area>(e);
+            sky::weather_area a = sky::settled(asked, before);
+            if (a.preset != asked.preset || sky::conditions_of(a) != sky::conditions_of(asked)) { world.get_mut<sky::weather_area>(e) = a; }
+            now.push((e, a.preset));
+        }
+        p.presets = move now;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void follow_areas(mut std::ecs::world& world, mut sky::weather_places& p, f32 seconds, bool edited, bool still) {
+
+        mut std::darray<std::ecs::entity> list = default;
+        world.each([mut &list](std::ecs::entity e, sky::weather_area& a) { list.push(e); });
+        if (list.is_empty() && p.areas.layers.is_empty()) {
+            p.areas.begun = true;
+            sky::leave_areas(mut world);
+            return;
+        }
+        sky::settle_areas(mut world, mut p, list);
+        p.areas.spans = sky::value_spans();
+        mut std::darray<GLT::area::asked> asks = default;
+        for (std::ecs::entity e : list) {
+            sky::weather_area a = world.get<sky::weather_area>(e);
+            if (edited && a.edge.form == GLT::area::form::outline) { GLT::area::add_points(mut world, e, a.edge.radius); }
+            asks.push(GLT::area::asked{
+                .place = e,
+                .shape = GLT::area::shape_of(mut world, e, a.edge),
+                .values = sky::as_values(sky::conditions_of(a)),
+                .seconds = if (edited) { a.blend.min(1.0) } else { a.blend },
+                .on = a.active,
+                .changed = a.changed
+            });
+        }
+        for ((std::ecs::entity, u64) noted : GLT::area::follow(mut p.areas, move asks, seconds, still)) {
+            world.get_mut<sky::weather_area>(noted.0).changed = noted.1;
+        }
+        if (p.areas.layers.is_empty()) { sky::leave_areas(mut world); }
+        else { world.set_resource(GLT::wind::by_place{ .areas = p.areas.clone(), .speed = sky::wind_value, .gustiness = sky::gust_value }); }
+    }
+
+
+    void leave_areas(mut std::ecs::world& world) {
+
+        if (world.has_resource<GLT::wind::by_place>()) { world.take_resource<GLT::wind::by_place>(); }
+    }
+
+
+    void draw_edges(mut std::ecs::world& world, bool edited) {
+
+        mut std::darray<GLT::render::debug_batch> batches = default;
+        if (edited) {
+            mut std::darray<std::ecs::entity> list = default;
+            world.each([mut &list](std::ecs::entity e, sky::weather_area& a) { if (a.show_edge) { list.push(e); } });
+            if (!list.is_empty()) {
+                mut GLT::render::debug_batch lines = GLT::render::debug_batch{ .on_top = true };
+                for (std::ecs::entity e : list) {
+                    sky::weather_area a = world.get<sky::weather_area>(e);
+                    f64 height = match (world.find<GLT::render::transform>(e)) {
+                        std::some(t) => GLT::world::frame_of(world, e).to_world(t.world.c3).at.y,
+                        std::none => 0.0,
+                    };
+                    std::math::vec4 color = if (a.active) { std::math::vec4::make(0.45, 0.75, 1.0, 0.95) } else { std::math::vec4::make(0.6, 0.6, 0.6, 0.6) };
+                    GLT::area::draw(mut lines, GLT::area::shape_of(mut world, e, a.edge), cast::round<f32>(height), color);
+                }
+                batches.push(move lines);
+            }
+        }
+        if (batches.is_empty()) {
+            // (nothing to draw: the layer is only touched when it has something)
+            mut bool drawn = false;
+            if (world.has_resource<GLT::render::debug_draw>()) {
+                for (GLT::render::debug_layer& l : world.resource<GLT::render::debug_draw>().layers) {
+                    if (l.name.as_str() == sky::edges_layer && !l.batches.is_empty()) { drawn = true; }
+                }
+            }
+            if (!drawn) { return; }
+        }
+        GLT::render::set_debug_layer(mut world, sky::edges_layer, move batches);
+    }
+
+}

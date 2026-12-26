@@ -377,7 +377,7 @@ namespace GLT::world {
     // with each region's matrix, then cheap per entity
     class view_space {
 
-        // The eye at the active camera with the lowest order (the world's origin without one)
+        // The eye at the camera the world's view shows (render::view_camera; the world's origin without one)
         static GLT::world::view_space of_camera(mut std::ecs::world& world);
 
         static GLT::world::view_space at(std::ecs::world& world, GLT::world::world_point eye);

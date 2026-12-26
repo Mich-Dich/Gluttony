@@ -70,13 +70,14 @@ namespace GLT::animation {
     struct animation_asset {
 
         std::darray<GLT::animation::animation_clip> clips = default;
+        std::string                                 skeleton = default;     // the one they were made for (.gskel, content path; "": not known)
 
         // The clip `name`, none without it
         std::option<usize> find(std::str name);
     }
 
 
-    // Reads and writes .ganim files (the registry's handler of glt.animation): the chunk "clips"
+    // Reads and writes .ganim files (the registry's handler of glt.animation): the chunks "clips" and "skeleton"
     struct animation_handler {
 
         std::result<GLT::animation::animation_asset, std::asset::failure> load(mut std::asset::reader& in,

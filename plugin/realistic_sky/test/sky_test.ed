@@ -2,11 +2,13 @@
 import std;
 import engine::render::scene;
 import engine::wind::wind;
+import engine::world::area;
 import almanac;
 import weather;
 import air;
 import sky;
 import fall;
+import lightning;
 
 
 
@@ -238,6 +240,130 @@ u32 shown_of(mut std::ecs::world& world, u32 kind) {
 }
 
 
+// A pass of a running game's sky and wind
+void pass(mut std::ecs::world& world, f32 seconds) {
+
+    world.update();
+    sky::update(mut world, seconds, true, false);
+    GLT::wind::update(mut world, 0.0);
+}
+
+
+// Two components on entities of their own, a storm and what the test makes of it, in a fair world: where each weather is, that a
+// change takes its time and the last one counts, and the storm's own wind
+void weather_areas() {
+
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::render::register_components(mut world);
+    GLT::wind::register_wind(mut world);
+    sky::register_sky(mut world);
+    world.spawn(sky::day{}, sky::with_preset(sky::weather{ .blend = 0.0 }, sky::weather_preset::fair));
+    std::ecs::entity eye = world.spawn(GLT::render::camera{}, GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(0.0, 2.0, 0.0)) });
+    std::ecs::entity storm = world.spawn(sky::weather_area{ .edge = GLT::area::edge{ .radius = 1000.0, .transition = 500.0 }, .blend = 10.0 },
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(5000.0, 0.0, 0.0)) });
+    pass(mut world, 1.0);
+    std::math::vec3<f64> middle = std::math::vec3<f64>::make(5000.0, 10.0, 0.0);
+    std::math::vec3<f64> edge = std::math::vec3<f64>::make(6250.0, 10.0, 0.0);
+    sky::conditions there = sky::weather_at(world, middle);
+    run_time check (near(there.rain, 35.0, 0.01) && near(there.cloud_top, 10000.0, 1.0) && near(there.visibility, 2500.0, 1.0)) else f"a storm there ({there.rain} mm/h)";
+    run_time check (near(world.resource<sky::now>().weather.rain, 0.0, 0.001) && near(sky::weather_at(world, std::math::vec3<f64>::zero()).cover, 0.35, 0.001)) else "fair where the camera is";
+    sky::conditions half = sky::weather_at(world, edge);
+    run_time check (near(half.cover, 0.675, 0.01) && half.rain > 0.5 && half.rain < 10.0 && half.cloud_top > 6000.0) else f"in between at its edge ({half.cover}, {half.rain}, {half.cloud_top})";
+    run_time check (near(GLT::wind::prevailing_at(world, middle).x / std::math::length(GLT::wind::prevailing_at(world, middle)) * 22.0, GLT::wind::prevailing_at(world, middle).x, 0.05)) else "its wind";
+    run_time check (near(std::math::length(GLT::wind::prevailing(world, 10.0)), 6.0, 0.01)) else "not the world's";
+
+    // into it: the rain falls, the light goes
+    world.get_mut<GLT::render::transform>(eye).world = std::math::mat4x3::translation(std::math::vec3::make(5000.0, 2.0, 0.0));
+    pass(mut world, 0.1);
+    run_time check (near(world.resource<sky::now>().fall.rain, 35.0, 0.01) && near(world.resource<GLT::render::forced_environment>().surroundings.fog_density, 3.912 / 2500.0, 1.0e-5)) else "in the storm it rains, and one sees as far as one does there";
+
+    // a second area over it says something else: it was made last, so it counts, but slowly
+    std::ecs::entity calm = world.spawn(sky::weather_area{ .preset = sky::weather_preset::fog, .edge = GLT::area::edge{ .radius = 300.0, .transition = 100.0 }, .blend = 10.0 },
+        GLT::render::transform{ .world = std::math::mat4x3::translation(std::math::vec3::make(5000.0, 0.0, 0.0)) });
+    pass(mut world, 0.1);
+    run_time check (world.get<sky::weather_area>(calm).visibility == 120.0 && world.get<sky::weather_area>(calm).changed == 1) else "its preset sets its values";
+    run_time check (sky::weather_at(world, middle).rain > 33.0) else "not at once";
+    for (u32 i : 0..110) { pass(mut world, 0.1); }
+    run_time check (sky::weather_at(world, middle).rain < 0.001 && near(sky::weather_at(world, middle).visibility, 120.0, 0.1)) else "fog in the storm's eye";
+    run_time check (near(sky::weather_at(world, std::math::vec3<f64>::make(5600.0, 10.0, 0.0)).rain, 35.0, 0.01)) else "and the storm around it";
+    // the storm is changed: now it is the last; a value nobody's preset has makes it custom
+    world.get_mut<sky::weather_area>(storm).rain = 50.0;
+    for (u32 i : 0..110) { pass(mut world, 0.1); }
+    run_time check (near(sky::weather_at(world, middle).rain, 50.0, 0.01) && world.get<sky::weather_area>(storm).preset == sky::weather_preset::custom) else "the last change counts";
+    // moving one is no change
+    world.get_mut<GLT::render::transform>(calm).world = std::math::mat4x3::translation(std::math::vec3::make(5010.0, 0.0, 0.0));
+    for (u32 i : 0..110) { pass(mut world, 0.1); }
+    run_time check (near(sky::weather_at(world, middle).rain, 50.0, 0.01)) else "a moved area stays under the other";
+    // gone, everything is as it was
+    world.destroy(storm);
+    world.get_mut<sky::weather_area>(calm).active = false;
+    for (u32 i : 0..110) { pass(mut world, 0.1); }
+    run_time check (near(sky::weather_at(world, middle).cover, 0.35, 0.001) && !world.has_resource<GLT::wind::by_place>()) else "fair everywhere again";
+}
+
+
+// Lightning: as often as the weather says, around the camera in the world's weather and only inside an area with its own; a flash
+// is over within a second or two, and none come while the weather stands still
+void lightning() {
+
+    mut sky::thunder t = default;
+    mut GLT::area::field none = default;
+    for (u32 i : 0..36000) { sky::thunder_on(mut t, 12.0, 500.0, none, std::math::vec3<f64>::make(1000.0, 2.0, 0.0), 0.0, 1.0 / 60.0); }
+    run_time check (t.number > 80 && t.number < 160) else f"some 120 in ten minutes ({t.number})";
+    for (sky::flash& f : t.flashes) { run_time check (std::math::length(f.from - std::math::vec3<f64>::make(1000.0, 2.0, 0.0)) < 9500.0) else "around the camera"; }
+    // an area far away: all of them in it, and a light on the world while one is bright
+    mut GLT::area::field areas = default;
+    mut GLT::area::layer storm = GLT::area::layer{ .shape = GLT::area::shape{ .middle = std::math::vec2<f64>::make(20000.0, 0.0), .radius = 900.0, .transition = 300.0, .reach = 1200.0 },
+        .values = sky::as_values(sky::conditions_of(sky::weather_preset::storm)) };
+    storm.values[11] = 60.0;
+    areas.layers.push(move storm);
+    t = default;
+    mut u32 seen = 0;
+    mut f32 brightest = 0.0;
+    for (u32 i : 0..6000) {
+        sky::thunder_on(mut t, 0.0, 500.0, areas, std::math::vec3<f64>::zero(), 0.0, 1.0 / 60.0);
+        for (sky::flash& f : t.flashes) {
+            run_time check (std::math::length(std::math::vec2<f64>::make(f.from.x - 20000.0, f.from.z)) < 1200.0 && f.from.y == 750.0) else "in the storm";
+            run_time check (f.age < 2.0 && sky::brightness_of(f) < 1.8) else "short";
+            brightest = brightest.max(sky::brightness_of(f));
+        }
+        if (!t.flashes.is_empty()) { seen += 1; }
+    }
+    run_time check (t.number > 60 && brightest > 0.5 && seen > 1500 && seen < 5900) else f"flashes with darkness between them ({t.number}, {brightest}, {seen})";
+    u32 before = t.number;
+    for (u32 i : 0..6000) { sky::thunder_on(mut t, 60.0, 500.0, areas, std::math::vec3<f64>::zero(), 0.0, 0.0); }
+    run_time check (t.number == before) else "none while time stands still";
+}
+
+
+// How wet the world gets: within half a minute of rain, puddles later; it dries over minutes, puddles last; somewhere else is as
+// wet as the weather there makes it
+void what_rain_leaves() {
+
+    std::math::vec3<f64> here = std::math::vec3<f64>::zero();
+    sky::conditions rain = sky::conditions_of(sky::weather_preset::rain);
+    sky::conditions fair = sky::conditions_of(sky::weather_preset::fair);
+    mut sky::wetness w = default;
+    sky::wet_on(mut w, fair, here, 1.0, false);
+    run_time check (w.film == 0.0 && w.puddles == 0.0) else "a fair day is dry";
+    for (u32 i : 0..600) { sky::wet_on(mut w, rain, here, 1.0 / 60.0, false); }
+    run_time check (w.film > 0.4 && w.film < 0.7 && w.puddles < 0.15) else f"ten seconds of rain ({w.film}, {w.puddles})";
+    for (u32 i : 0..12000) { sky::wet_on(mut w, rain, here, 1.0 / 60.0, false); }
+    run_time check (w.film == 1.0 && w.puddles > 0.65) else f"three minutes ({w.film}, {w.puddles})";
+    run_time check (sky::drips_of(w, sky::falling{ .rain = 6.0 }) > 0.8) else "it runs off the roofs";
+    for (u32 i : 0..7200) { sky::wet_on(mut w, fair, here, 1.0 / 60.0, false); }
+    run_time check (w.film > 0.0 && w.film < 0.9 && w.puddles > 0.2) else f"two minutes after it is drying ({w.film}, {w.puddles})";
+    for (u32 i : 0..72000) { sky::wet_on(mut w, fair, here, 1.0 / 60.0, false); }
+    run_time check (w.film == 0.0 && w.puddles == 0.0) else "and dry in the end";
+    sky::wet_on(mut w, rain, std::math::vec3<f64>::make(5000.0, 0.0, 0.0), 1.0 / 60.0, false);
+    run_time check (w.film == 1.0 && w.puddles > 0.65) else "where it rains it has rained";
+    mut sky::conditions snow = sky::conditions_of(sky::weather_preset::snow);
+    w = default;
+    sky::wet_on(mut w, snow, here, 1.0, false);
+    run_time check (w.film == 0.0) else "snow in the frost wets nothing";
+}
+
+
 void what_falls() {
 
     // upright without a wind, leaning with it, never flatter than 60 degrees; heavier rain falls faster
@@ -273,10 +399,13 @@ void what_falls() {
     run_time check (shown_of(mut world, 0) == 0 && shown_of(mut world, 1) == 0) else "nothing falls from a clear sky";
     mut u32 ready = 0;
     world.each([mut &ready](std::ecs::entity e, sky::fall_shown& s) { ready += 1; });
-    run_time check (ready == 4) else "but what would show it is there, so that its shaders are";
+    run_time check (ready == 5) else "but what would show it is there, so that its shaders are";
     world.get_mut<sky::weather>(other) = sky::with_preset(world.get<sky::weather>(other), sky::weather_preset::rain);
     for (u32 i : 0..3) { sky::update(mut world, 0.1, true, false); }
     run_time check (shown_of(mut world, 0) == 1 && shown_of(mut world, 1) == 0 && shown_of(mut world, 2) == 1 && shown_of(mut world, 3) == 1) else "rain";
+    mut u32 bolts = 0;
+    world.each([mut &bolts](std::ecs::entity e, sky::flash_shown& s) { bolts += 1; });
+    run_time check (bolts == 2) else "the bolts are ready too";
     run_time check (GLT::render::environment_now(mut world).expect("the sky's").rain == 6.0) else "and the water hears of it";
     world.each([](std::ecs::entity e, sky::fall_shown& s, GLT::render::transform& t) {
         run_time check (t.world.c3 == std::math::vec3::make(5.0, 2.0, 7.0)) else "at the camera";
@@ -334,6 +463,9 @@ i32 main() {
     the_weather();
     the_air();
     a_world();
+    weather_areas();
+    lightning();
+    what_rain_leaves();
     what_falls();
     std::println("sky: ok");
     return 0;

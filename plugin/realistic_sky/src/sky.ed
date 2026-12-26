@@ -3,11 +3,14 @@ import std;
 import engine::inspect::marks;
 import engine::render::scene;
 import engine::wind::wind;
+import engine::world::area;
 import engine::world::space;
 import almanac;
 import weather;
 import air;
 import fall;
+import places;
+import lightning;
 
 
 
@@ -100,7 +103,17 @@ namespace sky {
 
         world.register_component<sky::day>();
         world.register_component<sky::weather>();
+        world.register_component<sky::weather_area>();
         world.register_component<sky::fall_shown>();
+        world.register_component<sky::flash_shown>();
+    }
+
+
+    sky::conditions weather_at(std::ecs::world& world, std::math::vec3<f64> at) {
+
+        if (!world.has_resource<sky::now>()) { return sky::conditions_of(sky::weather_preset::clear); }
+        sky::now& n = world.resource<sky::now>();
+        return sky::weather_in(n.places.areas, std::math::vec2<f64>::make(at.x, at.z), n.world_wide);
     }
 
 
@@ -124,7 +137,9 @@ namespace sky {
                 mut sky::now n = move known;
                 sky::release_wind(mut world, mut n);
                 sky::release_surroundings(mut world, mut n);
-                sky::show_fall(mut world, sky::falling{}, false);
+                sky::leave_areas(mut world);
+                sky::show_fall(mut world, sky::falling{}, false, 0.0);
+                sky::show_lightning(mut world, sky::thunder{}, 0.0, false);
             },
             std::none => {},
         }
@@ -174,6 +189,8 @@ namespace sky {
         n.moonlight = n.sunlight * sky::moon_share * s.moonlight.max(0.0) * n.heavens.moon_lit;
         n.stars = s.stars.max(0.0);
         n.clouds = if (world.has_resource<sky::clouds_wanted>()) { world.resource<sky::clouds_wanted>().quality } else { sky::cloud_quality::medium };
+        n.flashes = if (world.has_resource<sky::clouds_wanted>()) { world.resource<sky::clouds_wanted>().flashes.clamp(0.0, 1.0) } else { 1.0 };
+        n.flashes *= std::math::lerp(0.1, 0.7, std::math::smoothstep(-0.12, 0.25, n.heavens.to_sun.y));
 
         // the weather, and its wind (while editing it may be kept out of the Scene: then the world is as without one)
         std::option<std::ecs::entity> with_weather = match (sky::weather_of(mut world)) {
@@ -190,11 +207,11 @@ namespace sky {
                 if (w.paused) { moves = 0.0; }
                 f32 over = if (w.paused) { 0.0 } else if (running) { w.blend } else { w.blend.min(1.0) };
                 sky::advance(mut n.blend, sky::conditions_of(w), over, moves);
-                n.weather = n.blend.now;
+                n.world_wide = n.blend.now;
                 if (w.makes_wind) {
                     mut GLT::wind::settings wind = GLT::wind::settings_now(mut world);
-                    wind.speed = n.weather.wind;
-                    wind.gustiness = n.weather.gustiness;
+                    wind.speed = n.world_wide.wind;
+                    wind.gustiness = n.world_wide.gustiness;
                     wind.direction = w.wind_direction;
                     world.set_resource(GLT::wind::forced{ .wind = wind });
                     n.made_wind = true;
@@ -203,16 +220,32 @@ namespace sky {
                 }
             },
             std::none => {
-                n.weather = sky::conditions_of(sky::weather_preset::clear);
+                n.world_wide = sky::conditions_of(sky::weather_preset::clear);
                 n.blend = default;
                 sky::release_wind(mut world, mut n);
             },
         }
+        // the areas with another weather, and what it is where the camera is
+        bool shown_areas = !edited || with_weather.is_some() || sky::weather_of(mut world).is_none();
+        if (shown_areas) { sky::follow_areas(mut world, mut n.places, cast::round<f32>(moves), edited, moves == 0.0 && seconds > 0.0); }
+        else {
+            n.places = default;
+            sky::leave_areas(mut world);
+        }
+        if (GLT::render::view_camera(mut world) is std::some(camera)) {
+            if (world.find<GLT::render::transform>(camera) is std::some(t)) { n.eye = GLT::world::frame_of(world, camera).to_world(t.world.c3).at; }
+        }
+        n.weather = sky::weather_in(n.places.areas, std::math::vec2<f64>::make(n.eye.x, n.eye.z), n.world_wide);
         n.haze = sky::air::haze_of(n.weather);
         // the clouds go with the wind at their middle, their shapes change as they rise through them
-        std::math::vec3 aloft = GLT::wind::prevailing(world, cast<f64>(s.ground + 0.5 * (n.weather.cloud_base + n.weather.cloud_top)));
+        std::math::vec3 aloft = GLT::wind::prevailing(world, cast<f64>(s.ground + 0.5 * (n.world_wide.cloud_base + n.world_wide.cloud_top)));
         n.drift += std::math::vec3<f64>::make(cast<f64>(aloft.x), 0.6, cast<f64>(aloft.z)) * moves;
         n.aloft = std::math::normalize_or_zero(aloft);
+        // (nine kilometers up it blows harder)
+        n.high_drift += std::math::vec2<f64>::make(cast<f64>(aloft.x), cast<f64>(aloft.z)) * (moves * 1.6);
+
+        // (while editing it flashes too, as the rain falls)
+        sky::thunder_on(mut n.thunder, n.world_wide.lightning, n.world_wide.cloud_base, n.places.areas, n.eye, n.ground, moves);
 
         if (s.turns_light) {
             (std::math::vec3 to_light, std::math::vec3 light) = sky::light_of(n);
@@ -238,15 +271,22 @@ namespace sky {
             around.fog_falloff = 1.0 / n.weather.haze_height;
             around.fog_start = 0.0;
             around.fog_scattering = 0.0;
-            around.fog_sky = 1.0;
+            // (a flash lights the haze up)
+            f32 lit = (sky::flash_at(n.thunder, n.eye) * 0.35).min(0.35) * n.flashes.min(1.0).max(if (n.flashes > 0.0) { 0.3 } else { 0.0 });
+            around.fog_sky = 1.0 - lit;
+            around.fog_color = std::math::vec3::make(0.8, 0.9, 1.1) * n.flashes;
             around.rain = if (moves > 0.0 || seconds == 0.0) { n.weather.rain } else { 0.0 };     // (no rings under rain that hangs still)
             world.set_resource(GLT::render::forced_environment{ .surroundings = move around });
             n.made_surroundings = true;
         } else {
             sky::release_surroundings(mut world, mut n);
         }
-        sky::fall_on(mut n.fall, n.weather, GLT::wind::prevailing(world, cast<f64>(s.ground) + 10.0), moves);
-        sky::show_fall(mut world, n.fall, sky::weather_of(mut world).is_some());
+        sky::fall_on(mut n.fall, n.weather, GLT::wind::prevailing_at(world, std::math::vec3<f64>::make(n.eye.x, cast<f64>(s.ground) + 10.0, n.eye.z)), moves);
+        sky::wet_on(mut n.wet, n.weather, n.eye, moves, edited);
+        sky::show_fall(mut world, n.fall, sky::weather_of(mut world).is_some() || !n.places.areas.layers.is_empty(),
+            sky::drips_of(n.wet, n.fall));
+        // (as the rain: there before the first flash, so that its shaders are)
+        sky::show_lightning(mut world, n.thunder, n.flashes, n.flashes > 0.0 && (sky::weather_of(mut world).is_some() || !n.places.areas.known.is_empty()));
         world.set_resource(move n);
     }
 

@@ -64,6 +64,7 @@ const uint MASK_REFRACTS = 2u;          // the structures' instance mask of what
 const uint MASK_BLENDED = 4u;           // and of what is blended over the image (translucent, additive, particles; only this bit)
 const uint MASK_LOOKED_UP = 0x7fu;      // what a ray that asks for the surface it meets sees: all but the instances whose material isn't in the
                                         // pipeline yet, which only throw shadows (bit 0x80 alone)
+const uint INSTANCE_ADDITIVE = 1024u;   // blended, and it only adds its light: none is taken from what is behind it
 const uint HIT_BACK_FACE = 512u;        // payload only: the ray hit the mesh's back (it leaves the inside)
 
 // Each triangle's light of an emitting part: rgb what it sends out, a 1 where the lights sample it
@@ -213,7 +214,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer fr
     float roulette;             // bounces before Russian roulette
     particle_list particles;    // this frame's (procedural geometry of the particles' instance)
     vec4 eye_motion;            // xyz how far the camera moved since last frame
-    vec4 camera_absorption;     // rgb: what the medium the camera is in (water) takes per metre
+    vec4 camera_absorption;     // rgb: what the medium the camera is in (water) takes per metre; w: what the nearest body of water takes at least of any colour
     vec4 camera_scattering;     // rgb: and sends off in other directions
     vec4 fog_color;             // the environment's fog: rgb its own light, w its density at its height (0: none)
     vec4 fog;                   // its height relative to the camera, how fast it thins above it (per metre), where it
@@ -246,6 +247,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer fr
     lighting_list lighting;     // a lighting texel per pixel of the host's image
     uint lighting_width;        // its pixels across
     float water_level;          // the nearest body of water's level relative to the camera (far below without one)
+    wet_world wet;              // what rain leaves on surfaces (the contract's make_wet)
 };
 
 // What a radiance ray brings back: the surface it hit (t < 0: nothing, the sky) as its material decided

@@ -4,6 +4,7 @@ import engine::platform::window_types;
 import engine::render::scene;
 import engine::render::mesh_keeper;
 import engine::render::material;
+import engine::render::feature;
 import engine::render::feature_host;
 import engine::wind::wind;
 import engine::plugin_system::i_renderer;
@@ -69,6 +70,7 @@ namespace forward_plus {
 
     compile_time u32                                                has_skin = 16;                                         // joints and weights: skinned by the instance's matrices
 
+    compile_time u32                                                draw_moves = 4;                                        // it moves by itself (DRAW_MOVES)
     compile_time u32                                                draw_skinned = 2;                                      // gpu_instance.flags: `skin` holds its joints' matrices (DRAW_SKINNED)
 
     compile_time u64                                                texture_idle_frames = 240;                             // A texture not used by any draw for this many frames is freed
@@ -116,7 +118,7 @@ namespace forward_plus {
 
     // TYPES ===========================================================================================================
 
-    // The frame's data as the shaders read it (shader/common.glsl, frame_data): 2320 bytes, laid out as std430
+    // The frame's data as the shaders read it (shader/common.glsl, frame_data): 2480 bytes, laid out as std430
     @std::layout{ .no_implicit_padding = true }
     @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
     struct frame_globals {
@@ -179,6 +181,9 @@ namespace forward_plus {
         std::math::vec4                                             shade_across = default;     // where a point is in that shade's texture (GLT::render::sun_shade)
         std::math::vec4                                             shade_down = default;
         GLT::wind::shader_field                                     wind = default;             // the world's wind (the contract's wind_at)
+        GLT::render::wet_world                                      wet = default;              // what rain leaves on surfaces (the contract's make_wet)
+        std::math::vec4                                             beams = default;            // of the shade on the sun in the haze: how much, the light it lets through on average
+        std::math::vec4                                             viewer = std::math::vec4::make(0.0, 0.0, 0.0, 1.0);     // who looks: a camera or lamp at xyz (w 1), or the direction to the sun (w 0)
     }
 
 
@@ -663,6 +668,7 @@ namespace forward_plus {
             std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>>::make(std::darray<std::shared_ptr<GLT::render::material_instance>>{});
         // its skin this frame: three rows per joint, shared with GLT::animation::skeleton_pose.skin (none: not skinned)
         std::option<std::shared_ptr<std::darray<std::math::vec4>>>  skin = std::none;
+        bool                                                        moves = false;          // it moves by itself: no puddles on it
     }
 
 
@@ -907,6 +913,7 @@ namespace forward_plus {
         std::option<GLT::render::laid_views>                        laid = std::none;                   // what a feature lays over this frame's picture,
         bool                                                        waiting_features = false;           // it has passes for after the scene's depth
         std::option<GLT::render::shade_view>                        shade = std::none;                  // and its shade on the first directional light
+        std::option<GLT::render::surface_wetness>                   wet = std::none;                    // how wet the features make surfaces
         bool                                                        indirect_count = false;             // vkCmdDrawIndexedIndirectCount
         bool                                                        multi_draw = false;                 // several commands per indirect call
         // two-phase occlusion culling (with indirect counts): what was seen last frame is drawn first, a depth
@@ -933,8 +940,7 @@ namespace forward_plus {
         vk::pipeline_layout<GLT::platform::vulkan>                  debug_layout;
         std::darray<vk::pipeline<GLT::platform::vulkan>>            debug_tested = default;
         std::darray<vk::pipeline<GLT::platform::vulkan>>            debug_on_top = default;
-        std::hash_map<std::ecs::entity, forward_plus::gpu_mesh>     meshes =
-            std::hash_map<std::ecs::entity, forward_plus::gpu_mesh>::with_capacity(64);
+        GLT::render::shared_meshes<forward_plus::gpu_mesh>          meshes = GLT::render::shared_meshes<forward_plus::gpu_mesh>::make();
         // of the world shown before this one
         GLT::render::mesh_keeper<forward_plus::gpu_mesh>            kept = GLT::render::mesh_keeper<forward_plus::gpu_mesh>::make(10.0);
         std::darray<forward_plus::gpu_mesh>                         shapes = default;                   // the previews' sphere, cube and plane

@@ -232,6 +232,9 @@ namespace GLT {
         }
 
 
+        bool device_lost() { return device.is_lost(); }
+
+
         bool renderer_draws() {
 
             return match (target) {

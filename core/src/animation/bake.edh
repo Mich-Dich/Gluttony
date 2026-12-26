@@ -1,0 +1,52 @@
+import std;
+import animation::clip;
+import animation::graph;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// An animation made from an animation graph: the graph played on a skeleton and what it does written down as a clip. A
+// swim is a wave along a spine, a flap is two of them: as a clip it costs next to nothing to play, any graph can blend it,
+// and one graph can make the clips of fifteen fish, each with its own values. The animation graph editor does it with
+// "Bake" in its preview.
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // What to write down
+    struct bake_settings {
+
+        std::string                                 clip = std::string::from("move");
+        std::string                                 skeleton = default;     // content path (.gskel)
+        std::string                                 bone_map = default;     // for the graph's animations ("": none)
+        std::darray<std::graph::setting>            inputs = default;       // values for the graph's inputs, as an animation_graph has them
+        std::darray<std::string>                    fired = default;        // triggers fired as the clip begins
+        f32                                         before = 0.0;           // seconds played before the clip begins
+        f32                                         seconds = 1.0;          // how long it is
+        f32                                         rate = 30.0;            // looks a second; keys that say nothing new are left out
+        bool                                        looping = true;         // its last frame is its first (a graph that repeats after `seconds`)
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // `graph` played as `settings` say; why not when there is no skeleton, or nothing moves
+    std::result<GLT::animation::animation_clip, std::string> bake_clip(mut std::asset::registry& assets, std::thread_pool& workers,
+        GLT::animation::animation_graph_file& graph, GLT::animation::bake_settings& settings);
+
+    // Puts `clip` into the animation file at `path` (.ganim, content path): in place of its clip of that name, beside the
+    // others, or in a new file for `skeleton`
+    std::result<void, std::string> write_clip(mut std::asset::registry& assets, std::str path, std::str skeleton, GLT::animation::animation_clip clip);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

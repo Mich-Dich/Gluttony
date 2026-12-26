@@ -24,8 +24,8 @@ import render::mesh;
 // a piece is placed and copied like any geometry. take_hanging takes them out of a geometry: one piece per name and
 // place it hangs from, so copies of one piece in a loop or mirrored are pieces of their own
 //
-// Instances are copies of another procedural mesh asset that become entities of their own (boulders scattered on a
-// terrain, crates on a quay): primitives with the primitive text attribute "instance" (the asset's content path), their
+// Instances are copies of another asset, a static mesh or a procedural one, that become entities of their own (boulders
+// scattered on a terrain, crates on a quay): primitives with the primitive text attribute "instance" (the asset's content path), their
 // points carrying the copy's frame ("instance_at" where it is, "instance_x", "instance_y", "instance_z" its axes with
 // their sizes). instance_copies (procmesh::edits) makes them from a piece and points; transform and mirror move the frames
 // along. take_instances takes them out: one per asset and place, its frame as a turn, a place and a size per axis
@@ -78,7 +78,9 @@ namespace GLT::procmesh {
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // `g` as a mesh asset; what is wrong otherwise (no polygons, geometry out of step)
+    // `g` as a mesh asset, with its levels of detail when its polygons belong to more than one (procmesh::levels) and
+    // skinned when it has bones (procmesh::rig); what is
+    // wrong otherwise (no polygons, geometry out of step)
     std::result<GLT::render::mesh_asset, std::string> to_mesh(std::modeling::geometry& g);
 
 

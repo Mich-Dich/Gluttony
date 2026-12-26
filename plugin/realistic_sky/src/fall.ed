@@ -15,7 +15,7 @@ namespace sky {
     // CONSTANTS =======================================================================================================
 
     // The quads of each kind of fall_shown when it falls hardest
-    private compile_time std::array<u32, 4> shown_counts = [24000, 30000, 900, 5000];
+    private compile_time std::array<u32, 5> shown_counts = [24000, 30000, 900, 5000, 9000];
 
     // TYPES ===========================================================================================================
 
@@ -82,7 +82,7 @@ namespace sky {
         std::ecs::entity shown = match (found) {
             std::some(e) => e,
             std::none => {
-                std::array<std::static_str, 4> names = ["Rain", "Snow", "Rain far off", "Rain splashes"];
+                std::array<std::static_str, 5> names = ["Rain", "Snow", "Rain far off", "Rain splashes", "Drips"];
                 world.spawn(
                     GLT::render::transform{ .world = std::math::mat4x3::translation(eye) },
                     GLT::world::name{ .text = std::string::from(names[cast<usize>(kind)]) },
@@ -91,7 +91,7 @@ namespace sky {
                     GLT::prefab::backdrop{},
                     GLT::render::geometry{ .data = sky::drops_mesh(1) },
                     GLT::render::material{
-                        .asset = std::string::from(if (kind == 3) { sky::splash_name } else { sky::falling_name }),
+                        .asset = std::string::from(if (kind == 4) { sky::drip_name } else if (kind == 3) { sky::splash_name } else { sky::falling_name }),
                         .overrides = std::darray<GLT::render::parameter_override>::from([
                             GLT::render::parameter_override{ .name = std::string::from("kind"), .value = GLT::render::parameter_value::number(cast::round<f32>(kind)) }])
                     })
@@ -147,7 +147,41 @@ namespace sky {
     }
 
 
-    void show_fall(mut std::ecs::world& world, sky::falling& f, bool there) {
+    void wet_on(mut sky::wetness& wet, sky::conditions& w, std::math::vec3<f64> eye, f64 seconds, bool quick) {
+
+        // what this weather makes of the world in the long run
+        f32 rains = w.rain + w.snow * std::math::smoothstep(0.0, 3.0, w.temperature);
+        f32 mist = 0.35 * (1.0 - std::math::smoothstep(80.0, 400.0, w.visibility)) * if (w.temperature > 0.0) { 1.0 } else { 0.0 };
+        f32 film = if (rains > 0.05) { (0.6 + 0.1 * rains).min(1.0) } else { mist };
+        f32 puddles = ((rains - 0.3) / 8.0).clamp(0.0, 1.0);
+        // somewhere else: what it is there, over some hundred meters
+        f32 went = cast::round<f32>(std::math::length(eye - wet.at) / 250.0).min(1.0);
+        wet.at = eye;
+        if (!wet.known) {
+            wet = sky::wetness{ .film = film, .puddles = puddles, .known = true, .at = eye };
+            return;
+        }
+        f32 passed = cast::round<f32>(seconds.min(1.0)) * if (quick) { 20.0 } else { 1.0 };
+        f32 dries = (0.35 + 0.08 * w.wind) * (0.4 + w.temperature.max(0.0) / 25.0) * (1.4 - w.cover) / 90.0;
+        f32 film_step = if (film > wet.film) { (rains / 6.0).clamp(0.2, 3.0) / 18.0 } else { dries };
+        f32 puddle_step = if (puddles > wet.puddles) { (rains / 10.0).clamp(0.2, 3.0) / 60.0 } else { dries * 0.35 };
+        f32 film_reach = (film_step * passed + went).min(1.0);
+        f32 puddle_reach = (puddle_step * passed + went).min(1.0);
+        wet.film += (film - wet.film).clamp(-film_reach, film_reach);
+        wet.puddles += (puddles - wet.puddles).clamp(-puddle_reach, puddle_reach);
+        // (where a puddle stands it is wet)
+        wet.film = wet.film.max((wet.puddles * 1.5).min(0.6));
+    }
+
+
+    f32 drips_of(sky::wetness& wet, sky::falling& f) {
+
+        f32 runs = std::math::smoothstep(0.25, 0.8, wet.film) * if (f.rain >= sky::least_fall) { 1.0 } else { 0.45 };
+        return runs * (0.35 + 0.65 * wet.puddles);
+    }
+
+
+    void show_fall(mut std::ecs::world& world, sky::falling& f, bool there, f32 drips) {
 
         std::option<std::ecs::entity> camera = GLT::render::view_camera(mut world);
         std::math::vec3 eye = match (camera) {
@@ -162,6 +196,7 @@ namespace sky {
         sky::keep_shown(mut world, 1, there && seen, f.snow >= sky::least_fall, eye);
         sky::keep_shown(mut world, 2, there && seen, f.rain >= 1.0, eye);
         sky::keep_shown(mut world, 3, there && seen, f.rain >= sky::least_fall, eye);
+        sky::keep_shown(mut world, 4, there && seen, drips > 0.01, eye);
     }
 
 

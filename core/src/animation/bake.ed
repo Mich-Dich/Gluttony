@@ -1,0 +1,189 @@
+import std;
+import animation::skeleton;
+import animation::clip;
+import animation::pose;
+import animation::graph;
+import animation::animator;
+import animation::player;
+import procmesh::component;
+
+
+
+// IMPLEMENTATION ======================================================================================================
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // How far a key may be from the line between its neighbours to be left out: a part of a unit, the sine of half an angle
+    private compile_time f32 near_place = 0.0002;
+    private compile_time f32 near_turn = 0.0004;
+
+    // The name the graph is played under
+    private compile_time std::static_str baked_graph = "(baked)";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // Keeps the keys of `times` that `apart(first, last, middle)` says are needed: from each kept one the farthest key all
+    // others up to it lie near the line to
+    template<type F>
+    private std::darray<usize> needed_keys(usize count, F& apart) {
+
+        mut std::darray<usize> out = default;
+        if (count == 0) { return out; }
+        out.push(0);
+        mut usize from = 0;
+        while (from + 1 < count) {
+            mut usize to = from + 1;
+            while (to + 1 < count) {
+                mut bool far = false;
+                for (usize k : from + 1..to + 1) { if (apart(from, to + 1, k)) { far = true; } }
+                if (far) { break; }
+                to += 1;
+            }
+            out.push(to);
+            from = to;
+        }
+        return out;
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // How far `at` is from the turn half way (`share`) between `a` and `b`
+    private f32 turn_apart(std::math::quat a, std::math::quat b, f32 share, std::math::quat at) {
+
+        std::math::quat line = std::math::nlerp(a, b, share);
+        f32 same = (line.x * at.x + line.y * at.y + line.z * at.z + line.w * at.w).abs().min(1.0);
+        return (1.0 - same * same).max(0.0).sqrt();
+    }
+
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::result<GLT::animation::animation_clip, std::string> bake_clip(mut std::asset::registry& assets, std::thread_pool& workers,
+        GLT::animation::animation_graph_file& graph, GLT::animation::bake_settings& settings) {
+
+        if (settings.skeleton.is_empty()) { return std::error(std::string::from("there is no skeleton to play it on")); }
+        if (assets.load<GLT::animation::skeleton_asset>(settings.skeleton.as_str()).is_error()) {
+            return std::error(std::format(f"{settings.skeleton.as_str()} can't be read"));
+        }
+        if (!(settings.seconds > 0.0)) { return std::error(std::string::from("it would be 0 seconds long")); }
+
+        mut std::ecs::world world = std::ecs::world::make();
+        GLT::animation::register_player_components(mut world);
+        std::ecs::entity e = world.spawn(GLT::animation::skeleton::at(settings.skeleton.as_str()),
+            GLT::animation::animation_graph{ .graph = std::string::from(GLT::animation::baked_graph), .inputs = settings.inputs.clone(), .bone_map = settings.bone_map.clone() });
+        GLT::animation::show_graph(mut world, GLT::animation::baked_graph, std::some(graph.clone()));
+        std::array<std::asset::change, 0> nothing = [];
+        u32 looks = cast::saturate<u32>((settings.seconds * settings.rate.clamp(1.0, 240.0)).round()).max(1);
+        f32 step = settings.seconds / cast::round<f32>(looks);
+
+        // before it begins (the first pass only sets the graph up)
+        GLT::animation::sample_animations(mut world, mut assets, nothing.as_span(), workers, 0.0, true);
+        GLT::animation::play_animation_graphs(mut world, mut assets, nothing.as_span(), workers, 0.0, true);
+        std::darray<GLT::animation::graph_finding> wrong = GLT::animation::problems_of(world, e);
+        if (!wrong.is_empty()) { return std::error(std::format(f"part {wrong[0].part}, node {wrong[0].node}: {wrong[0].message.as_str()}")); }
+        u32 earlier = cast::saturate<u32>((settings.before.max(0.0) / step).round());
+        for (u32 i : 0..earlier) {
+            GLT::animation::sample_animations(mut world, mut assets, nothing.as_span(), workers, step, true);
+            GLT::animation::play_animation_graphs(mut world, mut assets, nothing.as_span(), workers, step, true);
+        }
+        for (std::string& name : settings.fired) { GLT::animation::fire_input(mut world, e, name.as_str()); }
+
+        mut std::darray<std::darray<std::math::transform>> frames = default;
+        for (u32 k : 0..looks + 1) {
+            if (k > 0) {
+                GLT::animation::sample_animations(mut world, mut assets, nothing.as_span(), workers, step, true);
+                GLT::animation::play_animation_graphs(mut world, mut assets, nothing.as_span(), workers, step, true);
+            }
+            if (world.find<GLT::animation::skeleton_pose>(e) is std::some(p)) { frames.push(p.pose.locals.clone()); }
+        }
+        std::shared_ptr<GLT::animation::skeleton_asset> skeleton = match (world.find<GLT::animation::skeleton_pose>(e)) {
+            std::some(p) => match (p.skeleton) {
+                std::some(s) => s.clone(),
+                std::none => return std::error(std::string::from("the skeleton isn't there")),
+            },
+            std::none => return std::error(std::string::from("the skeleton isn't there")),
+        };
+        if (frames.length() < 2 || frames[0].length() != (*skeleton).bones.length()) { return std::error(std::string::from("the graph gave no pose")); }
+        if (settings.looping) { frames[frames.length() - 1] = frames[0].clone(); }
+
+        mut GLT::animation::animation_clip out = GLT::animation::animation_clip{ .name = settings.clip.clone(), .duration = settings.seconds };
+        for (usize b : 0..(*skeleton).bones.length()) {
+            mut GLT::animation::bone_track track = GLT::animation::bone_track{ .bone = (*skeleton).bones[b].name.clone() };
+            std::math::transform rest = (*skeleton).bones[b].rest;
+            // what stays as the skeleton rests has no keys
+            mut bool turns = false;
+            mut bool moves = false;
+            for (std::darray<std::math::transform>& f : frames) {
+                if (GLT::animation::turn_apart(rest.rotation, rest.rotation, 0.0, f[b].rotation) > GLT::animation::near_turn) { turns = true; }
+                if (std::math::length(f[b].translation - rest.translation) > GLT::animation::near_place) { moves = true; }
+            }
+            if (turns) {
+                auto apart = [&frames, b](usize first, usize last, usize at) -> bool {
+                    f32 share = cast::round<f32>(at - first) / cast::round<f32>(last - first);
+                    return GLT::animation::turn_apart(frames[first][b].rotation, frames[last][b].rotation, share, frames[at][b].rotation) > GLT::animation::near_turn;
+                };
+                for (usize k : GLT::animation::needed_keys(frames.length(), apart)) {
+                    track.rotation.times.push(cast::round<f32>(k) * step);
+                    track.rotation.values.push(frames[k][b].rotation);
+                }
+            }
+            if (moves) {
+                auto apart = [&frames, b](usize first, usize last, usize at) -> bool {
+                    f32 share = cast::round<f32>(at - first) / cast::round<f32>(last - first);
+                    std::math::vec3 line = frames[first][b].translation + (frames[last][b].translation - frames[first][b].translation) * share;
+                    return std::math::length(line - frames[at][b].translation) > GLT::animation::near_place;
+                };
+                for (usize k : GLT::animation::needed_keys(frames.length(), apart)) {
+                    track.translation.times.push(cast::round<f32>(k) * step);
+                    track.translation.values.push(frames[k][b].translation);
+                }
+            }
+            if (turns || moves) { out.tracks.push(move track); }
+        }
+        if (GLT::animation::validate_clip(out) is std::some(why)) { return std::error(why.clone()); }
+        return std::ok(move out);
+    }
+
+
+    std::result<void, std::string> write_clip(mut std::asset::registry& assets, std::str path, std::str skeleton, GLT::animation::animation_clip clip) {
+
+        mut GLT::animation::animation_asset all = GLT::animation::animation_asset{};
+        if (std::filesystem::exists(assets.root() / path)) {
+            if (assets.load<GLT::animation::animation_asset>(path) is std::ok(r)) { if (assets.get(r) is std::some(known)) { all = known.clone(); } }
+        }
+        if (all.skeleton.is_empty()) { all.skeleton = std::string::from(skeleton); }
+        mut bool there = false;
+        for (usize i : 0..all.clips.length()) {
+            if (all.clips[i].name == clip.name) {
+                all.clips[i] = clip.clone();
+                there = true;
+            }
+        }
+        if (!there) { all.clips.push(clip.clone()); }
+        _ = GLT::procmesh::put_asset<GLT::animation::animation_asset>(mut assets, move all, path)?;
+        return std::ok();
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

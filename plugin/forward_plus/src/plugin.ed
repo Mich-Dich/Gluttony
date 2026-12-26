@@ -2,6 +2,7 @@
 import std;
 import path_tracer::tracer;
 import path_tracer::frame::state;
+import engine::physics::body;
 import engine::plugin_system::i_plugin;
 import engine::plugin_system::i_renderer;
 import engine::platform::window_types;
@@ -62,6 +63,7 @@ namespace forward_plus {
         std::ecs::entity                            entity = default;
         std::math::mat4                             model = default;
         std::option<std::shared_ptr<std::darray<std::math::vec4>>> skin = std::none;   // its skin, three rows per joint (none: not skinned)
+        bool                                        moves = false;          // a moving body, or a part of one
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -73,6 +75,21 @@ namespace forward_plus {
     // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // Whether `e` moves by itself: it is a body that isn't fixed, or a part of one
+    private bool moves_by_itself(std::ecs::world& world, std::ecs::entity e) {
+
+        mut std::ecs::entity at = e;
+        for (u32 up : 0..8) {
+            if (world.find<GLT::physics::rigid_body>(at) is std::some(b)) { return b.motion != GLT::physics::motion::still; }
+            at = match (world.find<std::ecs::parent>(at)) {
+                std::some(p) => p.value,
+                std::none => return false,
+            };
+        }
+        return false;
+    }
+
 
     // A sky cube `size` texels a side from `texels` (six faces of rgb9e5 texels, as GLT::render::sky_cubemap holds
     // them), copied through `up`
@@ -642,7 +659,7 @@ namespace forward_plus {
                 rays_asked = true;
                 rays_unusable = match (gpu) {
                     std::some(g) => if (rays_too_slow) { std::some(std::format(f"{g.info().name.as_str()} takes over {forward_plus::slowest_rays:.0} ms a frame to trace")) }
-                        else { path_tracer::ray_tracing_problem(g.info()) },
+                        else { path_tracer::live_tracing_problem(g.info()) },
                     std::none => std::none,
                 };
                 std::string why = match (rays_unusable) {
@@ -720,8 +737,12 @@ namespace forward_plus {
             ctx.world.each(unplaced, [mut &where](std::ecs::entity e, GLT::render::geometry& g) {
                 where.push(forward_plus::located{ .entity = e, .model = std::math::mat4::identity() });
             });
+            // (only asked while the world may be wet, half an hour after rain at most: nothing else wants to know)
+            if (GLT::render::environment_now(mut ctx.world) is std::some(around)) { if (around.rain > 0.0) { wet_until = elapsed + 1800.0; } }
+            bool is_wet = elapsed < wet_until;
             for (mut forward_plus::located& l : where) {
                 l.model = space.relative_of(ctx.world, l.entity, std::math::mat4x3::from_mat4(l.model)).to_mat4();
+                if (is_wet) { l.moves = forward_plus::moves_by_itself(ctx.world, l.entity); }
                 // a skinned mesh's pose this frame (GLT::animation::finish_poses made it)
                 if (ctx.world.find<GLT::animation::skeleton_pose>(l.entity) is std::some(pose)) {
                     l.skin = match (pose.skin) {
@@ -876,6 +897,14 @@ namespace forward_plus {
             // the render thread's pass, for the frame's waits; the board for the GPU lane
             timing = std::take(mut ctx.timing);
             board = ctx.board.clone();
+            // (nothing can be drawn on a lost device: whoever shows the window says so and ends the engine)
+            if (gpu is std::some(g)) {
+                if (g.is_lost()) {
+                    tell_loss();
+                    ctx.timing = std::take(mut timing);
+                    return;
+                }
+            }
             match (draw_frame()) {
                 std::ok(drawn) => { if (drawn) { frames_drawn += 1; } },
                 std::error(e) => {
@@ -883,7 +912,22 @@ namespace forward_plus {
                     failed = true;
                 },
             }
+            if (gpu is std::some(g)) { if (g.is_lost()) { tell_loss(); } }
             ctx.timing = std::take(mut timing);
+        }
+
+
+        // What the GPU was at when it was lost, once in the log
+        void tell_loss() mut {
+
+            if (loss_told) { return; }
+            loss_told = true;
+            std::string at = match (graph) {
+                std::some(g) => g.unfinished_passes(),
+                std::none => std::string{},
+            };
+            if (at.is_empty()) { std::log::error("forward+: the GPU was lost; it can't tell in which pass"); }
+            else { std::log::error(f"forward+: the GPU was lost in the pass {at.as_str()}"); }
         }
 
 
@@ -964,6 +1008,7 @@ namespace forward_plus {
         std::shared_ptr<GLT::render::compiled_shaders>          known_shaders = GLT::render::compiled_shaders::make();  // shared with the plugin's others
         std::option<GLT::render::shader_compiler>               shader_compiler = std::none;    // the materials' variants
         std::option<vk::uploader<GLT::platform::vulkan>>        texture_uploads = std::none;
+        bool                                                    loss_told = false;              // the loss of the GPU is in the log
         std::option<vk::shader<GLT::platform::vulkan>>          depth_shader = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          cull_shader = std::none;
         std::option<vk::shader<GLT::platform::vulkan>>          instance_shader = std::none;
@@ -991,6 +1036,7 @@ namespace forward_plus {
         std::option<vk::shader<GLT::platform::vulkan>>          sky_fragment = std::none;
         std::option<GLT::render::environment>                   environment = std::none;        // the world's (first found)
         GLT::wind::shader_field                                 wind = default;                 // the world's wind, seen from the camera
+        f32                                                     wet_until = 0.0;                // `elapsed` up to which the last rain may be seen
         std::option<GLT::render::water_volume>                  water = std::none;              // the body of water nearest the camera
         std::darray<std::shared_ptr<GLT::render::texture_data>> water_stirred = default;        // and its stirred water's textures (one for each of its squares)
         std::option<GLT::render::sky_cubemap>                   new_sky = std::none;            // a sky_cubemap to upload in prepare
@@ -1051,7 +1097,7 @@ namespace forward_plus {
         // first asked for; `rays_failed` once it couldn't be (no ray tracing: asked for again after a new attach)
         std::option<path_tracer::tracer>                        rays = std::none;
         bool                                                    rays_failed = false;
-        // why this GPU can't trace (path_tracer::ray_tracing_problem, or too slow); none: it can. Looked at once per
+        // why this GPU can't trace (path_tracer::live_tracing_problem, or too slow); none: it can. Looked at once per
         // attach (`rays_asked`). `rays_slow_frames`: frames in a row whose rays took longer than slowest_rays
         std::option<std::string>                                rays_unusable = std::none;
         bool                                                    rays_asked = false;
@@ -1489,6 +1535,7 @@ namespace forward_plus {
             s.published = features.published();
             s.laid = features.over_scene();
             s.shade = features.shaded_sun();
+            s.wet = features.wetness();
             s.waiting_features = features.waits_for_depth();
             {
                 std::trace::zone traced = std::trace::begin("forward+ ray traced lighting");
@@ -1641,7 +1688,7 @@ namespace forward_plus {
             timed.timer_query = 1;
             std::result<void, std::string> recorded = match (mut rays) {
                 std::some(r) => {
-                    r.set_published(s.published.clone(), s.shade);
+                    r.set_published(s.published.clone(), s.shade, s.wet);
                     r.record_lighting(f, timed)
                 },
                 std::none => std::ok(),
@@ -1761,10 +1808,12 @@ namespace forward_plus {
                         land = GLT::render::water_over(*calm, eye_world.x, eye_world.z);
                         second_from = cast<usize>((*calm).second_from);
                     }
+                    if (body.places is std::some(places)) { GLT::render::places_over(*places, eye_world.x, eye_world.z, mut land); }
+                    GLT::render::water_volume sea_here = GLT::render::sea_over(body, land);
                     f64 unit = std::math::tau_f64 / GLT::render::world_tile;
                     mut std::darray<std::math::vec4> highest = default;
-                    for (usize number : 0..body.waves.length()) {
-                        std::math::vec4 wave = body.waves[number];
+                    for (usize number : 0..sea_here.waves.length()) {
+                        std::math::vec4 wave = sea_here.waves[number];
                         f32 left_of_it = wave.z * (if (number < second_from) { land.shares.x } else { land.shares.y });
                         if (left_of_it <= 0.0)
                             continue;
@@ -1784,7 +1833,7 @@ namespace forward_plus {
                     // its ripples, for the caustics: as much of them as is left of the wind's waves at the camera
                     mut usize rippling = 0;
                     s.globals.water_ripples = default;
-                    for (std::math::vec4& ripple : body.ripples) {
+                    for (std::math::vec4& ripple : sea_here.ripples) {
                         if (rippling >= forward_plus::water_ripples)
                             break;
                         f64 along_x = cast<f64>(ripple.x) * unit;
@@ -1794,7 +1843,7 @@ namespace forward_plus {
                             ripple.z * land.shares.y, cast::round<f32>(phase - std::math::floor(phase / std::math::tau_f64) * std::math::tau_f64));
                         rippling += 1;
                     }
-                    s.globals.water_shape = std::math::vec4::make(body.chop, cast::round<f32>(cast::truncate<u32>(used)), reach,
+                    s.globals.water_shape = std::math::vec4::make(sea_here.chop, cast::round<f32>(cast::truncate<u32>(used)), reach,
                         cast::round<f32>(cast::truncate<u32>(rippling)));
                     // the stirred water's squares (the finest first), each once the water's own material has brought
                     // its texture onto the GPU (the frame after it is first drawn), read clamped and smooth
@@ -1844,6 +1893,18 @@ namespace forward_plus {
                 std::none => { if (sky_taken != 0) { s.globals.sky = std::math::vec4::make(1.0, 0.0, 0.0, 0.0); } },
             }
 
+            // how wet the rain made the world
+            s.globals.wet = default;
+            if (s.wet is std::some(wet)) {
+                GLT::render::surface_wetness known = wet;
+                u32 near_cover = forward_plus::published_index(mut s, known.near).value_or(u32::max);
+                u32 far_cover = forward_plus::published_index(mut s, known.far).value_or(u32::max);
+                // (sampler: clamped, the nearest texel)
+                if (near_cover != u32::max && far_cover != u32::max) {
+                    s.globals.wet = GLT::render::wet_world_of(known, near_cover, far_cover, s.sampler_indices[3]);
+                }
+            }
+
             // what the render features lay over the picture, and their shade on the sun
             s.globals.air = std::math::vec4::make(if (s.laid.is_some()) { 1.0 } else { 0.0 }, 0.0, 0.0, 1.0);
             match (s.shade) {
@@ -1851,6 +1912,7 @@ namespace forward_plus {
                     s.globals.air = std::math::vec4::make(s.globals.air.x, 1.0, shaded_by.full, shaded_by.none);
                     s.globals.shade_across = shaded_by.across;
                     s.globals.shade_down = shaded_by.down;
+                    s.globals.beams = std::math::vec4::make(shaded_by.beams, shaded_by.usual, 0.0, 0.0);
                 },
                 std::none => {},
             }
@@ -1891,6 +1953,7 @@ namespace forward_plus {
                 for (usize v : 0..s.shadows.length()) {
                     mut forward_plus::frame_globals view_frame = s.globals;
                     view_frame.view_projection = s.shadows[v].view_projection;
+                    view_frame.viewer = forward_plus::viewer_of(s.shadows[v]);
                     std::array<forward_plus::frame_globals, 1> one_view = [view_frame];
                     s.slots[at].shadow_globals.write(cast<u64>(v) * forward_plus::shadow_globals_stride, one_view.as_span());
                 }
@@ -1949,53 +2012,48 @@ namespace forward_plus {
             forward_plus::release_dropped(mut s);
             // another world: the meshes are kept for it (a play session, a copy of the edited world, has nearly all of them)
             if (reset) {
-                mut std::darray<std::ecs::entity> all = default;
-                for (std::map_entry<std::ecs::entity, forward_plus::gpu_mesh> e : s.meshes.entries()) { all.push(e.key); }
-                for (std::ecs::entity e : all) {
-                    match (s.meshes.remove(e)) {
-                        std::some(m) => {
-                            usize made_of = forward_plus::identity_of(m);
-                            s.kept.keep(made_of, move m);
-                        },
-                        std::none => {},
-                    }
-                }
+                for ((usize identity, forward_plus::gpu_mesh mesh) : s.meshes.take_all().drain()) { s.kept.keep(identity, move mesh); }
                 reset = false;
             }
             for (std::ecs::entity e : removals) {
-                match (s.meshes.remove(e)) {
+                match (s.meshes.take_from(e)) {
                     std::some(m) => forward_plus::drop_mesh(mut s, move m),
                     std::none => {},
                 }
             }
             removals = std::darray<std::ecs::entity>{};
             for (forward_plus::upload& u : geometry_uploads) {
-                usize made_of = GLT::render::identity_of(*u.data);
+                usize identity = GLT::render::identity_of(*u.data);
                 // (a component written with the geometry it had)
-                if (s.meshes.get(u.entity) is std::some(has) && forward_plus::identity_of(has) == made_of) { continue; }
-                match (s.meshes.remove(u.entity)) {
+                if (s.meshes.shown_by(u.entity) == identity) { continue; }
+                // one mesh for every entity with this geometry: there already, kept from another world, or made now
+                mut std::option<std::ecs::entity> without = std::none;
+                if (!s.meshes.has(identity)) {
+                    if (s.kept.take(identity) is std::some(mesh)) { s.meshes.add(identity, move mesh); }
+                }
+                if (!s.meshes.has(identity)) {
+                    match (forward_plus::make_mesh(g, mut s, *u.data)) {
+                        std::ok(made) => {
+                            mut forward_plus::gpu_mesh mesh = move made;
+                            mesh.source = std::some(u.data.clone());
+                            s.meshes.add(identity, move mesh);
+                        },
+                        std::error(why) => {
+                            without = std::some(u.entity);
+                            if (!warned.contains(u.entity)) {
+                                std::log::warn(f"forward+: entity {u.entity} isn't drawn: {why.as_str()}");
+                                warned.push(u.entity);
+                            }
+                        },
+                    }
+                }
+                std::option<forward_plus::gpu_mesh> unused_now = match (without) {
+                    std::some(e) => s.meshes.take_from(e),
+                    std::none => s.meshes.give(u.entity, identity),
+                };
+                match (move unused_now) {
                     std::some(m) => forward_plus::drop_mesh(mut s, move m),
                     std::none => {},
-                }
-                match (s.kept.take(made_of)) {
-                    std::some(mesh) => {
-                        s.meshes.insert(u.entity, move mesh);
-                        continue;
-                    },
-                    std::none => {},
-                }
-                match (forward_plus::make_mesh(g, mut s, *u.data)) {
-                    std::ok(made) => {
-                        mut forward_plus::gpu_mesh mesh = move made;
-                        mesh.source = std::some(u.data.clone());
-                        s.meshes.insert(u.entity, move mesh);
-                    },
-                    std::error(why) => {
-                        if (!warned.contains(u.entity)) {
-                            std::log::warn(f"forward+: entity {u.entity} isn't drawn: {why.as_str()}");
-                            warned.push(u.entity);
-                        }
-                    },
                 }
             }
             geometry_uploads = std::darray<forward_plus::upload>{};
@@ -2115,6 +2173,7 @@ namespace forward_plus {
             mut std::darray<GLT::render::material> wanted = default;
             mut std::darray<std::ecs::entity> wanting = default;
             mut std::darray<usize> slot_counts = default;
+            mut std::darray<std::darray<std::string>> own_materials = default;      // the meshes' own, per slot
             for (forward_plus::located& l : where) {
                 if (material_cache.contains(l.entity)) { continue; }
                 wanting.push(l.entity);
@@ -2124,15 +2183,18 @@ namespace forward_plus {
                 });
                 // the slots the entity's geometry uses
                 mut usize slots = 1;
+                mut std::darray<std::string> own = default;
                 match (ctx.world.find<GLT::render::geometry>(l.entity)) {
                     std::some(g) => {
                         for (GLT::render::submesh& part : (*g.data).get_submeshes()) {
                             slots = slots.max(cast<usize>(part.material_slot) + 1);
                         }
+                        own = std::darray<std::string>::from((*g.data).get_materials());
                     },
                     std::none => {},
                 }
                 slot_counts.push(slots);
+                own_materials.push(move own);
             }
             std::option<GLT::api::preview_request> asked = match (target) {
                 std::some(t) => (*t).take_preview(),
@@ -2145,7 +2207,7 @@ namespace forward_plus {
             for (usize i : 0..wanting.length()) {
                 mut std::darray<std::shared_ptr<GLT::render::material_instance>> found = default;
                 for (usize slot : 0..slot_counts[i]) {
-                    found.push(library.find_with(wanted[i].for_slot(slot), wanted[i].overrides.as_span()));
+                    found.push(library.find_with(wanted[i].for_slot_of(slot, if (slot < own_materials[i].length()) { own_materials[i][slot].as_str() } else { "" }), wanted[i].overrides.as_span()));
                 }
                 material_cache.insert(wanting[i], std::shared_ptr<std::darray<std::shared_ptr<GLT::render::material_instance>>>::make(move found));
             }
@@ -2182,7 +2244,8 @@ namespace forward_plus {
                         .entity = l.entity,
                         .model = l.model,
                         .materials = m.clone(),
-                        .skin = l.skin.clone()
+                        .skin = l.skin.clone(),
+                        .moves = l.moves
                     }),
                     std::none => {},
                 }

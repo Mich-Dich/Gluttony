@@ -28,6 +28,14 @@ vec4 sample_texture(texture_slot t, vec2 uv) {
 #endif
 }
 
+float texture_level(texture_slot t, vec2 uv) {
+#ifdef STAGE_FRAGMENT
+    return max(textureQueryLod(sampler2D(bound_textures[nonuniformEXT(t.image)], bound_samplers[nonuniformEXT(t.sampling)]), uv).y, 0.0);
+#else
+    return 0.0;
+#endif
+}
+
 vec2 texture_size(texture_slot t) {
     return vec2(textureSize(sampler2D(bound_textures[nonuniformEXT(t.image)], bound_samplers[nonuniformEXT(t.sampling)]), 0));
 }

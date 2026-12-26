@@ -1,0 +1,192 @@
+import std;
+import render::scene;
+import world::space;
+import inspect::marks;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Areas of a world where something is other than everywhere else (a storm over an island, a rough stretch of sea): where they
+// are, how strong each one is at a point, and which counts where several lie over each other. Whoever has something that
+// changes by place (the sky's weather, the ocean's waves) gives its components an edge and a list of values, keeps a
+// GLT::area::field of them and asks it at the points it needs. The field knows numbers, not what they stand for.
+//
+// An area is a circle around its entity or an outline through points (child entities with an outline_point), filled or only
+// a band along its line. Around it lies its transition, over which it fades. Areas that say nearly the same (alike) are one
+// area where they overlap: they never add up. Of areas that say something else the one changed or switched on last
+// counts. A change, a new area and one that goes take their time
+
+namespace GLT::area {
+
+    // CONSTANTS =======================================================================================================
+
+    // The most values an area sets
+    compile_time usize most_values = 16;
+
+    // Two areas are one while no value differs by more than `alike` of its span; from `different` on they are two, and in
+    // between something of both (so a value that wanders past the limit makes nothing jump)
+    compile_time f32 alike = 0.1;
+    compile_time f32 different = 0.2;
+
+    // The corners an outline is drawn with, at most
+    compile_time usize most_corners = 64;
+
+    // The layers of a field that count at a point, at most (the last changed ones)
+    compile_time usize most_layers = 32;
+
+    // And those a shader is told about
+    compile_time usize most_packed = 16;
+
+    // TYPES ===========================================================================================================
+
+    enum form : u8 {
+
+        circle,                                     // around the entity
+        outline,                                    // through the entity's outline points
+    }
+
+
+    // An area's edge as its component says it
+    struct edge {
+
+        @std::ui::label{ .text = "Shape" }
+        @std::ui::tooltip{ .text = "Circle: around the entity. Outline: a smooth line through its Outline points, child entities that you move in the Scene (it gets six to begin with; duplicate one for more)" }
+        GLT::area::form                             form = GLT::area::form::circle;
+        @std::ui::step{ .value = 10.0 }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "The circle's (an outline's first points are placed on it)" }
+        f32                                         radius = 500.0;
+        @std::ui::tooltip{ .text = "On: everything inside. Off: a ring, only along the edge" }
+        bool                                        filled = true;
+        @std::ui::label{ .text = "Ring's width" }
+        @std::ui::step{ .value = 5.0 }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How far a ring goes to either side of its line" }
+        f32                                         width = 100.0;
+        @std::ui::step{ .value = 5.0 }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How far around the area what it sets fades into what is there without it" }
+        f32                                         transition = 200.0;
+    }
+
+
+    // An area's edge in the world, seen from above
+    struct shape {
+
+        std::math::vec2<f64>                        middle = default;       // x, z
+        f32                                         radius = 0.0;           // m; 0: an outline
+        std::darray<std::math::vec2>                corners = default;      // the outline's, around `middle`
+        bool                                        filled = true;
+        f32                                         width = 0.0;            // m
+        f32                                         transition = 0.0;       // m
+        f32                                         reach = 0.0;            // m from the middle: nothing of it lies further out
+    }
+
+
+    // What a component asks for this pass
+    struct asked {
+
+        std::ecs::entity                            place = default;
+        GLT::area::shape                            shape = default;
+        std::array<f32, 16>                         values = default;       // most_values of them
+        f32                                         seconds = 0.0;          // a change takes
+        bool                                        on = true;
+        u64                                         changed = 0;            // the component's own note of when it was changed last
+    }
+
+
+    // One area at work, or one going: a component that changed has two for a while, the old and the new
+    struct layer {
+
+        std::ecs::entity                            place = default;
+        GLT::area::shape                            shape = default;
+        std::array<f32, 16>                         values = default;
+        f32                                         grown = 1.0;            // 0 to 1, evenly over time
+        f32                                         seconds = 0.0;          // from 0 to 1, or back
+        bool                                        rises = true;
+    }
+
+
+    // The areas of a world. `layers` lie over each other in the order they were changed, the last one on top
+    struct field {
+
+        std::darray<GLT::area::layer>               layers = default;
+        std::darray<GLT::area::asked>               known = default;        // what was asked for in the last pass
+        std::array<f32, 16>                         spans = default;        // what a value ranges over, for `alike`; 0: the value doesn't count
+        u64                                         changes = 0;            // the last number given for a change
+        bool                                        begun = false;
+    }
+
+    // A field's layers for a shader (GLT::area::glsl): a part of a pass's parameters, under the same names
+    @std::layout{ .no_implicit_padding = true }
+    @std::graphics::layout::block{ .rules = std::graphics::layout::rules::std430 }
+    struct packed {
+
+        std::array<std::math::vec4, 144>            areas = default;
+        std::array<std::math::vec4, 512>            area_corners = default;
+        std::math::vec4                             area_count = default;
+    }
+
+    // COMPONENTS ======================================================================================================
+
+    // A point of the outline of the area its parent entity has. The line goes through the points in their order, smoothly,
+    // and back to the first
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "glt.area.point" }
+    struct outline_point {
+
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::tooltip{ .text = "The outline goes through its points from the lowest number to the highest and back to the first. A number between two others (1.5) puts the point between them" }
+        f32                                         order = 0.0;
+    }
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Registers this module's component types in `world` with core's code
+    void register_areas(mut std::ecs::world& world);
+
+    // The edge `e` of the area on the entity `place`, in the world. An outline without at least three points is a circle
+    GLT::area::shape shape_of(mut std::ecs::world& world, std::ecs::entity place, GLT::area::edge& e);
+
+    // Gives `place` outline points around it, `radius` away, when it has none: a start for an outline
+    void add_points(mut std::ecs::world& world, std::ecs::entity place, f32 radius);
+
+    // How far `at` is outside of `s` (m; less than 0: inside), its transition not counted
+    f32 distance_to(GLT::area::shape& s, std::math::vec2<f64> at);
+
+    // 1 inside of `s`, 0 beyond its transition
+    f32 share_at(GLT::area::shape& s, std::math::vec2<f64> at);
+
+    // How far two areas are one: 1 when alike, 0 when different
+    f32 agreement(GLT::area::field& f, GLT::area::layer& a, GLT::area::layer& b);
+
+    // How much of its values a layer gives where nothing lies over it: its growth, slow at both ends
+    f32 strength_of(GLT::area::layer& l);
+
+    // One pass, `seconds` after the last: what the components ask for now. `at_once`: every change is there right away
+    // (the first pass of a field is always so). Gives the components that count as changed with their number to note
+    // (asked::changed), so that the order is the same when the world is loaded again
+    std::darray<(std::ecs::entity, u64)> follow(mut GLT::area::field& f, std::darray<GLT::area::asked> asks, f32 seconds, bool at_once);
+
+    // The share of each of the field's layers at `at` (by its number in `layers`). They add up to 1 at most, `without` gets the
+    // rest: what is there without areas
+    std::array<f32, 32> shares_at(GLT::area::field& f, std::math::vec2<f64> at, mut f32& without);
+
+    // Whether anything of the field reaches `at`
+    bool reaches(GLT::area::field& f, std::math::vec2<f64> at);
+
+    // The values at `at`, `without` being those without areas
+    std::array<f32, 16> values_at(GLT::area::field& f, std::math::vec2<f64> at, std::array<f32, 16> without);
+
+    // The field for a shader whose points are relative to `origin`. Only the layers that reach a square of `half` meters each
+    // way around it, of too many the last changed ones
+    GLT::area::packed pack(GLT::area::field& f, std::math::vec2<f64> origin, f32 half);
+
+    // What a pass with packed parameters has before its code (material/area.glsl: area_shares, area_value)
+    std::static_str glsl();
+
+    // Draws `s` at the height `height` into `lines`: its edge, and where its transition ends (fainter)
+    void draw(mut GLT::render::debug_batch& lines, GLT::area::shape& s, f32 height, std::math::vec4 color);
+
+}

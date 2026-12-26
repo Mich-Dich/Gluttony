@@ -477,6 +477,7 @@ namespace GLT::application {
             if (seen) { GLT::application::finish_start(); }
         }
         // the window's picture, with what plugins draw over the shown session's world (a game's interface)
+        mut bool lost = false;
         match (std::take(mut state.compositor)) {
             std::some(taken) => {
                 mut GLT::compositor drawing = move taken;
@@ -492,9 +493,14 @@ namespace GLT::application {
                     },
                     std::none => drawing.present_alone(GLT::application::windows(), seconds),
                 }
+                if (drawing.device_lost()) { lost = true; }
                 state.compositor = std::some(move drawing);
             },
             std::none => {},
+        }
+        if (lost && !state.closing) {
+            std::log::error(f"{GLT::lost_gpu_words}");
+            request_quit();
         }
     }
 

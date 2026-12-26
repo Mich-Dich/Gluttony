@@ -10,6 +10,7 @@ import render::particles;
 import render::mesh;
 import world::naming;
 import animation::animator;
+import animation::player;
 import animation::graph;
 import animation::ik;
 import procmesh::component;
@@ -78,7 +79,7 @@ i32 main(std::span<std::str> args) {
 
         t = std::time::instant::now();
         GLT::animation::sample_animations(mut world, mut services.assets, services.asset_changes.as_span(), pool, 0.0, false);
-        GLT::animation::play_graphs(mut world, mut services.assets, services.asset_changes.as_span(), pool, 0.0, false);
+        GLT::animation::play_animation_graphs(mut world, mut services.assets, services.asset_changes.as_span(), pool, 0.0, false);
         if (counted) { spent[1] += ms_since(t); }
 
         t = std::time::instant::now();

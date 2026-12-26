@@ -1,0 +1,154 @@
+import std;
+import physics::body;
+import render::material;
+import render::mesh;
+import render::scene;
+import procmesh::collider;
+import procmesh::component;
+import procmesh::levels;
+import procmesh::output;
+import procmesh::rig;
+
+
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // `path` without its ".gmesh"
+    private std::string stem_of(std::str path) {
+
+        return std::string::from(if (path.ends_with(".gmesh")) { path.slice(0, path.length() - 6) } else { path });
+    }
+
+
+    // The screen sizes `levels` take over at, put into `mesh`'s detail
+    private GLT::render::mesh_asset with_sizes(GLT::render::mesh_asset& mesh, std::span<GLT::procmesh::geometry_level> levels, f32 hidden_at) {
+
+        mut GLT::render::mesh_detail detail = (*mesh.data).get_detail().clone();
+        for (usize i : 0..detail.levels.length()) { if (i + 1 < levels.length()) { detail.levels[i].screen_size = levels[i + 1].screen_size; } }
+        detail.lod.cull_screen_size = hidden_at;
+        return GLT::render::mesh_asset::with_detail(mesh, move detail);
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::result<GLT::procmesh::mesh_export, std::string> make_export(std::modeling::geometry& source, GLT::procmesh::export_settings& settings) {
+
+        std::darray<GLT::procmesh::socket> sockets = GLT::procmesh::sockets_of(source);
+        std::darray<GLT::physics::collider_piece> colliders = if (settings.colliders) { GLT::procmesh::colliders_of(source) }
+            else { std::darray<GLT::physics::collider_piece>{} };
+        mut std::modeling::geometry g = source.clone();
+        usize left_out = GLT::procmesh::take_hanging(mut g).length() + GLT::procmesh::take_instances(mut g).length();
+        mut std::darray<GLT::procmesh::geometry_level> found = GLT::procmesh::levels_of(g);
+
+        // without the picture, or with levels between it and the finest
+        if (!settings.pictures && found.length() > 1 && found[found.length() - 1].picture) {
+            std::modeling::handle level = g.find(std::modeling::owner::primitive, GLT::procmesh::level_name);
+            i32 last = cast::saturate<i32>(found[found.length() - 1].number);
+            mut std::darray<bool> keep = default;
+            for (u32 p : 0..g.primitive_count()) { keep.push(g.get_i32(level, p) != last); }
+            g.keep_primitives(keep.as_span());
+            found = GLT::procmesh::levels_of(g);
+        }
+        bool only_picture = found.length() == 2 && found[1].picture;
+        if (settings.made_levels > 0 && (found.length() == 1 || only_picture)) {
+            u32 more = settings.made_levels.min(GLT::render::max_lods - 2);
+            std::modeling::geometry finest = GLT::procmesh::level_geometry(g, found[0].number);
+            if (only_picture) {
+                // the picture after them
+                std::modeling::handle level = g.find(std::modeling::owner::primitive, GLT::procmesh::level_name);
+                for (u32 p : 0..g.primitive_count()) {
+                    if (g.get_i32(level, p) == cast::saturate<i32>(found[1].number)) { g.set_i32(level, p, cast::saturate<i32>(found[0].number + more + 1)); }
+                }
+            }
+            mut f32 share = 1.0;
+            for (u32 i : 0..more) {
+                share *= 0.4;
+                mut std::modeling::geometry simpler = finest.clone();
+                std::modeling::simplify(mut simpler, std::modeling::simplify_settings{ .keep = share });
+                GLT::procmesh::mark_level(mut simpler, found[0].number + i + 1, 0.0);
+                g.append(simpler);
+            }
+        }
+
+        std::darray<GLT::procmesh::geometry_level> levels = GLT::procmesh::levels_of(g);
+        GLT::render::mesh_asset mesh = GLT::procmesh::to_mesh(g)?;
+        f32 radius = mesh.bounds.sphere.radius;
+        mut std::darray<std::shared_ptr<std::modeling::picture>> pictures = std::modeling::pictures_shown(g);
+        mut GLT::procmesh::mesh_export out = GLT::procmesh::mesh_export{ .mesh = move mesh, .sockets = move sockets, .colliders = move colliders, .skeleton = GLT::procmesh::skeleton_of(GLT::procmesh::bones_of(source).as_span()),
+            .pictures = move pictures, .levels = move levels, .radius = radius, .left_out = left_out };
+        GLT::procmesh::set_distances(mut out, settings.distances.as_span(), settings.hidden_from);
+        return std::ok(move out);
+    }
+
+
+    void set_distances(mut GLT::procmesh::mesh_export& made, std::span<f32> distances, f32 hidden_from) {
+
+        mut f32 before = 1.0;
+        for (usize i : 1..made.levels.length()) {
+            mut GLT::procmesh::geometry_level& l = made.levels[i];
+            if (i - 1 < distances.length() && distances[i - 1] > 0.0) { l.screen_size = GLT::procmesh::size_from(distances[i - 1], made.radius); }
+            // (each level after the finer one)
+            l.screen_size = l.screen_size.min(before * 0.999);
+            before = l.screen_size;
+            l.distance = GLT::procmesh::distance_for(l.screen_size, made.radius);
+        }
+        made.mesh = GLT::procmesh::with_sizes(made.mesh, made.levels.as_span(),
+            if (hidden_from > 0.0) { GLT::procmesh::size_from(hidden_from, made.radius) } else { 0.0 });
+    }
+
+
+    std::result<std::darray<std::string>, std::string> write_export(mut std::asset::registry& assets, std::str path, GLT::procmesh::mesh_export& made) {
+
+        mut std::darray<std::string> written = default;
+        std::string stem = GLT::procmesh::stem_of(path);
+        mut std::darray<GLT::render::material_slot> slots = made.mesh.slots.clone();
+        for (usize i : 0..made.pictures.length()) {
+            std::modeling::picture& p = *made.pictures[i];
+            std::string name = if (i == 0) { std::format(f"{stem.as_str()}_far") } else { std::format(f"{stem.as_str()}_far{i + 1}") };
+            for (GLT::procmesh::picture_image& one : GLT::procmesh::picture_images(p)) {
+                std::string file = std::format(f"{name.as_str()}_{one.part}.gtex");
+                _ = GLT::procmesh::put_asset<GLT::render::texture_asset>(mut assets, GLT::render::texture_asset{ .image = one.image.clone() }, file.as_str())?;
+                written.push(move file);
+            }
+            std::string material = std::format(f"{name.as_str()}.gminst");
+            _ = GLT::procmesh::put_asset<GLT::render::instance_source>(mut assets, GLT::procmesh::picture_instance(p, std::format(f"{name.as_str()}_color.gtex").as_str(),
+                std::format(f"{name.as_str()}_normal.gtex").as_str(), std::format(f"{name.as_str()}_directions.gtex").as_str()), material.as_str())?;
+            std::string shown_as = GLT::procmesh::picture_slot(p);
+            for (mut GLT::render::material_slot& slot : slots.as_mut_span()) { if (slot.name == shown_as) { slot.name = material.clone(); } }
+            written.push(move material);
+        }
+        std::string file = std::format(f"{stem.as_str()}.gmesh");
+        _ = GLT::procmesh::write_baked(mut assets, file.as_str(), GLT::render::mesh_asset::with_slots(made.mesh, slots.as_span()), made.sockets.as_span(),
+            made.colliders.as_span())?;
+        if (made.skeleton.is_some()) {
+            GLT::procmesh::write_skeleton(mut assets, file.as_str(), made.skeleton)?;
+            written.push(GLT::procmesh::skeleton_path(file.as_str()));
+        }
+        if (!made.colliders.is_empty()) { written.push(std::format(f"{file.as_str()}.colliders")); }
+        written.push(move file);
+        return std::ok(move written);
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

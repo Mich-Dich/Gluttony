@@ -337,24 +337,13 @@ namespace GLT::world {
 
         static GLT::world::view_space of_camera(mut std::ecs::world& world) {
 
-            mut std::option<i32> best = std::none;
-            mut std::ecs::entity chosen = default;
-            mut std::math::vec3 position = std::math::vec3::zero();
-            world.each([mut &best, mut &chosen, mut &position](std::ecs::entity e, GLT::render::camera& c,
-                GLT::render::transform& t) {
-                if (!c.active) { return; }
-                bool better = match (best) {
-                    std::some(b) => c.order < b,
-                    std::none => true,
-                };
-                if (better) {
-                    best = std::some(c.order);
-                    chosen = e;
-                    position = t.world.c3;
-                }
-            });
-            if (best.is_none()) { return GLT::world::view_space::at(world, GLT::world::world_point{}); }
-            return GLT::world::view_space::at(world, GLT::world::frame_of(world, chosen).to_world(position));
+            return match (GLT::render::view_camera(mut world)) {
+                std::some(chosen) => {
+                    std::math::vec3 position = world.get<GLT::render::transform>(chosen).world.c3;
+                    GLT::world::view_space::at(world, GLT::world::frame_of(world, chosen).to_world(position))
+                },
+                std::none => GLT::world::view_space::at(world, GLT::world::world_point{}),
+            };
         }
 
 

@@ -4,6 +4,9 @@ import asset::templates;
 import render::scene;
 import world::naming;
 import procmesh::recipe;
+import animation::graph;
+import animation::blend_space;
+import animation::player;
 import procmesh::component;
 import input::definition;
 import input::runtime;
@@ -98,6 +101,32 @@ namespace GLT::script {
         @std::ui::tooltip{ .text = "The mapping context (.gmapping)" }
         @std::graph::assets{ .extensions = "gmapping" }
         std::string                                 context = default;
+    }
+
+    private struct animate_settings {
+
+        @std::ui::tooltip{ .text = "The graph it plays; its inputs become settings of this node (empty: the one it plays already)" }
+        @std::graph::assets{ .extensions = "ganimgraph" }
+        std::string                                 graph = default;
+    }
+
+    private struct fire_settings {
+
+        @std::ui::tooltip{ .text = "The trigger input of the entity's animation graph" }
+        std::string                                 trigger = default;
+    }
+
+    private struct outputs_settings {
+
+        @std::ui::tooltip{ .text = "The graph the entity plays: its outputs become pins of this node" }
+        @std::graph::assets{ .extensions = "ganimgraph" }
+        std::string                                 graph = default;
+    }
+
+    private struct animation_event_settings {
+
+        @std::ui::tooltip{ .text = "The event's name: an animation's own, a Send event node's, a transition's or a state's" }
+        std::string                                 event = default;
     }
 
     private struct possess_settings {
@@ -515,6 +544,38 @@ namespace GLT::script {
                         std::none => {},
                     }
                 }
+            } else if (k == "animate") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                if (!this.world.alive(e)) { return std::error(std::string::from("the entity isn't there")); }
+                std::string graph = call.setting_text("graph");
+                bool plays = match (this.world.find<GLT::animation::animation_graph>(e)) {
+                    std::some(a) => graph.is_empty() || a.graph == graph,
+                    std::none => false,
+                };
+                if (!plays) {
+                    if (graph.is_empty()) { return std::error(std::string::from("the entity plays no animation graph: name one")); }
+                    // (what it has beside the graph stays: its bone map, its root motion)
+                    mut GLT::animation::animation_graph wanted = match (this.world.find<GLT::animation::animation_graph>(e)) {
+                        std::some(a) => a.clone(),
+                        std::none => GLT::animation::animation_graph{},
+                    };
+                    wanted.graph = graph.clone();
+                    this.world.add(e, move wanted);
+                }
+                for (std::string& name : call.names) {
+                    if (name.as_str() == "graph") { continue; }
+                    if (call.setting(name.as_str()) is std::some(v)) { GLT::animation::set_input(mut this.world, e, name.as_str(), v); }
+                }
+            } else if (k == "fire_animation") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                std::string name = call.setting_text("trigger");
+                if (!GLT::animation::fire_input(mut this.world, e, name.as_str())) { return std::error(std::format(f"the entity's animation graph has no trigger {name.as_str()}")); }
+            } else if (k == "get_animation_outputs") {
+                std::ecs::entity e = GLT::script::target_of(call, 0, this.self);
+                std::string graph = call.setting_text("graph");
+                for (std::graph::variable& v : GLT::script::animation_outputs(GLT::script::content_of(this.world), graph.as_str())) {
+                    call.outputs.push(GLT::animation::output_of(this.world, e, v.name.as_str()).value_or(GLT::script::empty_of(v.value_type.as_str())));
+                }
             } else if (k == "play_sound") {
                 std::string sound = call.setting_text("sound");
                 if (sound.is_empty()) { return std::ok(); }
@@ -596,7 +657,18 @@ namespace GLT::script {
         }
     }
 
+    // The outputs of the animation graphs asked for, by file, and when they were read (the nodes' pins come from here,
+    // asked for every frame by an editor and by the runs on any thread)
+    private struct outputs_seen {
+
+        std::mutex<std::hash_map<std::string, (std::time::instant, std::darray<std::graph::variable>)>> by_file =
+            std::mutex<std::hash_map<std::string, (std::time::instant, std::darray<std::graph::variable>)>>::make(
+                std::hash_map<std::string, (std::time::instant, std::darray<std::graph::variable>)>::with_capacity(8));
+    }
+
     // STATIC VARIABLES ================================================================================================
+
+    private singleton GLT::script::outputs_seen             known_outputs;
 
     // INTERNAL TEMPLATE DECLARATION ===================================================================================
 
@@ -1039,6 +1111,63 @@ namespace GLT::script {
         return std::string{};
     }
 
+
+    // Runs the lines of `doc`'s on_animation_event nodes for the events `e`'s animation graph told in this pass, as
+    // run_input_events does
+    private std::string run_animation_events(mut std::ecs::world& world, std::ecs::entity e, std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::flow_state& flow, std::option<GLT::script::graph_code>& code, f32 seconds) {
+
+        std::darray<(std::string, f32)> passed = GLT::animation::events_passed(world, e);
+        if (passed.is_empty()) { return std::string{}; }
+        for (u64 node : std::graph::entries_of(doc, "on_animation_event")) {
+            std::string wanted = GLT::script::plain(doc.setting(node, "event").value_or(std::string{}).as_str(), true).text.clone();
+            for ((std::string, f32)& ev : passed) {
+                if (!(ev.0 == wanted) || doc.step_from(node, 0).is_none()) { continue; }
+                mut std::darray<std::graph::value> given = default;
+                given.push(std::graph::value::number(cast<f64>(ev.1)));
+                std::string problem = match (code) {
+                    std::some(c) => GLT::script::run_compiled(mut world, e, c, mut flow, GLT::script::input_event(node, 0), seconds, move given),
+                    std::none => {
+                        mut GLT::script::graph_host host = GLT::script::graph_host{ .world = world, .self = e };
+                        match (std::graph::run_from_step(doc, lib, mut flow, node, 0, move given, mut host)) {
+                            std::ok(_) => std::string{},
+                            std::error(p) => std::format(f"node {p.node}: {p.message.as_str()}"),
+                        }
+                    },
+                };
+                if (!problem.is_empty() || !world.alive(e)) { return problem; }
+            }
+        }
+        return std::string{};
+    }
+
+
+    // The content folder the graphs of `world` are read from
+    private std::filesystem::path content_of(std::ecs::world& world) {
+
+        if (world.has_resource<GLT::animation::animation_files>()) { return world.resource<GLT::animation::animation_files>().root.clone(); }
+        return if (world.has_resource<GLT::script::graph_files>()) { world.resource<GLT::script::graph_files>().root.clone() } else { std::filesystem::path{} };
+    }
+
+
+    // The outputs of the animation graph `path`: from its file, looked at again once a second
+    private std::darray<std::graph::variable> animation_outputs(std::filesystem::path root, std::str path) {
+
+        if (path.is_empty()) { return std::darray<std::graph::variable>{}; }
+        std::string key = std::format(f"{root.as_str()}/{path}");
+        mut auto held = GLT::script::known_outputs.by_file.lock();
+        if ((*held).get(key) is std::some(known)) { if (known.0.elapsed().as_seconds_f64() < 1.0) { return known.1.clone(); } }
+        std::darray<std::graph::variable> read = match (std::filesystem::read_text(root / path)) {
+            std::ok(text) => match (GLT::animation::read_animation_graph(text.as_str())) {
+                std::ok(graph) => graph.outputs.clone(),
+                std::error(_) => std::darray<std::graph::variable>{},
+            },
+            std::error(_) => std::darray<std::graph::variable>{},
+        };
+        (*held).insert(move key, (std::time::instant::now(), read.clone()));
+        return read;
+    }
+
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     template<type F>
@@ -1118,7 +1247,7 @@ namespace GLT::script {
             .kind = std::string::from("script"), .extension = std::string::from(GLT::script::graph_extension), .block = std::string::from("script"),
             .categories = std::darray<std::string>::from([std::string::from("Events"), std::string::from("Flow"), std::string::from("Values"),
                 std::string::from("Variables"), std::string::from("Entities"), std::string::from("Input"), std::string::from("Physics"),
-                std::string::from("Components"), std::string::from("Meshes"), std::string::from("Audio"), std::string::from("Debug")]) } };
+                std::string::from("Components"), std::string::from("Animation"), std::string::from("Meshes"), std::string::from("Audio"), std::string::from("Debug")]) } };
         std::graph::add_value_types(mut lib);
         lib.add_type(std::graph::type_spec{ .name = std::string::from("vec2<f32>"), .color = 0xD4A94A });
         lib.add_type(std::graph::type_spec{ .name = std::string::from("vec3<f32>"), .color = 0xE0B84F });
@@ -1333,6 +1462,38 @@ namespace GLT::script {
         get_mesh.outputs.push(GLT::script::pin_of("set", "bool", "Whether the entity sets it (else the recipe's own value counts)"));
         lib.add(move get_mesh);
 
+        mut std::graph::node_kind animate = GLT::script::kind_of("animate", "Animate", "Animation",
+            "Plays an animation graph on an entity and gives its inputs values: numbers, truths, the animations themselves. Run it every pass with what changes");
+        animate.settings = std::graph::settings_of<GLT::script::animate_settings>();
+        animate.open_settings = true;
+        animate.step_in = true;
+        animate.step_outs.push(std::string::from("then"));
+        animate.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
+        lib.add(move animate);
+
+        mut std::graph::node_kind fire = GLT::script::kind_of("fire_animation", "Fire animation trigger", "Animation",
+            "Fires a trigger of the entity's animation graph: it holds until a transition used it");
+        fire.settings = std::graph::settings_of<GLT::script::fire_settings>();
+        fire.step_in = true;
+        fire.step_outs.push(std::string::from("then"));
+        fire.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
+        lib.add(move fire);
+
+        mut std::graph::node_kind outputs = GLT::script::kind_of("get_animation_outputs", "Get animation outputs", "Animation",
+            "What the entity's animation graph tells back while it plays");
+        outputs.settings = std::graph::settings_of<GLT::script::outputs_settings>();
+        outputs.inputs.push(GLT::script::pin_of("entity", "entity", "Nothing linked: the entity running the graph"));
+        outputs.open_outputs = true;
+        lib.add(move outputs);
+
+        mut std::graph::node_kind on_event = GLT::script::kind_of("on_animation_event", "On animation event", "Animation",
+            "Runs when the entity's animation graph sends this event");
+        on_event.settings = std::graph::settings_of<GLT::script::animation_event_settings>();
+        on_event.entry = true;
+        on_event.step_outs.push(std::string::from("then"));
+        on_event.outputs.push(GLT::script::pin_of("value", "f32", "The number that came with it"));
+        lib.add(move on_event);
+
         mut std::graph::node_kind on_action = GLT::script::kind_of("on_input_action", "On input action", "Input",
             "Runs when an input action of the player that controls the entity changes: each way on for what happened this pass");
         on_action.settings = std::graph::settings_of<GLT::script::action_settings>();
@@ -1386,14 +1547,14 @@ namespace GLT::script {
     }
 
 
-    std::graph::library script_library_of(GLT::inspect::registry& inspectors) {
+    std::graph::library script_library_of(GLT::inspect::registry& inspectors, std::filesystem::path root) {
 
-        return GLT::script::library_of_entries(inspectors.entries());
+        return GLT::script::library_of_entries(inspectors.entries(), move root);
     }
 
 
     // The script nodes with the component nodes knowing the component types `entries`
-    private std::graph::library library_of_entries(std::span<GLT::inspect::component_entry> entries) {
+    private std::graph::library library_of_entries(std::span<GLT::inspect::component_entry> entries, std::filesystem::path root) {
 
         mut std::graph::library lib = GLT::script::script_library();
         mut std::hash_map<std::string, std::darray<std::graph::setting_spec>> fields = default;
@@ -1417,11 +1578,16 @@ namespace GLT::script {
             }
         }
         std::function<std::graph::node_kind(std::graph::document&, std::graph::node&, std::graph::node_kind)> shape =
-            [move fields, move with_parameters](std::graph::document& doc, std::graph::node& n, std::graph::node_kind kind) {
+            [move fields, move with_parameters, move root](std::graph::document& doc, std::graph::node& n, std::graph::node_kind kind) {
                 mut std::graph::node_kind out = std::graph::shape_variable_node(doc, n, move kind);
                 std::str k = n.kind.as_str();
                 if (k == "get_component" || k == "set_component" || k == "add_component" || k == "remove_component") {
                     out = GLT::script::shape_component_node(n, move out, fields, with_parameters);
+                } else if (k == "get_animation_outputs") {
+                    std::string graph = std::text::unquoted(doc.setting(n.id, "graph").value_or(std::string{}).as_str());
+                    for (std::graph::variable& v : GLT::script::animation_outputs(root.clone(), graph.as_str())) {
+                        out.outputs.push(std::graph::pin{ .name = v.name.clone(), .value_type = v.value_type.clone() });
+                    }
                 }
                 return out;
             };
@@ -1446,6 +1612,24 @@ namespace GLT::script {
             std::ok(t) => move t,
             std::error(_) => return out,
         };
+        if (recipe.ends_with(GLT::animation::graph_extension)) {
+            if (GLT::animation::read_animation_graph(text.as_str()) is std::ok(graph)) {
+                for (std::graph::parameter& p : graph.inputs) {
+                    mut std::graph::parameter one = p.clone();
+                    // (a control for each: a trigger is a truth, animations are files)
+                    if (one.value_type.as_str() == GLT::animation::trigger_type) { one.value_type = std::string::from("bool"); }
+                    else if (one.value_type.as_str() == GLT::animation::animation_type) {
+                        one.value_type = std::string::from("string");
+                        one.assets = std::string::from("ganim");
+                    } else if (one.value_type.as_str() == GLT::animation::space_type) {
+                        one.value_type = std::string::from("string");
+                        one.assets = std::string::from(GLT::animation::space_extension);
+                    }
+                    out.push(move one);
+                }
+            }
+            return out;
+        }
         if (!recipe.ends_with(".gpmesh")) {
             match (std::graph::read_document(text.as_str())) {
                 std::ok(doc) => { out = doc.parameters.clone(); },
@@ -1562,7 +1746,7 @@ namespace GLT::script {
         if (world.has_resource<GLT::script::component_access>()) {
             usize known = world.resource<GLT::script::component_access>().entries.length();
             if (world.resource<GLT::script::graph_files>().library_types != known) {
-                std::graph::library with = GLT::script::library_of_entries(world.resource<GLT::script::component_access>().entries.as_span());
+                std::graph::library with = GLT::script::library_of_entries(world.resource<GLT::script::component_access>().entries.as_span(), GLT::script::content_of(world));
                 world.resource_mut<GLT::script::graph_files>().library = move with;
                 world.resource_mut<GLT::script::graph_files>().library_types = known;
             }
@@ -1688,6 +1872,9 @@ namespace GLT::script {
             }
             if (state.problem.is_empty() && world.alive(e)) {
                 state.problem = GLT::script::run_input_events(mut world, e, file.doc, files.library, mut state.flow, code, seconds);
+                if (state.problem.is_empty() && world.alive(e)) {
+                    state.problem = GLT::script::run_animation_events(mut world, e, file.doc, files.library, mut state.flow, code, seconds);
+                }
                 if (!state.problem.is_empty()) { GLT::script::show_problem(mut world, GLT::script::problem_text(world, e, g.graph.as_str(), state.problem.as_str()).as_str()); }
             }
             // (the runs of entities that are gone or of entries taken off end: only those asked for are kept)
@@ -1861,7 +2048,7 @@ namespace GLT::script {
             .color = 0x5DA9E9,
             .create = [](std::str file) -> std::result<void, std::string> {
                 mut std::graph::document doc = std::graph::document{
-                    .header = std::string::from("// A script graph: double-click it to edit its nodes\n"),
+                    .header = std::string::from("A script graph: double-click it to edit its nodes"),
                 };
                 u64 start = doc.add_node("on_start", std::math::vec2::make(0.0, 0.0));
                 u64 say = doc.add_node("print", std::math::vec2::make(260.0, 0.0));

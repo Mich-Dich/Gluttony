@@ -66,6 +66,8 @@ namespace GLT::render {
         std::math::vec4                             down = default;
         f32                                         full = 0.0;
         f32                                         none = 1.0;
+        f32                                         usual = 1.0;
+        f32                                         beams = 0.0;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -124,6 +126,9 @@ namespace GLT::render {
         // read like published textures)
         std::option<GLT::render::laid_views> over_scene();
         std::option<GLT::render::shade_view> shaded_sun();
+
+        // How wet the features make the world's surfaces this frame (after record())
+        std::option<GLT::render::surface_wetness> wetness();
 
         // The scene views the features want drawn this frame (after record()): the renderer draws each into image_of_view, from
         // and back to VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, before anything that reads a published texture

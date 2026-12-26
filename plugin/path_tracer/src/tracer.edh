@@ -3,6 +3,7 @@ import std;
 import engine::render::compiled_shaders;
 import engine::plugin_system::i_renderer;
 import engine::platform::window_types;
+import engine::render::feature;
 import engine::render::feature_host;
 
 
@@ -105,6 +106,11 @@ namespace path_tracer {
     // scene. GLT_EMULATED_RAY_TRACING=1 lets it count anyway (the tests on a software device)
     std::option<std::string> ray_tracing_problem(vk::gpu_info& info);
 
+    // Why the device `info` describes shouldn't trace a scene for every frame of a game, in the same words; none: it
+    // can. What ray_tracing_problem says, and GPUs built into a processor: they have the hardware, but a frame's rays
+    // take them so long that the driver gives the device up. GLT_TRACE_ON_INTEGRATED=1 lets those count anyway
+    std::option<std::string> live_tracing_problem(vk::gpu_info& info);
+
     // TEMPLATE DECLARATION ============================================================================================
 
     // CLASS DECLARATION ===============================================================================================
@@ -156,7 +162,8 @@ namespace path_tracer {
 
         // Render thread, hosted: what the host's render features published this frame and their shade on the sun (the tracer has
         // none of its own then)
-        void set_published(std::darray<GLT::render::published_texture> textures, std::option<GLT::render::shade_view> shade) mut;
+        void set_published(std::darray<GLT::render::published_texture> textures, std::option<GLT::render::shade_view> shade,
+            std::option<GLT::render::surface_wetness> wet) mut;
 
         // Render thread, hosted: the scene's structures and the lighting `request` asks for recorded into the host's frame
         // `f` (its slot and command buffer), with a barrier after it for the host's fragment and compute shaders. The

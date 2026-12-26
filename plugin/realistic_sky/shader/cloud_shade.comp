@@ -14,20 +14,32 @@ void main() {
     }
     vec3 to_light = params.shade.xyz;
     float lit = 1.0;
-    if (to_light.y > 0.0 && params.layer.z > 0.0) {
-        // the place relative to the camera, on the base (params.shade_at.xy: where the camera is in the texture's square)
+    if (to_light.y > 0.0 && params.heights.y > params.heights.x) {
+        // the place relative to the camera, on the lowest clouds' base (params.shade_at.xy: where the camera is in the texture's square)
         vec2 off = (vec2(at) + 0.5) / vec2(size) * SHADE - params.shade_at.xy;
         off -= round(off / SHADE) * SHADE;
-        float way = (params.layer.y - params.layer.x) / to_light.y;
+        vec3 from = vec3(off.x, params.heights.x, off.y);
+        float end = (params.heights.y - params.heights.x) / to_light.y;
         float sum = 0.0;
-        const int STEPS = 12;
-        for (int i = 0; i < STEPS; i++) {
-            float t = way * (float(i) + 0.5) / float(STEPS);
-            vec3 p = vec3(off.x, params.layer.x, off.y) + to_light * t;
-            cloud_column c = column_over(p.xz);
-            if (c.cover > 0.0) {
-                sum += cloud_at(p, c, 1.0, 0.0) * way / float(STEPS);
+        const float STEPS = 12.0;
+        float t = -1.0;
+        for (int i = 0; i < (params.falling.w < 0.5 ? 12 : 24); i++) {
+            vec3 p = from + to_light * max(t, 0.0);
+            vec4 w = clouds_over(p, false);
+            float stride = (w.y - w.x) / to_light.y / STEPS;
+            if (t < 0.0) {
+                // (to the middle of the first step in the clouds here)
+                t = max((w.x - p.y) / to_light.y, 0.0) + 0.5 * stride;
+                p = from + to_light * t;
             }
+            if (t >= end) {
+                break;
+            }
+            cloud_column c = column_over(p, w);
+            if (c.cover > 0.0) {
+                sum += cloud_at(p, c, w, 1.0, 0.0) * stride;
+            }
+            t += w.z > 0.0 ? stride : max(stride, end / 16.0);
         }
         // (what is scattered a little onwards still comes from the sun's side)
         lit = exp(-0.4 * sum);

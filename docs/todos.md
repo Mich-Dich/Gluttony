@@ -1,7 +1,7 @@
 
 # Planned plugins
-- realistic sky: begun 2026-12-23 (`plugin/realistic_sky`: time, weather, the atmosphere, rain and snow, clouds); weather that
-  moves, wet surfaces and thunderstorms are left
+- realistic sky: begun 2026-12-23 (`plugin/realistic_sky`: time, weather, the atmosphere, rain and snow, clouds, weather and wetness by
+  place, lightning); weather that moves by itself, snow on the ground and thunder are left
   (`docs/roadmap/realistic_sky.md`)
 - Space background
 - ballistics (bullet tragectory, penetration, receshe, ...)
@@ -11,10 +11,11 @@
 # Engine structure
 - **The engine's files as YAML** (Edax has `std::serialize::yaml` and `std::serialize::binary` since 2026-12-24: one
   object saves and loads with the same calls, a struct's fields by reflection, `@std::serialize::skip` on what is not
-  saved; `~/workspace/edax/docs/design/stdlib/io/serialize.md`). Nothing in the engine uses them yet. What is binary
-  today and can't be read or merged by hand: prefabs (`.gprefab`), a world's entities and regions (`std::ecs`'s save),
-  assets in `std::asset`'s container, baked data. Candidates for YAML are the files a person edits or git merges
-  (prefabs, a world's entity files, settings); baked and large data (meshes, textures, shore maps) stays binary.
+  saved; `~/workspace/edax/docs/design/stdlib/io/serialize.md`). Done 2026-12-25: every graph (`.gpgraph`, `.gterrain`,
+  `.gpmesh`, `.genum`, `.gscript`) and the text files beside baked meshes. Left: what is binary today and can't be read or merged
+  by hand, prefabs (`.gprefab`) and a world's entities and regions (`std::ecs`'s save); and the text files in formats of their own:
+  worlds (`.world`), materials (`.gmat`, `.gminst`), widgets, input, settings. Baked and large data (meshes, textures, shore maps) and
+  `std::asset`'s container stay binary.
   Components would be written with `std::yaml::node_of` by their `@std::ecs::persist` name; decide per file kind,
   and keep reading the binary files that exist.
 - The engine is one program that its plugins link (done 2026-12-23). Left of it: a tool or a second program that wants
@@ -164,6 +165,12 @@ files.
   its body twice. Storm Keeper's ship no longer uses it.
 - Floating: a body that lies still is woken by the water's push every step, so it never sleeps; the sea under a body
   is looked at at 4 or 9 points, so waves shorter than a long hull are evened out under it.
+- **Areas with another weather or sea** (2026-12-25: `core/src/world/area`, `sky::weather_area`, `water::sea_area`), what is left:
+  - Nothing of it is measured on a real GPU: the clouds with areas ("sky: the clouds in view", the "sky: the weather by place"
+    maps), wet ground, the beams in the haze, the spray and the rain on the sea.
+  - New outline points made by the editor are not in its undo list.
+  - A turning ocean wind: the waves that are nearly flat in the ocean but high in an area turn at once there.
+  - The beams are Forward+'s only where its haze is thin; the noise of their nine reads shows a little towards a low sun.
 - **The shore map** (the sea's waves know the land: shelter, shallow water, surf; `plugin/water/README.md`), what is
   left:
   - The waves run on over the land (done 2026-12-23, `run_up`: they give way only as fast as they run, so they

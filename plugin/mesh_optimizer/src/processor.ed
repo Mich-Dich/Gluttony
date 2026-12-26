@@ -346,6 +346,7 @@ namespace mesh_optimizer {
         made.set_indices(data.get_indices());
         made.set_submeshes(data.get_submeshes());
         made.set_detail(move detail);
+        made.set_materials(data.get_materials());
         return made.share();
     }
 
@@ -448,6 +449,7 @@ namespace mesh_optimizer {
             made.set_indices(indices.as_span());
             if (!whole) { made.set_submeshes(parts.as_span()); }
             made.set_detail(data.get_detail().settings_only());
+            made.set_materials(data.get_materials());
             return std::ok(made.share());
         }
 

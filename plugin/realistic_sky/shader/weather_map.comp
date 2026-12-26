@@ -1,0 +1,65 @@
+// The weather by place where areas have another one than the world: two squares around the camera side by side, a near one (left)
+// and a far one. After the core's area.glsl. weather.ed's weather_in mixes the same way
+//
+//     clouds      from where to where they reach (m over the ground), the share of the sky they cover, their kind
+//     air         what it takes of the light per meter at the ground, the height it thins in (m), the share of it that falls, the share
+//                 the areas have in the weather (a thousandth off 0 and 1 where their edge isn't far)
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+const float CLOUD_WEIGHT = 0.02;
+const float LEAST_RATE = 0.05;
+const float VISIBLE_DEPTH = 3.912;
+const float BULGE = 300.0;
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(clouds);
+    if (at.x >= size.x || at.y >= size.y) {
+        return;
+    }
+    int side = size.y;
+    float half_width = at.x < side ? params.map.x : params.map.y;
+    vec2 place = ((vec2(at.x % side, at.y) + 0.5) / float(side) * 2.0 - 1.0) * half_width;
+    float shares[AREA_MOST];
+    float left = area_shares(place, shares);
+    float values[12];
+    float weight = left * (params.without[0].x + CLOUD_WEIGHT);
+    float thickness = left * exp(-params.without[1].x);
+    for (int k = 0; k < 12; k++) {
+        values[k] = params.without[k / 4][k % 4] * (k >= 1 && k <= 3 ? weight : k == 5 ? thickness : left);
+    }
+    int count = int(params.area_count.x);
+    for (int i = 0; i < count; i++) {
+        if (shares[i] > 0.0) {
+            float own = shares[i] * (area_value(i, 0) + CLOUD_WEIGHT);
+            float haze = shares[i] * exp(-area_value(i, 4));
+            weight += own;
+            thickness += haze;
+            for (int k = 0; k < 12; k++) {
+                values[k] += area_value(i, k) * (k >= 1 && k <= 3 ? own : k == 5 ? haze : shares[i]);
+            }
+        }
+    }
+    // (the clouds get lower towards an area's edge: a heap, not a slab)
+    float share = 1.0 - left;
+    float top = values[2] / weight + (values[3] - values[2]) / weight * (1.0 - 1.8 * share * (1.0 - share) * smoothstep(0.4, 0.9, values[1] / weight));
+    // whether the edge is so near that it may bulge to here
+    if (share <= 0.0 || share >= 1.0) {
+        float around = 0.0;
+        for (int i = 0; i < 8; i++) {
+            float turned = float(i) * 0.7853982;
+            around += 0.125 * (1.0 - area_shares(place + BULGE * 1.1 * vec2(cos(turned), sin(turned)), shares));
+        }
+        share = clamp(share, around > 0.0 ? 0.002 : 0.0, around < 0.9999 ? 0.998 : 1.0);
+    } else {
+        share = clamp(share, 0.002, 0.998);
+    }
+    float cover = values[0] < params.map.z ? 0.0 : values[0];
+    imageStore(clouds, at, vec4(values[2] / weight, max(top, values[2] / weight + 50.0), cover, values[1] / weight));
+    float takes = VISIBLE_DEPTH / exp(values[4]);
+    float rain = max(exp(values[6]) - LEAST_RATE, 0.0);
+    float snow = max(exp(values[7]) - LEAST_RATE, 0.0);
+    float falls = 0.00025 * pow(rain, 0.65) + 0.0015 * pow(snow, 0.8);
+    imageStore(air, at, vec4(takes, exp(values[5] / thickness), min(falls / takes, 0.7), share));
+}

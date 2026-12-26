@@ -115,6 +115,7 @@ namespace water {
         std::darray<water::wave>                    lenses = default;       // only the caustics (lens_count, the longest first)
         std::darray<water::breaker>                 breakers = default;     // the trains that break
         f32                                         breaking = 0.0;         // the share of their groups that do
+        f32                                         soft = 0.0;             // GLT::render::water_breaker::soft
         f32                                         chop = 0.0;             // how far crests lean: a wave's sideways move per meter of height
         f32                                         heights = 0.0;          // the waves' heights added up (the highest a crest can be)
         f32                                         usual = 0.0;            // how high its higher waves stand over the level (m): 1.41
@@ -124,6 +125,17 @@ namespace water {
         // ocean's square; none: the open sea everywhere)
         std::option<std::shared_ptr<GLT::render::water_calm>> calm = std::none;
         f32                                         peak_length = 0.0;      // m, the wavelength with the most energy
+        // where it is another sea (src/places; none: nowhere)
+        std::option<std::shared_ptr<GLT::render::water_places>> places = std::none;
+    }
+
+
+    // Which waves a sea has, whatever their heights: seas of the same form (and the same wind's direction, seed, depth and
+    // swell) are the same waves one by one, so one can be higher in some places than in others
+    struct sea_form {
+
+        bool                                        swell = false;          // it has a swell's waves
+        f32                                         breaker_height = 0.0;   // its breakers are as long as waves of this height (m; 0: it has none)
     }
 
 
@@ -322,6 +334,15 @@ namespace water {
 
     // The waves of `o`'s wind and water (the same ocean always gives the same waves)
     water::sea sea_of(water::ocean& o);
+
+    // The same with the waves of `form`: a swell or breakers `o` hasn't got are there without a height
+    water::sea sea_of(water::ocean& o, water::sea_form form);
+
+    // The form `o`'s own waves have
+    water::sea_form form_of(water::ocean& o);
+
+    // The waves, breakers and lean of the sea `land` is of a point of (another sea's, in one of its places)
+    water::sea sea_over(water::sea& s, GLT::render::water_land& land);
 
     // What `s`'s waves come to with their heights as they are: how far its crests lean (`choppiness` of what would fold
     // them over), its heights added up and its usual height

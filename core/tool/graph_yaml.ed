@@ -1,0 +1,110 @@
+// graph_yaml: rewrites the graphs of a folder as YAML, as the editor writes them when it saves one: procedural meshes
+// (.gpgraph, .gterrain, .gpmesh), their enums (.genum) and scripts (.gscript). The engine reads the files of before
+// 2026-12-25 too, so nothing has to be rewritten; this does all of a project at once, so that git shows it as one change.
+// A file is only written when what it says stays the same (it is read back and compared).
+//
+//     graph_yaml <folder> [--check]
+//
+//     --check       only say which files would change
+//
+// Built with `edaxc build graph_yaml` in core (build/graph_yaml/debug/graph_yaml).
+import std;
+import procmesh::graph;
+import procmesh::recipe;
+
+
+
+// Whether two documents say the same: their nodes with every setting, their links, steps, parameters and variables
+bool same_document(std::graph::document& a, std::graph::document& b) {
+
+    if (a.nodes.length() != b.nodes.length() || a.links.length() != b.links.length() || a.steps.length() != b.steps.length()
+        || a.parameters.length() != b.parameters.length() || a.variables.length() != b.variables.length() || a.blocks.length() != b.blocks.length()) { return false; }
+    for (usize i : 0..a.nodes.length()) {
+        if (a.nodes[i].id != b.nodes[i].id || a.nodes[i].kind != b.nodes[i].kind || a.nodes[i].settings.length() != b.nodes[i].settings.length()) { return false; }
+        for (usize k : 0..a.nodes[i].settings.length()) {
+            if (a.nodes[i].settings[k].text.replace(" ", "") != b.nodes[i].settings[k].text.replace(" ", "")) { return false; }
+        }
+    }
+    return true;
+}
+
+
+// The YAML of the graph file `path` with the text `text`, or why there is none
+std::result<std::string, std::string> as_yaml(std::str path, std::str text) {
+
+    if (path.ends_with(".genum")) {
+        return match (GLT::procmesh::parse_enum(text)) {
+            std::ok(e) => std::ok(GLT::procmesh::enum_text(e)),
+            std::error(p) => std::error(std::format(f"line {p.line}: {p.message.as_str()}")),
+        };
+    }
+    if (path.ends_with(".gpmesh")) {
+        return match (GLT::procmesh::parse_recipe(text)) {
+            std::ok(r) => std::ok(GLT::procmesh::write_recipe(r)),
+            std::error(p) => std::error(std::format(f"line {p.line}: {p.message.as_str()}")),
+        };
+    }
+    std::graph::document read = match (std::graph::read_document(text)) {
+        std::ok(d) => move d,
+        std::error(p) => return std::error(std::format(f"line {p.line}: {p.message.as_str()}")),
+    };
+    std::string made = std::graph::write_document(read);
+    return match (std::graph::read_document(made.as_str())) {
+        std::ok(again) => if (same_document(read, again)) { std::ok(move made) } else { std::error(std::string::from("it would say something else as YAML: left as it is")) },
+        std::error(p) => std::error(std::format(f"as YAML, line {p.line}: {p.message.as_str()}")),
+    };
+}
+
+
+i32 main(std::span<std::str> args) {
+
+    if (args.length() < 2) {
+        std::println("usage: graph_yaml <folder> [--check]");
+        return 2;
+    }
+    bool check_only = args.length() > 2 && args[2] == "--check";
+    mut usize changed = 0;
+    mut usize kept = 0;
+    mut usize failed = 0;
+    std::darray<std::filesystem::walk_entry<std::filesystem::path>> entries = match (std::filesystem::walk_all(std::filesystem::path::from(args[1]),
+        std::filesystem::walk_options{ .include_directories = false })) {
+        std::ok(found) => move found,
+        std::error(_) => {
+            std::println(f"{args[1]}: it can't be read");
+            return 1;
+        },
+    };
+    for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) {
+        std::str path = e.path.as_str();
+        if (!GLT::procmesh::is_graph_path(path) && !path.ends_with(".gpmesh") && !path.ends_with(".genum") && !path.ends_with(".gscript")) { continue; }
+        std::string text = match (std::filesystem::read_text(e.path.clone())) {
+            std::ok(t) => move t,
+            std::error(_) => {
+                std::println(f"{path}: it can't be read");
+                failed += 1;
+                continue;
+            },
+        };
+        std::string made = match (as_yaml(path, text.as_str())) {
+            std::ok(y) => move y,
+            std::error(why) => {
+                std::println(f"{path}: {why.as_str()}");
+                failed += 1;
+                continue;
+            },
+        };
+        if (made == text) {
+            kept += 1;
+            continue;
+        }
+        if (!check_only && std::filesystem::write_text(e.path.clone(), made.as_str()).is_error()) {
+            std::println(f"{path}: it can't be written");
+            failed += 1;
+            continue;
+        }
+        std::println(f"{if (check_only) { "would change" } else { "written" }}: {path}");
+        changed += 1;
+    }
+    std::println(f"{changed} {if (check_only) { "would change" } else { "written as YAML" }}, {kept} were already, {failed} left as they are");
+    return if (failed > 0) { 1 } else { 0 };
+}

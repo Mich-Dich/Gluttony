@@ -22,8 +22,8 @@ namespace path_tracer {
 
     // FUNCTION DECLARATION ============================================================================================
 
-    // A geometry on the GPU (its buffers written now) with a bottom-level structure made, not built, per part; `serial`
-    // tells it from a later mesh of the same entity. Triangle lists and strips are traced; the error says why a
+    // A geometry on the GPU (its buffers written now) with a bottom-level structure made, not built, per part of each of its
+    // levels of detail; `serial` tells it from a later mesh of the same geometry. Triangle lists and strips are traced; the error says why a
     // geometry isn't (points, lines, patches, no "position")
     std::result<path_tracer::gpu_mesh, std::string> make_mesh(vk::device<GLT::platform::vulkan>& g,
         GLT::render::geometry_data& data, u64 serial);
@@ -35,8 +35,18 @@ namespace path_tracer {
         u64 serial);
 
 
+    // The device address of a buffer that may not be there (0 then)
+    u64 address_of(std::option<vk::buffer<GLT::platform::vulkan>>& buffer);
+
+
     // The identity of the geometry a mesh was made of (GLT::render::identity_of; 0: none)
     usize identity_of(path_tracer::gpu_mesh& mesh);
+
+
+    // The level of `mesh` the rays meet where `model` places it (relative to the camera): the one a rasterizer draws there,
+    // or the last one with a shape where that draws a picture; none where it is too small to be shown, or smaller on the
+    // screen than `smallest`. `focal` is the projection's height (1 / tan(half the vertical field of view))
+    std::option<usize> level_shown(path_tracer::gpu_mesh& mesh, std::math::mat4x3& model, f32 focal, f32 smallest);
 
 
     // Records building the structures of the meshes in s.unbuilt into `command_buffer` (scratch from the slot's buffer,

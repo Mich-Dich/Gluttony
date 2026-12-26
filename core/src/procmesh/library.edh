@@ -20,8 +20,8 @@ namespace GLT::procmesh {
     // CONSTANTS =======================================================================================================
 
     // The add menu's groups in their order (the game's and the plugins' groups come after them)
-    compile_time std::array<std::static_str, 15> graph_categories = ["Make", "Curves", "Points", "Operations", "Values", "Variables",
-        "Change", "Join", "Solids", "Copy", "Attributes", "Groups", "Out", "Flow", "Code"];
+    compile_time std::array<std::static_str, 16> graph_categories = ["Make", "Curves", "Points", "Operations", "Values", "Variables",
+        "Change", "Join", "Solids", "Copy", "Attributes", "Groups", "Bones", "Out", "Flow", "Code"];
 
     // MACROS ==========================================================================================================
 

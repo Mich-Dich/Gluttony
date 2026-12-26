@@ -14,6 +14,14 @@ void main() {
     payload.emissive = max(h.o.emissive, vec3(0.0));
     payload.flags = h.flags;
     payload.opacity = clamp(h.o.opacity, 0.0, 1.0);
+    if ((h.flags & INSTANCE_ADDITIVE) != 0u) {
+        // it adds its light and takes none: all of that light, from a surface that nearly every path goes through
+        const float NEARLY_NOTHING = 1.0 / 1024.0;
+        vec3 own = payload.emissive + ((h.flags & INSTANCE_UNLIT) != 0u ? payload.base_color : vec3(0.0));
+        payload.emissive = own * (payload.opacity / NEARLY_NOTHING);
+        payload.base_color = vec3(0.0);
+        payload.opacity = NEARLY_NOTHING;
+    }
     payload.transmission = 0.0;
     payload.ior = max(h.o.ior, 1.0);
     payload.absorption = max(h.o.absorption, vec3(0.0));

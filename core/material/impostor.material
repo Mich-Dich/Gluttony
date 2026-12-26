@@ -1,0 +1,85 @@
+// The engine's impostor ("engine:impostor"): a flat card that shows a thing from far away by pictures of it, taken from
+// many sides and stitched into an atlas (procedural meshes: the billboard and atlas nodes make both). The card turns to
+// whoever looks, shows the picture taken from nearest there, and mixes it with the next one on the way between two. It is
+// lit like any surface, by the pictures' normals. An exported mesh gets an instance of it for its last level of detail.
+
+material {
+    blend = masked;
+    shading = lit;
+    two_sided = true;
+    alpha_cutoff = 0.5;
+}
+
+parameters {
+    texture color_map = "engine:white"          { group = "Pictures"; usage = color; wrap = clamp; description = "What is seen from each side, tile by tile; alpha is what it covers"; }
+    texture normal_map = "engine:flat_normal"   { group = "Pictures"; usage = normal; wrap = clamp; }
+    texture direction_map = "engine:black"      { group = "Pictures"; usage = linear; wrap = clamp; filter = nearest; description = "For every direction the nearest picture, the next one and how much of that is mixed in"; }
+    vec2    tiles = (1, 1)                      { group = "Pictures"; description = "How many pictures across and down"; }
+    vec3    center = (0, 0, 0)                  { group = "Card"; description = "Its middle on the mesh (m)"; }
+    vec2    half_size = (1, 1)                  { group = "Card"; description = "Half its width and height (m)"; }
+    float   forward = 0.35                      { group = "Card"; min = 0; max = 1; description = "How far it is moved towards the viewer, a share of its width: it doesn't cut into the ground behind it"; }
+    color   tint = (1, 1, 1, 1)                 { group = "Surface"; }
+    float   roughness = 0.85                    { group = "Surface"; min = 0; max = 1; }
+    float   specular = 0.3                      { group = "Surface"; min = 0; max = 1; }
+    float   translucency = 0                    { group = "Surface"; min = 0; max = 1; description = "How much of its diffuse light it lets out of its other side (leaves; the path tracer)"; }
+}
+
+// std::modeling::axes_of: to the right and up in a picture taken from `d`
+void picture_axes(vec3 d, out vec3 right, out vec3 up) {
+    vec3 above = abs(d.y) > 0.999 ? vec3(0.0, 0.0, d.y > 0.0 ? -1.0 : 1.0) : vec3(0.0, 1.0, 0.0);
+    right = normalize(cross(above, d));
+    up = cross(d, right);
+}
+
+void vertex(inout vertex_data v) {
+    vec3 middle = v.object_position + v.object_axes * params.center;
+    vec3 to = v.viewer.w > 0.5 ? v.viewer.xyz - middle : v.viewer.xyz;
+    vec3 d = inverse(v.object_axes) * to;
+    float far = length(d);
+    d = far > 1e-6 ? d / far : vec3(0.0, 0.0, 1.0);
+
+    // which pictures come closest (an octahedral map of all directions, +y in its middle)
+    vec3 n = d / (abs(d.x) + abs(d.y) + abs(d.z));
+    vec2 at = n.y >= 0.0 ? n.xz : (1.0 - abs(n.zx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.z >= 0.0 ? 1.0 : -1.0);
+    vec2 size = texture_size(params.direction_map);
+    vec4 near = sample_texture_level(params.direction_map, (min(floor((at * 0.5 + 0.5) * size), size - 1.0) + 0.5) / size, 0.0);
+    float first = floor(near.r * 255.0 + 0.5);
+    float second = floor(near.g * 255.0 + 0.5);
+    vec2 first_tile = vec2(mod(first, params.tiles.x), floor(first / params.tiles.x));
+    vec2 second_tile = vec2(mod(second, params.tiles.x), floor(second / params.tiles.x));
+
+    vec3 right;
+    vec3 up;
+    picture_axes(d, right, up);
+    vec2 corner = vec2(v.uv.x * 2.0 - 1.0, 1.0 - v.uv.y * 2.0) * params.half_size;
+    vec3 p = middle + v.object_axes * (right * corner.x + up * corner.y);
+    // along the line to the viewer: where it is seen stays the same
+    if (v.viewer.w > 0.5) {
+        p += (v.viewer.xyz - p) * min(params.forward * params.half_size.x * length(v.object_axes[0]) / max(length(to), 1e-6), 0.5);
+    }
+    v.world_position = p;
+    v.world_normal = normalize(v.object_axes * d);
+    v.world_tangent = vec4(normalize(v.object_axes * right), 1.0);
+    v.uv = (first_tile + v.uv) / params.tiles;
+    v.color = vec4((second_tile - first_tile) / params.tiles, near.b, params.half_size.x * length(v.object_axes[0]));
+}
+
+void surface(surface_input i, inout surface_output o) {
+    // no smaller than 16 pixels a picture: below that the pictures beside it would run in
+    vec2 tile = texture_size(params.color_map) / params.tiles;
+    float level = min(texture_level(params.color_map, i.uv), max(log2(min(tile.x, tile.y)) - 4.0, 0.0));
+    vec2 other = i.uv + i.color.xy;
+    float share = i.color.z;
+    vec4 a = sample_texture_level(params.color_map, i.uv, level);
+    vec4 b = sample_texture_level(params.color_map, other, level);
+    float cover = mix(a.a, b.a, share);
+    // what is made of leaves gets thinner in the smaller mip levels: it counts for more there
+    o.opacity = cover * (1.0 + level * 0.2);
+    o.base_color = (a.rgb * a.a * (1.0 - share) + b.rgb * b.a * share) / max(cover, 1e-3) * params.tint.rgb;
+    o.normal = normalize(mix(unpack_normal(sample_texture_level(params.normal_map, i.uv, level), 1.0),
+        unpack_normal(sample_texture_level(params.normal_map, other, level), 1.0), share));
+    o.roughness = params.roughness;
+    o.specular = params.specular;
+    o.translucency = params.translucency;
+    o.thickness = i.color.w * 1.4;
+}

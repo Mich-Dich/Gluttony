@@ -1,0 +1,237 @@
+import std;
+import render::material;
+import render::mesh;
+import render::scene;
+import procmesh::edits;
+
+
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The number of the level polygon `p` belongs to
+    private u32 level_at(std::modeling::geometry& g, std::modeling::handle level, u32 p) {
+
+        return if (level.valid()) { cast::saturate<u32>(g.get_i32(level, p)) } else { 0 };
+    }
+
+
+    private void put_value(mut GLT::render::instance_source& to, std::static_str name, GLT::render::parameter_value value) {
+
+        to.overrides.push(GLT::render::parameter_override{ .name = std::string::from(name), .value = move value });
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    f32 size_from(f32 distance, f32 radius) { return radius * GLT::procmesh::level_focal / distance.max(0.001); }
+
+
+    f32 distance_for(f32 size, f32 radius) { return radius * GLT::procmesh::level_focal / size.max(1.0e-6); }
+
+
+    void mark_level(mut std::modeling::geometry& g, u32 level, f32 distance) {
+
+        if (level > 0) {
+            std::modeling::handle hanging = g.find(std::modeling::owner::primitive, std::modeling::hang_name);
+            std::modeling::handle instance = g.find(std::modeling::owner::primitive, std::modeling::instance_name);
+            mut std::darray<bool> keep = default;
+            for (u32 p : 0..g.primitive_count()) {
+                keep.push(!std::modeling::is_collider(g, p) && (!hanging.valid() || g.get_text(hanging, p).is_empty())
+                    && (!instance.valid() || g.get_text(instance, p).is_empty()));
+            }
+            g.keep_primitives(keep.as_span());
+            g.remove_unused_points();           // (sockets are points without polygons)
+        }
+        std::modeling::handle number = g.add_integer_attribute(std::modeling::owner::primitive, GLT::procmesh::level_name, 0);
+        std::array<f32, 1> none = [0.0];
+        std::modeling::handle from = g.add_attribute(std::modeling::owner::primitive, GLT::procmesh::level_distance_name, 1, none.as_span());
+        for (u32 p : 0..g.primitive_count()) {
+            g.set_i32(number, p, cast::saturate<i32>(level));
+            g.set_f32(from, p, distance.max(0.0));
+        }
+    }
+
+
+    // The radius of the sphere around level `number` of `g`, as the mesh made of it has it
+    private f32 radius_of(std::modeling::geometry& g, std::modeling::handle level, u32 number) {
+
+        mut std::darray<std::math::vec3> seen = default;
+        for (u32 p : 0..g.primitive_count()) {
+            if (GLT::procmesh::level_at(g, level, p) != number || std::modeling::is_collider(g, p)) { continue; }
+            for (u32 k : 0..g.size_of(p)) { seen.push(g.positions[cast<usize>(g.point_of(p, k))]); }
+        }
+        if (seen.is_empty()) { return 0.0; }
+        return std::geometry::bounding_sphere(seen.as_span(), [](std::math::vec3& v) { return v; }).radius;
+    }
+
+
+    std::darray<GLT::procmesh::geometry_level> levels_of(std::modeling::geometry& g) {
+
+        std::modeling::handle level = g.find(std::modeling::owner::primitive, GLT::procmesh::level_name);
+        std::modeling::handle from = g.find(std::modeling::owner::primitive, GLT::procmesh::level_distance_name);
+        std::modeling::handle shows = g.find(std::modeling::owner::primitive, std::modeling::picture_name);
+        mut std::darray<GLT::procmesh::geometry_level> out = default;
+        mut std::darray<f32> pixels = default;
+        for (u32 p : 0..g.primitive_count()) {
+            if (!g.is_closed(p) || g.size_of(p) < 3 || std::modeling::is_collider(g, p)) { continue; }
+            u32 number = GLT::procmesh::level_at(g, level, p);
+            mut usize at = out.length();
+            for (usize i : 0..out.length()) { if (out[i].number == number) { at = i; } }
+            if (at == out.length()) {
+                out.push(GLT::procmesh::geometry_level{ .number = number, .picture = true });
+                pixels.push(0.0);
+            }
+            out[at].triangles += g.size_of(p) - 2;
+            if (from.valid()) { out[at].distance = out[at].distance.max(g.get_f32(from, p)); }
+            i32 picture = if (shows.valid()) { g.get_i32(shows, p) } else { -1 };
+            if (picture < 0 || cast::saturate<usize>(picture) >= g.pictures.length()) { out[at].picture = false; }
+            else {
+                std::modeling::picture& seen = *g.pictures[cast::saturate<usize>(picture)];
+                f32 density = cast::round<f32>(seen.width / seen.columns.max(1)) * 0.5 / seen.half.x.max(1.0e-6);
+                f32 across = std::math::sqrt(seen.half.x * seen.half.x + seen.half.y * seen.half.y) * 2.0;
+                pixels[at] = pixels[at].max(density * across);
+            }
+        }
+        if (out.is_empty()) { out.push(GLT::procmesh::geometry_level{}); }
+        for (usize i : 0..out.length()) { if (out[i].distance <= 0.0) { out[i].screen_size = GLT::procmesh::usual_size(out[i].triangles, if (out[i].picture) { pixels[i] } else { 0.0 }); } }
+        out.sort_by([](GLT::procmesh::geometry_level& a, GLT::procmesh::geometry_level& b) { return a.number < b.number; });
+        bool told = out.any([](GLT::procmesh::geometry_level& l) { return l.distance > 0.0; });
+        f32 radius = if (told) { GLT::procmesh::radius_of(g, level, out[0].number) } else { 0.0 };
+        out[0].screen_size = 1.0;
+        out[0].picture = out[0].picture && out.length() == 1;
+        for (usize i : 1..out.length()) {
+            if (out[i].distance > 0.0) { out[i].screen_size = GLT::procmesh::size_from(out[i].distance, radius); }
+            // (one that would come before the finer one's turn waits for it)
+            out[i].screen_size = out[i].screen_size.min(out[i - 1].screen_size * (if (i == 1) { 1.0 } else { 0.8 }));
+            if (out[i].picture && i + 1 < out.length()) { out[i].picture = false; }     // (pictures between shapes are drawn as they are)
+        }
+        return out;
+    }
+
+
+    f32 usual_size(u32 triangles, f32 pixels) {
+
+        if (pixels > 0.0) { return (pixels / GLT::procmesh::level_height).clamp(0.002, 0.7); }
+        // half of its triangles face the viewer and cover about half of the square around it, 18 pixels each
+        return (std::math::sqrt(18.0 * cast::round<f32>(triangles.max(1))) / GLT::procmesh::level_height).clamp(0.002, 0.7);
+    }
+
+
+    std::modeling::geometry level_geometry(std::modeling::geometry& g, u32 number) {
+
+        mut std::modeling::geometry out = g.clone();
+        std::modeling::handle level = out.find(std::modeling::owner::primitive, GLT::procmesh::level_name);
+        if (!level.valid()) { return if (number == 0) { out } else { std::modeling::geometry{} }; }
+        mut std::darray<bool> keep = default;
+        for (u32 p : 0..out.primitive_count()) { keep.push(GLT::procmesh::level_at(out, level, p) == number); }
+        out.keep_primitives(keep.as_span());
+        return out;
+    }
+
+
+    std::modeling::geometry level_alone(std::modeling::geometry& g, u32 number) {
+
+        std::modeling::handle level = g.find(std::modeling::owner::primitive, GLT::procmesh::level_name);
+        if (!level.valid()) { return g.clone(); }
+        mut u32 there = 0;
+        for (u32 p : 0..g.primitive_count()) {
+            u32 own = GLT::procmesh::level_at(g, level, p);
+            if (own <= number) { there = there.max(own); }
+        }
+        mut std::modeling::geometry out = GLT::procmesh::level_geometry(g, there);
+        out.remove_attribute(std::modeling::owner::primitive, GLT::procmesh::level_name);
+        out.remove_attribute(std::modeling::owner::primitive, GLT::procmesh::level_distance_name);
+        return out;
+    }
+
+
+    std::string picture_slot(std::modeling::picture& p) {
+
+        mut u64 h = std::graph::mix(cast<u64>(p.width), cast<u64>(p.height));
+        mut u64 word = 0;
+        for (usize i : 0..p.color.length()) {
+            word = (word << 8) | cast<u64>(p.color[i] ^ p.normal[i]);
+            if (i % 8 == 7) {
+                h = std::graph::mix(h, word);
+                word = 0;
+            }
+        }
+        for (std::math::vec3 v : p.views) { h = std::graph::mix(h, std::hash(std::format(f"{v.x:.3} {v.y:.3} {v.z:.3}").as_str())); }
+        return std::format(f"{GLT::procmesh::picture_prefix}{h:016x}");
+    }
+
+
+    GLT::render::instance_source picture_instance(std::modeling::picture& p, std::str color, std::str normal, std::str directions) {
+
+        mut GLT::render::instance_source out = GLT::render::instance_source{
+            .header = std::string::from("// Pictures of a mesh for far away, made by a procedural mesh\n"),
+            .parent = std::string::from(if (p.is_atlas()) { GLT::render::impostor_material } else { GLT::render::standard_material }) };
+        if (!p.is_atlas()) {
+            out.settings.blend = std::some(GLT::render::blend_mode::masked);
+            out.settings.two_sided = std::some(true);
+            GLT::procmesh::put_value(mut out, "base_color_map", GLT::render::parameter_value::texture(std::string::from(color)));
+            GLT::procmesh::put_value(mut out, "normal_map", GLT::render::parameter_value::texture(std::string::from(normal)));
+            GLT::procmesh::put_value(mut out, "roughness", GLT::render::parameter_value::number(0.85));
+            GLT::procmesh::put_value(mut out, "specular", GLT::render::parameter_value::number(0.3));
+            return out;
+        }
+        GLT::procmesh::put_value(mut out, "color_map", GLT::render::parameter_value::texture(std::string::from(color)));
+        GLT::procmesh::put_value(mut out, "normal_map", GLT::render::parameter_value::texture(std::string::from(normal)));
+        GLT::procmesh::put_value(mut out, "direction_map", GLT::render::parameter_value::texture(std::string::from(directions)));
+        GLT::procmesh::put_value(mut out, "tiles", GLT::render::parameter_value::vector(std::math::vec4::make(cast::round<f32>(p.columns), cast::round<f32>(p.rows), 0.0, 0.0)));
+        GLT::procmesh::put_value(mut out, "center", GLT::render::parameter_value::vector(std::math::vec4::make(p.center.x, p.center.y, p.center.z, 0.0)));
+        GLT::procmesh::put_value(mut out, "half_size", GLT::render::parameter_value::vector(std::math::vec4::make(p.half.x, p.half.y, 0.0, 0.0)));
+        return out;
+    }
+
+
+    std::darray<GLT::procmesh::picture_image> picture_images(std::modeling::picture& p) {
+
+        mut std::darray<GLT::procmesh::picture_image> out = default;
+        out.push(GLT::procmesh::picture_image{ .part = "color", .image = p.color_image() });
+        mut std::image::rgba8 normal = p.normal_image();
+        if (!p.is_atlas()) {
+            // the mesh's tangents run down the picture with its texture coordinates: green is down for them
+            for (usize i : 0..normal.pixels.length() / 4) { normal.pixels[i * 4 + 1] = 255 - normal.pixels[i * 4 + 1]; }
+        }
+        out.push(GLT::procmesh::picture_image{ .part = "normal", .image = move normal });
+        if (p.is_atlas()) { out.push(GLT::procmesh::picture_image{ .part = "directions", .image = p.direction_image() }); }
+        return out;
+    }
+
+
+    void add_pictures(mut GLT::render::material_library& materials, std::span<std::shared_ptr<std::modeling::picture>> pictures) {
+
+        for (std::shared_ptr<std::modeling::picture>& p : pictures) {
+            std::string name = GLT::procmesh::picture_slot(*p);
+            if (materials.instance_source_of(name.as_str()).is_some()) { continue; }
+            for (GLT::procmesh::picture_image& one : GLT::procmesh::picture_images(*p)) {
+                materials.add_texture(std::format(f"{name.as_str()}:{one.part}").as_str(), one.image.clone());
+            }
+            materials.add_instance(name.as_str(), GLT::procmesh::picture_instance(*p, std::format(f"{name.as_str()}:color").as_str(),
+                std::format(f"{name.as_str()}:normal").as_str(), std::format(f"{name.as_str()}:directions").as_str()));
+        }
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

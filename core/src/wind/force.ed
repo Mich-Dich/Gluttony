@@ -181,7 +181,7 @@ namespace GLT::wind {
     void push_bodies(mut std::ecs::world& world, mut GLT::physics::simulation& simulation) {
 
         if (!world.has_resource<GLT::wind::state>()) { return; }
-        GLT::wind::state blowing = world.resource<GLT::wind::state>();
+        GLT::wind::state blowing = world.resource<GLT::wind::state>().clone();
         if (blowing.push <= 0.0) { return; }
         mut std::darray<std::ecs::entity> loose = default;
         world.each([mut &loose](std::ecs::entity e, GLT::physics::rigid_body& b, GLT::physics::collider& c) {

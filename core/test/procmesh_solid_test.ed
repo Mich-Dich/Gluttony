@@ -411,15 +411,17 @@ void simplified_colliders() {
     GLT::procmesh::mark_collider(mut plate, GLT::physics::piece_kind::mesh, 1.0, 0.0);
     std::darray<GLT::physics::collider_piece> cut = GLT::procmesh::colliders_of(plate);
     run_time check (cut.length() == 4 && cut[0].indices.length() == 4 * 2 * 3) else "four mesh pieces of 4 quads (8 triangles) each";
-    // the text of a baked .colliders file, and back
+    // a baked .colliders file's values, and back
     mut std::darray<GLT::physics::collider_piece> samples = default;
     samples.push(box_pieces[0].clone());
     samples.push(pieces[0].clone());
     samples.push(cut[0].clone());
     for (GLT::physics::collider_piece& piece : samples) {
-        GLT::physics::collider_piece again = GLT::procmesh::collider_of_line(GLT::procmesh::collider_line(piece).as_str()).expect("it reads");
+        mut GLT::physics::collider_piece again = GLT::physics::collider_piece{};
+        mut std::darray<std::text::problem> problems = default;
+        std::yaml::read(std::yaml::parse(std::yaml::write(std::yaml::node_of(piece)).as_str()).expect("it reads"), mut again, "piece", mut problems);
         run_time check (again.kind == piece.kind && again.points.length() == piece.points.length() && again.indices.length() == piece.indices.length()
-            && std::math::length(again.center - piece.center) < 0.0001) else "a piece's line reads back";
+            && std::math::length(again.center - piece.center) < 0.0001) else "a piece reads back";
     }
     // a boolean keeps the marks: a collider cube with a bite out of it is still a collider piece
     mut std::modeling::geometry bitten = cube(2.0, std::math::vec3::make(0.0, 0.0, 0.0));

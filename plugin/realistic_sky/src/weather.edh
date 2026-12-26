@@ -1,5 +1,6 @@
 
 import std;
+import engine::world::area;
 import engine::inspect::marks;
 
 
@@ -16,6 +17,18 @@ namespace sky {
 
     // How dim something can get and still stand out from the sky behind it decides what `visibility` means (2 percent)
     compile_time f32 visible_depth = 3.912;
+
+    // CONSTANTS =======================================================================================================
+
+    // Which of an area's values (as_values) are its wind's speed and gustiness
+    compile_time usize wind_value = 9;
+    compile_time usize gust_value = 10;
+
+    // Mixed by the logarithm of it and this (mm/h): a rate can be 0
+    compile_time f32 least_rate = 0.05;
+
+    // What the heights and the kind of clouds weigh where there are none
+    compile_time f32 cloud_weight = 0.02;
 
     // TYPES ===========================================================================================================
 
@@ -44,6 +57,7 @@ namespace sky {
         f32                                         kind = 0.4;             // 0: a flat layer, 0.5: heaps, 1: a storm's towers
         f32                                         cloud_base = 1200.0;    // m over the ground
         f32                                         cloud_top = 1800.0;     // m over the ground
+        f32                                         high_clouds = 0.25;     // the share of thin ice clouds, some 9 km up
         f32                                         visibility = 120000.0;  // m
         f32                                         haze_height = 1200.0;   // m: the haze thins to a third every so many meters
         f32                                         rain = 0.0;             // mm/h
@@ -112,6 +126,11 @@ namespace sky {
         @std::ui::unit{ .text = "m" }
         @std::ui::tooltip{ .text = "How high over the ground the clouds end: thicker clouds let less light through" }
         f32                                         cloud_top = 1800.0;
+        @std::ui::group{ .name = "Clouds" }
+        @std::ui::label{ .text = "High clouds" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How much of the sky has thin clouds of ice, some nine kilometers up: veils and feathers behind everything else" }
+        f32                                         high_clouds = 0.25;
 
         @std::ui::group{ .name = "Air" }
         @std::ui::step{ .value = 100.0 }
@@ -168,6 +187,101 @@ namespace sky {
         bool operator==(sky::weather& other) = default;
     }
 
+
+    // Weather in one place: an area around its entity (or inside an outline, or along one) that has another weather than the
+    // world, seen from far away as well. The world needs a sky::day. Where areas lie over each other: GLT::area
+    @std::ecs::tracked
+    @std::ecs::persist{ .name = "sky.weather_area" }
+    struct weather_area {
+
+        @std::ui::group{ .name = "Area" }
+        @std::ui::tooltip{ .text = "Off: the weather here goes back to what it is without this area" }
+        bool                                        active = true;
+        @std::ui::group{ .name = "Area" }
+        @std::ui::flatten
+        GLT::area::edge                             edge = GLT::area::edge{ .radius = 1000.0, .width = 300.0, .transition = 500.0 };
+        @std::ui::group{ .name = "Area" }
+        @std::ui::label{ .text = "Transition time" }
+        @std::ui::step{ .value = 1.0 }
+        @std::ui::unit{ .text = "s" }
+        @std::ui::tooltip{ .text = "How long a change takes: this weather comes slowly when the area is switched on or changed, and goes slowly when it is switched off (while no game runs: a second at most)" }
+        f32                                         blend = 30.0;
+        @std::ui::group{ .name = "Area" }
+        @std::ui::label{ .text = "Show its edge" }
+        @std::ui::tooltip{ .text = "Lines in the Scene: where the weather is all this one, and fainter where its transition ends" }
+        bool                                        show_edge = true;
+
+        @std::ui::group{ .name = "Weather" }
+        @std::ui::tooltip{ .text = "A ready-made weather: sets every value below. A value changed afterwards makes it custom. Areas whose weathers differ by less than a tenth are one where they overlap; of others the one changed or switched on last counts" }
+        sky::weather_preset                         preset = sky::weather_preset::storm;
+
+        @std::ui::group{ .name = "Clouds" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "The share of the sky the clouds cover" }
+        f32                                         cover = 1.0;
+        @std::ui::group{ .name = "Clouds" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "0: a flat layer, 0.5: heaps, 1: a storm's towers" }
+        f32                                         kind = 1.0;
+        @std::ui::group{ .name = "Clouds" }
+        @std::ui::label{ .text = "Base" }
+        @std::ui::step{ .value = 10.0 }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How high over the ground the clouds begin" }
+        f32                                         cloud_base = 500.0;
+        @std::ui::group{ .name = "Clouds" }
+        @std::ui::label{ .text = "Top" }
+        @std::ui::step{ .value = 10.0 }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How high over the ground the clouds end: thicker clouds let less light through" }
+        f32                                         cloud_top = 10000.0;
+        @std::ui::group{ .name = "Clouds" }
+        @std::ui::label{ .text = "High clouds" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How much of the sky has thin clouds of ice, some nine kilometers up: veils and feathers behind everything else" }
+        f32                                         high_clouds = 0.7;
+        @std::ui::group{ .name = "Air" }
+        @std::ui::step{ .value = 100.0 }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How far one can see at the ground: 120000 on a clear day, 5000 in rain, 100 in fog" }
+        f32                                         visibility = 2500.0;
+        @std::ui::group{ .name = "Air" }
+        @std::ui::step{ .value = 10.0 }
+        @std::ui::unit{ .text = "m" }
+        @std::ui::tooltip{ .text = "How high the haze goes: it thins to a third every so many meters" }
+        f32                                         haze_height = 1200.0;
+        @std::ui::group{ .name = "Air" }
+        @std::ui::step{ .value = 0.1 }
+        @std::ui::unit{ .text = "C" }
+        f32                                         temperature = 14.0;
+        @std::ui::group{ .name = "Rain and snow" }
+        @std::ui::step{ .value = 0.1 }
+        @std::ui::unit{ .text = "mm/h" }
+        @std::ui::tooltip{ .text = "0.5: drizzle, 6: rain, 35: a cloudburst" }
+        f32                                         rain = 35.0;
+        @std::ui::group{ .name = "Rain and snow" }
+        @std::ui::step{ .value = 0.1 }
+        @std::ui::unit{ .text = "mm/h" }
+        @std::ui::tooltip{ .text = "As the water it melts to: 1 is light snow, 10 heavy" }
+        f32                                         snow = 0.0;
+        @std::ui::group{ .name = "Rain and snow" }
+        @std::ui::step{ .value = 0.1 }
+        @std::ui::unit{ .text = "/min" }
+        f32                                         lightning = 4.0;
+        @std::ui::group{ .name = "Wind" }
+        @std::ui::label{ .text = "Speed" }
+        @std::ui::range{ .min = 0.0, .max = 60.0 }
+        @std::ui::unit{ .text = "m/s" }
+        f32                                         wind = 22.0;
+        @std::ui::group{ .name = "Wind" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        f32                                         gustiness = 0.5;
+
+        // when it was changed last, among the world's areas
+        @std::ui::hidden
+        u64                                         changed = 0;
+    }
+
     // FUNCTION DECLARATION ============================================================================================
 
     // The conditions of `preset`; of custom: clear's
@@ -185,6 +299,23 @@ namespace sky {
     // The weather `share` (0 to 1) of the way from `from` to `to`. What spans many sizes (how far one sees, how much it
     // rains) goes evenly in its size, not its meters
     sky::conditions between(sky::conditions& from, sky::conditions& to, f32 share);
+
+    // The conditions `a`'s fields say, and `a` with others
+    sky::conditions conditions_of(sky::weather_area& a);
+    sky::weather_area with_conditions(sky::weather_area a, sky::conditions& c);
+
+    // As settled above
+    sky::weather_area settled(sky::weather_area a, sky::weather_preset before);
+
+    // Conditions as the numbers GLT::area compares and mixes (what spans many sizes: its logarithm), what each of them ranges
+    // over, and conditions of those numbers. Clouds are mixed by how many there are: at the edge of a storm under a clear sky
+    // there are fewer of the storm's clouds, not lower ones; how high haze goes by how thick it is (shader/weather_map.comp does the same)
+    std::array<f32, 16> as_values(sky::conditions& c);
+    std::array<f32, 16> value_spans();
+    sky::conditions of_values(std::array<f32, 16>& values);
+
+    // The weather at `at` where `world_wide` is without areas
+    sky::conditions weather_in(GLT::area::field& areas, std::math::vec2<f64> at, sky::conditions& world_wide);
 
     // Moves `blend` on by `seconds` towards `goal`; another goal than before starts from where it is now and takes `over`
     // seconds. The very first goal is there at once

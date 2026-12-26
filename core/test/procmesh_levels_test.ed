@@ -1,0 +1,206 @@
+import std;
+import physics::body;
+import prefab::prefab;
+import procmesh::component;
+import procmesh::convert;
+import procmesh::export;
+import procmesh::graph;
+import procmesh::levels;
+import procmesh::nodes;
+import procmesh::output;
+import procmesh::recipe;
+import render::follow;
+import render::material;
+import render::mesh;
+import render::mesh_keeper;
+import render::scene;
+import script::script;
+
+
+
+// Levels of detail of procedural meshes and their way to a static mesh asset: the lod, lod_only, reduce, billboard and
+// atlas nodes in a graph (a loop over the angles, the billboard's second output), the mesh made of the levels, the
+// export with its files, distances, colliders and variants, instances of a static mesh and the meshes a renderer shares
+// between entities. `edaxc test` in core runs it
+
+// A ball, its two simpler levels and the pictures from around it, a collider with it
+private compile_time std::static_str ball_graph = "procedural_graph:\n  seed: 1\nvariables:\n  - name: seen\n    type: geometry\nnodes:\n  - id: 1\n    kind: start\n  - id: 2\n    kind: sphere\n    settings:\n      radius: 2\n      segments: 32\n      rings: 16\n  - id: 3\n    kind: reduce\n    settings:\n      keep: 0.3\n  - id: 4\n    kind: lod\n    settings:\n      level: 1\n      distance: 25\n  - id: 5\n    kind: for\n    settings:\n      count: 4\n  - id: 6\n    kind: billboard\n    settings:\n      yaw: $index * 90\n      size: 48\n  - id: 7\n    kind: get_variable\n    settings:\n      variable: \"seen\"\n  - id: 8\n    kind: merge\n  - id: 9\n    kind: set_variable\n    settings:\n      variable: \"seen\"\n  - id: 10\n    kind: get_variable\n    settings:\n      variable: \"seen\"\n  - id: 11\n    kind: atlas\n  - id: 12\n    kind: lod\n    settings:\n      level: 2\n  - id: 13\n    kind: merge\n  - id: 14\n    kind: output\nsteps: [1 -> 2, 2 -> 3, 3 -> 4, 4 -> 5, 5 -> 6, 6 -> 8, 8 -> 9, 5.1 -> 11, 11 -> 12, 12 -> 13, 13 -> 14]\nlinks: [2 -> 3.0, 3 -> 4.0, 2 -> 6.0, 7 -> 8.0, 6 -> 8.0, 8 -> 9.0, 10 -> 11.0, 11 -> 12.0, 2 -> 13.0, 4 -> 13.0, 12 -> 13.0, 13 -> 14.0]\n";
+
+
+// Balls as instances of a static mesh in variants
+private compile_time std::static_str field_graph = "procedural_graph:\n  seed: 1\nnodes:\n  - id: 1\n    kind: start\n  - id: 2\n    kind: grid\n    settings:\n      size: (40, 40)\n      columns: 4\n      rows: 4\n  - id: 3\n    kind: instance\n    settings:\n      recipe: \"ball_#.gmesh\"\n      variants: 2\n  - id: 4\n    kind: merge\n  - id: 5\n    kind: output\nsteps: [1 -> 2, 2 -> 3, 3 -> 4, 4 -> 5]\nlinks: [2 -> 3.1, 2 -> 4.0, 3 -> 4.0, 4 -> 5.0]\n";
+
+
+GLT::procmesh::generator_registry registry_of_nodes() {
+
+    mut GLT::procmesh::generator_registry registry = GLT::procmesh::generator_registry::make();
+    GLT::procmesh::register_builtin_nodes(mut registry);
+    return registry;
+}
+
+
+std::modeling::geometry made_by(GLT::procmesh::graph_program& program) {
+
+    std::darray<GLT::script::field_value> none = default;
+    mut GLT::procmesh::graph_cache cache = GLT::procmesh::graph_cache{};
+    mut GLT::procmesh::context ctx = GLT::procmesh::context::make(1);
+    GLT::procmesh::graph_result r = GLT::procmesh::evaluate_graph(program, none.as_span(), 0, mut cache, mut ctx);
+    run_time check (r.problem.is_empty()) else f"the graph builds: {r.problem.as_str()}";
+    return r.made.clone().expect("made");
+}
+
+
+// The nodes: three levels, the last one an atlas of four pictures
+std::modeling::geometry nodes_make_levels() {
+
+    GLT::procmesh::generator_registry registry = registry_of_nodes();
+    GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(ball_graph).expect("it reads");
+    std::modeling::geometry g = made_by(GLT::procmesh::program_of(asset, registry, std::none).expect("its nodes"));
+    std::darray<GLT::procmesh::geometry_level> levels = GLT::procmesh::levels_of(g);
+    run_time check (levels.length() == 3 && !levels[0].picture && !levels[1].picture && levels[2].picture) else f"three levels ({levels.length()})";
+    run_time check (levels[1].triangles * 3 < levels[0].triangles * 11 / 10 && levels[1].triangles > levels[0].triangles / 5)
+        else f"a third of the triangles ({levels[1].triangles} of {levels[0].triangles})";
+    run_time check ((levels[1].distance - 25.0).abs() < 0.01 && levels[2].distance == 0.0 && levels[2].screen_size < levels[1].screen_size)
+        else f"the distance given, the picture's worked out behind it ({levels[1].screen_size}, {levels[2].screen_size})";
+    std::darray<std::shared_ptr<std::modeling::picture>> pictures = std::modeling::pictures_shown(g);
+    run_time check (pictures.length() == 1 && (*pictures[0]).views.length() == 4) else "one atlas of four sides";
+
+    // one of them alone is something without levels
+    std::modeling::geometry middle = GLT::procmesh::level_alone(g, 1);
+    run_time check (GLT::procmesh::levels_of(middle).length() == 1 && GLT::procmesh::levels_of(middle)[0].triangles == levels[1].triangles) else "a level alone";
+
+    // the billboard's second output is the way to the camera
+    GLT::procmesh::node_table billboard = registry.find_node("billboard").expect("the node").clone();
+    std::darray<GLT::procmesh::node_output> also = GLT::procmesh::also_outputs(billboard);
+    run_time check (also.length() == 1 && also[0].name.as_str() == "direction") else "a second output";
+
+    // and the same in Edax
+    GLT::procmesh::edax_recipe code = GLT::procmesh::graph_to_edax(asset, registry, "ball", GLT::procmesh::convert_settings{}).expect("it converts");
+    run_time check (code.body.contains("billboard")) else "a billboard in code";
+    return g;
+}
+
+
+// The mesh drawn without an export: its own levels, the picture's level marked
+void mesh_of_levels(std::modeling::geometry& g) {
+
+    GLT::render::mesh_asset mesh = GLT::procmesh::to_mesh(g).expect("a mesh");
+    GLT::render::mesh_detail& detail = (*mesh.data).get_detail();
+    run_time check (detail.levels.length() == 2 && detail.picture_level && detail.levels[0].triangles < 500 && detail.levels[1].triangles == 2)
+        else f"two levels after the finest ({detail.levels.length()})";
+    run_time check (mesh.slots.any([](GLT::render::material_slot& s) { return s.name.starts_with(GLT::procmesh::picture_prefix); })) else "a slot for the picture";
+    // the distance as the renderer uses it: a size on the screen
+    f32 radius = mesh.bounds.sphere.radius;
+    run_time check ((GLT::procmesh::distance_for(detail.levels[0].screen_size, radius) - 25.0).abs() < 1.5)
+        else f"level 1 from 25 m on ({GLT::procmesh::distance_for(detail.levels[0].screen_size, radius)})";
+}
+
+
+// The export: files that load as a normal static mesh, other distances, levels made where there are none, variants
+void exported(std::modeling::geometry& g) {
+
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-levels-test-{std::time::wall_time::now().unix_nanoseconds()}").as_str();
+    _ = std::filesystem::create_directories(root);
+    mut GLT::procmesh::export_settings settings = GLT::procmesh::export_settings{ .hidden_from = 400.0 };
+    settings.distances.push(40.0);
+    mut GLT::procmesh::mesh_export made = GLT::procmesh::make_export(g, settings).expect("exported");
+    run_time check (made.levels.length() == 3 && (made.levels[1].distance - 40.0).abs() < 0.01 && made.pictures.length() == 1) else "the distance asked for";
+    std::array<f32, 2> farther = [60.0, 120.0];
+    GLT::procmesh::set_distances(mut made, farther.as_span(), 400.0);
+    run_time check ((made.levels[1].distance - 60.0).abs() < 0.01 && (made.levels[2].distance - 120.0).abs() < 0.01) else "changed afterwards";
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::render::register_meshes(mut assets);
+        GLT::render::register_materials(mut assets);
+        std::darray<std::string> files = GLT::procmesh::write_export(mut assets, "ball_1.gmesh", made).expect("written");
+        for (std::string& file : files) { run_time check (std::filesystem::exists(root / file.as_str())) else f"{file.as_str()} is there"; }
+        run_time check (files.length() == 5) else f"the mesh, its material and three images ({files.length()})";
+        GLT::procmesh::write_export(mut assets, "ball_2.gmesh", made).expect("written");
+        // again over it: the asset stays the one things refer to
+        std::uuid before = assets.load<GLT::render::mesh_asset>("ball_1.gmesh").expect("it loads").asset();
+        GLT::procmesh::write_export(mut assets, "ball_1.gmesh", made).expect("written again");
+        run_time check (assets.load<GLT::render::mesh_asset>("ball_1.gmesh").expect("it loads").asset() == before) else "the same asset after a new export";
+    }
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+        GLT::render::register_meshes(mut assets);
+        GLT::render::register_materials(mut assets);
+        std::asset::ref<GLT::render::mesh_asset> file = assets.load<GLT::render::mesh_asset>("ball_1.gmesh").expect("it loads");
+        GLT::render::mesh_asset& loaded = assets.get(file).expect("there");
+        GLT::render::mesh_detail& detail = (*loaded.data).get_detail();
+        run_time check (detail.levels.length() == 2 && detail.picture_level) else "its levels in the file";
+        run_time check (loaded.slots.any([](GLT::render::material_slot& s) { return s.name.as_str() == "ball_1_far.gminst"; })) else "its material a file too";
+        run_time check ((GLT::procmesh::distance_for(detail.levels[1].screen_size, made.radius) - 120.0).abs() < 0.5) else "the distances kept";
+        std::asset::ref<GLT::render::texture_asset> picture = assets.load<GLT::render::texture_asset>("ball_1_far_color.gtex").expect("its picture");
+        std::image::rgba8 color = assets.get(picture).expect("there").image.clone();
+        run_time check (color.width == (*made.pictures[0]).width && color.pixels.length() == (*made.pictures[0]).color.length()) else "the atlas as it was";
+    }
+
+    // a geometry without levels: made by simplifying, or none
+    std::modeling::geometry plain = std::modeling::sphere(1.0, 32, 16);
+    run_time check (GLT::procmesh::make_export(plain, GLT::procmesh::export_settings{}).expect("exported").levels.length() == 1) else "no levels asked for, none made";
+    GLT::procmesh::mesh_export simpler = GLT::procmesh::make_export(plain, GLT::procmesh::export_settings{ .made_levels = 2 }).expect("exported");
+    run_time check (simpler.levels.length() == 3 && simpler.levels[2].triangles < simpler.levels[1].triangles && simpler.levels[2].distance > simpler.levels[1].distance)
+        else "two levels made, each simpler and farther away";
+
+    static_instances(root);
+    _ = std::filesystem::remove_all(root);
+}
+
+
+// Instances of a static mesh: entities with that mesh asset, nothing built for them, a few meshes for many
+void static_instances(std::filesystem::path& root) {
+
+    std::filesystem::write_text(root / "field.gpgraph", field_graph).expect("written");
+    mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("a content root");
+    GLT::render::register_meshes(mut assets);
+    GLT::render::register_materials(mut assets);
+    mut GLT::procmesh::generator_registry generators = registry_of_nodes();
+    mut GLT::procmesh::variant_cache variants = GLT::procmesh::variant_cache{};
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::render::register_components(mut world);
+    GLT::render::register_follow(mut world);
+    GLT::physics::register_components(mut world);
+    world.register_component<GLT::render::mesh>();
+    GLT::procmesh::register_components(mut world);
+    GLT::prefab::register_components(mut world);
+    std::ecs::entity e = world.spawn(GLT::render::transform{}, GLT::procmesh::procedural_mesh{ .recipe = std::string::from("field.gpgraph"),
+        .when = GLT::procmesh::build_when::live });
+    mut std::darray<std::ecs::entity> shown = default;
+    for (u32 i : 0..2000) {
+        GLT::procmesh::update_procedural_meshes(mut world, mut generators, mut assets, std::none, mut variants, 1, 0.016, false);
+        world.update();
+        shown.clear();
+        for (std::ecs::entity c : world.children_of(e)) { if (world.has<GLT::render::mesh>(c)) { shown.push(c); } }
+        if (shown.length() == 25) { break; }
+        std::thread::sleep(std::time::duration::milliseconds(5));
+    }
+    run_time check (shown.length() == 25) else f"25 balls ({shown.length()})";
+    // each shows one of the two files, and no recipe of its own
+    mut GLT::render::shared_meshes<u32> held = GLT::render::shared_meshes<u32>::make();
+    for (std::ecs::entity c : shown) {
+        run_time check (!world.has<GLT::procmesh::procedural_mesh>(c)) else "a static mesh, nothing to build";
+        std::asset::ref<GLT::render::mesh_asset> file = assets.load<GLT::render::mesh_asset>(world.get<GLT::render::mesh>(c).asset.path()).expect("it loads");
+        usize identity = GLT::render::identity_of(*assets.get(file).expect("there").data);
+        if (!held.has(identity)) { held.add(identity, 7); }
+        run_time check (held.give(c, identity).is_none()) else "nothing let go of while they come";
+    }
+    run_time check (held.length() == 2 && held.entities() == 25) else f"two meshes for all of them ({held.length()})";
+
+    // the renderer's side: a mesh goes with the last entity that shows it
+    usize first = held.shown_by(shown[0]);
+    mut u32 gone = 0;
+    for (std::ecs::entity c : shown) { if (held.shown_by(c) == first && held.take_from(c).is_some()) { gone += 1; } }
+    run_time check (gone == 1 && held.length() == 1 && !held.has(first) && held.entities() < 25) else "let go of once, with the last one";
+    GLT::procmesh::finish_variant_builds(mut variants);
+}
+
+
+i32 main() {
+
+    std::modeling::geometry g = nodes_make_levels();
+    mesh_of_levels(g);
+    exported(g);
+    std::println("levels: every check passed");
+    return 0;
+}

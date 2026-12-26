@@ -1,0 +1,2311 @@
+import std;
+import animation::skeleton;
+import animation::clip;
+import animation::pose;
+import animation::motion;
+import animation::blend_space;
+import animation::bone_map;
+import animation::graph;
+import animation::animator;
+import animation::ik;
+import render::scene;
+import inspect::registry;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace GLT::animation {
+
+    // CONSTANTS =======================================================================================================
+
+    // How often the files of graphs, blend spaces and bone maps are looked at for changes (seconds)
+    private compile_time f64 look_every = 1.0;
+
+    // The functions of expressions a value may call, by the index value_does::called has
+    private compile_time std::array<std::static_str, 25> value_functions = ["abs", "floor", "ceil", "round", "sqrt", "sin", "cos", "tan", "min", "max",
+        "clamp", "lerp", "pow", "if", "length", "x", "y", "z", "w", "dot", "cross", "normalize", "distance", "rotate_y", "sign"];
+
+    // How deep values and poses may go into each other
+    private compile_time u32 deepest = 60;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // Which object a shared pointer shares: the same number for the same one
+    private template<type T>
+    usize address_in(std::shared_ptr<T>& shared) {
+
+        T& one = *shared;
+        return unsafe { cast::reinterpret<usize>(std::raw::address_of(one)) };
+    }
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    private std::math::mat4x3 matrix_of(std::math::transform t) { return std::math::mat4x3::trs(t.translation, t.rotation, t.scale); }
+
+
+    private std::array<f32, 4> listed(std::math::vec4 v) { return [v.x, v.y, v.z, v.w]; }
+
+
+    private std::math::vec4 from_list(std::array<f32, 4> v) { return std::math::vec4::make(v[0], v[1], v[2], v[3]); }
+
+
+    // A graph's value as numbers (a text: none)
+    private std::math::vec4 numbers_of(std::graph::value& v) {
+
+        return std::math::vec4::make(cast::round<f32>(v.numbers[0]), cast::round<f32>(v.numbers[1]), cast::round<f32>(v.numbers[2]), cast::round<f32>(v.numbers[3]));
+    }
+
+
+    // The parts a value of type `written` has (0: it is no number)
+    private u32 width_of(std::str written) {
+
+        if (written.starts_with("vec2")) { return 2; }
+        if (written.starts_with("vec3")) { return 3; }
+        if (written.starts_with("vec4")) { return 4; }
+        if (written == "string" || written == GLT::animation::animation_type || written == GLT::animation::space_type) { return 0; }
+        return 1;
+    }
+
+
+    // `a` and `b` as wide as each other: a number goes to every part of a vector
+    private u32 widened(mut GLT::animation::value_number& a, mut GLT::animation::value_number& b) {
+
+        if (a.width == 1 && b.width > 1) { a = GLT::animation::value_number{ .parts = std::math::vec4::make(a.parts.x, a.parts.x, a.parts.x, a.parts.x), .width = b.width }; }
+        if (b.width == 1 && a.width > 1) { b = GLT::animation::value_number{ .parts = std::math::vec4::make(b.parts.x, b.parts.x, b.parts.x, b.parts.x), .width = a.width }; }
+        return a.width.max(b.width);
+    }
+
+
+    private GLT::animation::value_number single(f32 v) { return GLT::animation::value_number{ .parts = std::math::vec4::make(v, 0.0, 0.0, 0.0) }; }
+
+
+    // Function `which` of value_functions with `args`
+    private GLT::animation::value_number call_function(u32 which, std::span<GLT::animation::value_number> args) {
+
+        GLT::animation::value_number none = GLT::animation::value_number{};
+        mut GLT::animation::value_number a = if (args.length() > 0) { args[0] } else { none };
+        mut GLT::animation::value_number b = if (args.length() > 1) { args[1] } else { none };
+        mut GLT::animation::value_number c = if (args.length() > 2) { args[2] } else { none };
+        std::math::vec3 a3 = std::math::vec3::make(a.parts.x, a.parts.y, a.parts.z);
+        std::math::vec3 b3 = std::math::vec3::make(b.parts.x, b.parts.y, b.parts.z);
+        // (sin, cos and tan take degrees, as everywhere in graphs)
+        match (which) {
+            14 => {
+                std::array<f32, 4> p = GLT::animation::listed(a.parts);
+                mut f32 sum = 0.0;
+                for (u32 i : 0..a.width.min(4)) { sum += p[cast<usize>(i)] * p[cast<usize>(i)]; }
+                return GLT::animation::single(std::math::sqrt(sum));
+            },
+            15 => return GLT::animation::single(a.parts.x),
+            16 => return GLT::animation::single(a.parts.y),
+            17 => return GLT::animation::single(a.parts.z),
+            18 => return GLT::animation::single(a.parts.w),
+            19 => return GLT::animation::single(std::math::dot(a.parts, b.parts)),
+            20 => {
+                std::math::vec3 v = std::math::cross(a3, b3);
+                return GLT::animation::value_number{ .parts = std::math::vec4::make(v.x, v.y, v.z, 0.0), .width = 3 };
+            },
+            21 => {
+                f32 long = std::math::length(a.parts);
+                return GLT::animation::value_number{ .parts = if (long > 1.0e-9) { a.parts * (1.0 / long) } else { a.parts }, .width = a.width };
+            },
+            22 => return GLT::animation::single(std::math::length(a.parts - b.parts)),
+            23 => {
+                std::math::vec3 v = std::math::quat::from_axis_angle(std::math::vec3::make(0.0, 1.0, 0.0), std::math::deg(b.parts.x)) * a3;
+                return GLT::animation::value_number{ .parts = std::math::vec4::make(v.x, v.y, v.z, 0.0), .width = 3 };
+            },
+            13 => return if (a.parts.x != 0.0) { b } else { c },
+            _ => {},
+        }
+        mut u32 width = GLT::animation::widened(mut a, mut b);
+        if (args.length() > 2) {
+            width = GLT::animation::widened(mut a, mut c);
+            width = GLT::animation::widened(mut b, mut c).max(width);
+        }
+        std::array<f32, 4> p = GLT::animation::listed(a.parts);
+        std::array<f32, 4> q = GLT::animation::listed(b.parts);
+        std::array<f32, 4> r = GLT::animation::listed(c.parts);
+        mut std::array<f32, 4> out = [0.0, 0.0, 0.0, 0.0];
+        for (usize i : 0..4) {
+            out[i] = match (which) {
+                0 => p[i].abs(),
+                1 => p[i].floor(),
+                2 => p[i].ceil(),
+                3 => p[i].round(),
+                4 => std::math::sqrt(p[i].max(0.0)),
+                5 => std::math::sin(std::math::deg(p[i])),
+                6 => std::math::cos(std::math::deg(p[i])),
+                7 => std::math::sin(std::math::deg(p[i])) / std::math::cos(std::math::deg(p[i])),
+                8 => p[i].min(q[i]),
+                9 => p[i].max(q[i]),
+                10 => p[i].max(q[i]).min(r[i]),
+                11 => p[i] + (q[i] - p[i]) * r[i],
+                12 => std::math::pow(p[i], q[i]),
+                24 => if (p[i] > 0.0) { 1.0 } else if (p[i] < 0.0) { -1.0 } else { 0.0 },
+                _ => 0.0,
+            };
+        }
+        return GLT::animation::value_number{ .parts = GLT::animation::from_list(out), .width = width };
+    }
+
+
+    // The value of the steps `range`, for a node in the state's part `state` (whose clock it reads)
+    private GLT::animation::value_number value_at(GLT::animation::prepared_animation& g, GLT::animation::graph_player& s, GLT::animation::value_range range, u32 state) {
+
+        mut std::array<GLT::animation::value_number, 24> stack = default;
+        mut usize top = 0;                                  // how many lie there
+        GLT::animation::part_clock clock = if (cast<usize>(state) < s.clocks.length()) { s.clocks[cast<usize>(state)] } else { GLT::animation::part_clock{} };
+        for (u32 i : range.first..(range.first + range.count)) {
+            GLT::animation::value_step step = g.steps[cast<usize>(i)];
+            usize a = cast<usize>(step.a);
+            std::option<GLT::animation::value_number> gives = match (step.does) {
+                GLT::animation::value_does::constant => std::some(GLT::animation::value_number{ .parts = step.number, .width = step.width }),
+                GLT::animation::value_does::input => std::some(GLT::animation::value_number{ .parts = if (a < s.values.length()) { s.values[a] } else { std::math::vec4{} }, .width = step.width }),
+                GLT::animation::value_does::state_seconds => std::some(GLT::animation::single(clock.seconds)),
+                GLT::animation::value_does::time_left => std::some(GLT::animation::single(clock.left)),
+                GLT::animation::value_does::time_phase => std::some(GLT::animation::single(clock.phase)),
+                GLT::animation::value_does::change_share => std::some(GLT::animation::single(s.share)),
+                GLT::animation::value_does::node_phase => std::some(GLT::animation::single(if (a < s.nodes.length()) { s.nodes[a].phase } else { 0.0 })),
+                GLT::animation::value_does::node_left => std::some(GLT::animation::single(if (a < s.nodes.length()) { s.nodes[a].left } else { 0.0 })),
+                GLT::animation::value_does::node_place => {
+                    std::math::vec3 at = if (a < s.nodes.length()) { s.nodes[a].place } else { std::math::vec3{} };
+                    std::some(GLT::animation::value_number{ .parts = std::math::vec4::make(at.x, at.y, at.z, 0.0), .width = 3 })
+                },
+                _ => std::none,
+            };
+            if (gives is std::some(v)) {
+                if (top < stack.length()) {
+                    stack[top] = v;
+                    top += 1;
+                }
+                continue;
+            }
+            // the ones that take what lies there
+            usize takes = match (step.does) {
+                GLT::animation::value_does::take_part => 1,
+                GLT::animation::value_does::opposite => 1,
+                GLT::animation::value_does::negated => 1,
+                GLT::animation::value_does::make_vector => a,
+                GLT::animation::value_does::called => cast<usize>(step.width),
+                _ => 2,
+            };
+            if (takes > top) { return GLT::animation::value_number{}; }
+            usize from = top - takes;
+            mut GLT::animation::value_number x = if (takes > 0) { stack[from] } else { GLT::animation::value_number{} };
+            mut GLT::animation::value_number y = if (takes > 1) { stack[from + 1] } else { GLT::animation::value_number{} };
+            GLT::animation::value_number made = match (step.does) {
+                GLT::animation::value_does::take_part => GLT::animation::single(GLT::animation::listed(x.parts)[a.min(3)]),
+                GLT::animation::value_does::put_part => {
+                    mut std::array<f32, 4> all = GLT::animation::listed(x.parts);
+                    all[a.min(3)] = y.parts.x;
+                    GLT::animation::value_number{ .parts = GLT::animation::from_list(all), .width = x.width.max(step.a + 1) }
+                },
+                GLT::animation::value_does::make_vector => {
+                    mut std::array<f32, 4> all = [0.0, 0.0, 0.0, 0.0];
+                    for (usize k : 0..takes.min(4)) { all[k] = stack[from + k].parts.x; }
+                    GLT::animation::value_number{ .parts = GLT::animation::from_list(all), .width = cast::truncate<u32>(takes.min(4)) }
+                },
+                GLT::animation::value_does::opposite => GLT::animation::single(if (x.parts.x == 0.0) { 1.0 } else { 0.0 }),
+                GLT::animation::value_does::negated => GLT::animation::value_number{ .parts = x.parts * -1.0, .width = x.width },
+                GLT::animation::value_does::both => GLT::animation::single(if (x.parts.x != 0.0 && y.parts.x != 0.0) { 1.0 } else { 0.0 }),
+                GLT::animation::value_does::either => GLT::animation::single(if (x.parts.x != 0.0 || y.parts.x != 0.0) { 1.0 } else { 0.0 }),
+                GLT::animation::value_does::compared => {
+                    bool holds = match (step.a) {
+                        0 => x.parts.x < y.parts.x,
+                        1 => x.parts.x <= y.parts.x,
+                        2 => x.parts.x > y.parts.x,
+                        3 => x.parts.x >= y.parts.x,
+                        4 => x.parts.x == y.parts.x && x.parts.y == y.parts.y && x.parts.z == y.parts.z,
+                        _ => !(x.parts.x == y.parts.x && x.parts.y == y.parts.y && x.parts.z == y.parts.z),
+                    };
+                    GLT::animation::single(if (holds) { 1.0 } else { 0.0 })
+                },
+                GLT::animation::value_does::called => GLT::animation::call_function(step.a, stack.as_span().slice(from, top)),
+                _ => {
+                    u32 width = GLT::animation::widened(mut x, mut y);
+                    std::array<f32, 4> p = GLT::animation::listed(x.parts);
+                    std::array<f32, 4> q = GLT::animation::listed(y.parts);
+                    mut std::array<f32, 4> all = [0.0, 0.0, 0.0, 0.0];
+                    for (usize k : 0..4) {
+                        all[k] = match (step.does) {
+                            GLT::animation::value_does::add => p[k] + q[k],
+                            GLT::animation::value_does::subtract => p[k] - q[k],
+                            GLT::animation::value_does::multiply => p[k] * q[k],
+                            GLT::animation::value_does::divide => if (q[k] == 0.0) { 0.0 } else { p[k] / q[k] },
+                            _ => if (q[k] == 0.0) { 0.0 } else { p[k] - (p[k] / q[k]).floor() * q[k] },
+                        };
+                    }
+                    GLT::animation::value_number{ .parts = GLT::animation::from_list(all), .width = width }
+                },
+            };
+            stack[from] = made;
+            top = from + 1;
+        }
+        return if (top > 0) { stack[top - 1] } else { GLT::animation::value_number{} };
+    }
+
+
+    private f32 number_at(GLT::animation::prepared_animation& g, GLT::animation::graph_player& s, GLT::animation::prepared_node& n, usize which, u32 state) {
+
+        return if (which < n.values.length()) { GLT::animation::value_at(g, s, n.values[which], state).parts.x } else { 0.0 };
+    }
+
+
+    private std::math::vec3 place_at(GLT::animation::prepared_animation& g, GLT::animation::graph_player& s, GLT::animation::prepared_node& n, usize which, u32 state) {
+
+        std::math::vec4 v = if (which < n.values.length()) { GLT::animation::value_at(g, s, n.values[which], state).parts } else { std::math::vec4{} };
+        return std::math::vec3::make(v.x, v.y, v.z);
+    }
+
+
+    // A working pose, and one given back
+    private GLT::animation::moving_pose spare_pose(mut GLT::animation::graph_player& s) {
+
+        return match (s.spare.pop()) {
+            std::some(p) => move p,
+            std::none => GLT::animation::moving_pose{},
+        };
+    }
+
+
+    // Starts a part from its beginning (its nodes and the machines in it, with the next pass), its animations at `phase` of
+    // their cycle (-1: where they say)
+    private void restart_part(GLT::animation::prepared_animation& g, mut GLT::animation::graph_player& s, i32 part, f32 phase) {
+
+        if (part < 0) { return; }
+        usize at = cast::saturate<usize>(part);
+        s.clocks[at] = GLT::animation::part_clock{ .start = phase };
+        for (u32 i : g.parts[at].first_node..(g.parts[at].first_node + g.parts[at].node_count)) {
+            usize n = cast<usize>(i);
+            s.nodes[n].fresh = true;
+            s.nodes[n].phase = 0.0;
+            if (g.nodes[n].does == GLT::animation::node_does::machine && g.nodes[n].thing >= 0) { s.machines[cast::saturate<usize>(g.nodes[n].thing)].started = false; }
+        }
+    }
+
+
+    private void send(mut GLT::animation::graph_player& s, i32 event, f32 value) {
+
+        if (event >= 0) { s.events.push(GLT::animation::graph_event{ .event = cast::saturate<u32>(event), .value = value }); }
+    }
+
+
+    // What an animation says about its part's time: the one seen most counts
+    private void tell_clock(mut GLT::animation::graph_player& s, u32 state, f32 weight, f32 phase, f32 left) {
+
+        mut GLT::animation::part_clock& c = s.clocks[cast<usize>(state)];
+        if (c.timed && weight <= c.weight) { return; }
+        c.weight = weight;
+        c.phase = phase;
+        c.left = left;
+        c.timed = true;
+    }
+
+
+    // The events of a clip between two phases, when it was seen enough to count
+    private void clip_events(GLT::animation::prepared_animation& g, mut GLT::animation::graph_player& s, GLT::animation::bound_clip& b, f32 before, f32 after, bool wrapped,
+        f32 weight) {
+
+        GLT::animation::animation_clip& c = (*b.set).clips[b.clip];
+        if (c.events.is_empty() || weight < 0.5) { return; }
+        for (GLT::animation::clip_event& ev : c.events) {
+            f32 at = if (c.duration > 0.0) { ev.time / c.duration } else { 0.0 };
+            bool passed = if (!wrapped) { at > before && at <= after } else { at > before || at <= after };
+            if (!passed) { continue; }
+            for (usize i : 0..s.event_names.length()) {
+                if (s.event_names[i] == ev.name) { GLT::animation::send(mut s, cast::truncate<i32>(i), ev.value); }
+            }
+        }
+    }
+
+
+    // Moves `phase` by `step`, around the end when it loops; whether it went around
+    private bool moved_on(mut f32& phase, f32 step, bool looping) {
+
+        phase += step;
+        if (!looping) {
+            phase = phase.clamp(0.0, 1.0);
+            return false;
+        }
+        if (phase >= 0.0 && phase < 1.0) { return false; }
+        phase = phase - phase.floor();
+        return true;
+    }
+
+
+    // A clip's way over the ground between two phases
+    private GLT::animation::root_motion way_of(GLT::animation::bound_clip& b, f32 before, f32 after, bool wrapped) {
+
+        if (b.root_track < 0 || before == after) { return GLT::animation::root_motion{}; }
+        GLT::animation::animation_clip& c = (*b.set).clips[b.clip];
+        GLT::animation::root_motion out = GLT::animation::root_moved(c.tracks[cast::saturate<usize>(b.root_track)], b.root_above, before * c.duration, after * c.duration,
+            c.duration, wrapped);
+        return GLT::animation::root_motion{ .translation = out.translation * b.root_size, .yaw = out.yaw };
+    }
+
+
+    private void play_clip(GLT::animation::prepared_animation& g, mut GLT::animation::graph_player& s, usize index, GLT::animation::prepared_node& n, u32 state, f32 dt,
+        f32 weight, mut GLT::animation::moving_pose& out) {
+
+        out.root = GLT::animation::root_motion{};
+        std::option<std::shared_ptr<GLT::animation::bound_clip>> found = if (n.thing >= 0 && cast::saturate<usize>(n.thing) < s.clips.length()) {
+            s.clips[cast::saturate<usize>(n.thing)].clone()
+        } else { std::none };
+        std::shared_ptr<GLT::animation::bound_clip> b = match (found) {
+            std::some(one) => one.clone(),
+            std::none => {
+                GLT::animation::copy_pose(mut out.pose, g.rest);
+                return;
+            },
+        };
+        f32 duration = (*(*b).set).clips[(*b).clip].duration.max(1.0e-4);
+        f32 speed = GLT::animation::number_at(g, s, n, 0, state);
+        bool looping = GLT::animation::number_at(g, s, n, 1, state) != 0.0;
+        if (s.nodes[index].fresh) {
+            f32 kept = s.clocks[cast<usize>(state)].start;
+            s.nodes[index].phase = if (kept >= 0.0) { kept } else { GLT::animation::number_at(g, s, n, 2, state).clamp(0.0, 1.0) };
+            s.nodes[index].fresh = false;
+        }
+        f32 before = s.nodes[index].phase;
+        mut f32 phase = before;
+        bool wrapped = GLT::animation::moved_on(mut phase, dt * speed / duration, looping);
+        s.nodes[index].phase = phase;
+        s.nodes[index].left = if (speed == 0.0) { 1.0e9 } else { (if (speed > 0.0) { 1.0 - phase } else { phase }) * duration / speed.abs() };
+        GLT::animation::tell_clock(mut s, state, weight, phase, s.nodes[index].left);
+        if (dt > 0.0 && speed > 0.0) { GLT::animation::clip_events(g, mut s, *b, before, phase, wrapped, weight); }
+        mut std::darray<u32> cursors = std::take(mut s.nodes[index].cursors);
+        GLT::animation::sample_bound(*b, g.rest, phase, mut cursors, mut out.pose);
+        s.nodes[index].cursors = move cursors;
+        if (s.wants_root && g.root >= 0) {
+            usize r = cast::saturate<usize>(g.root);
+            out.root = GLT::animation::way_of(*b, before, phase, wrapped);
+            out.pose.locals[r] = GLT::animation::root_locked(out.pose.locals[r], (*b).root_first, g.root_above);
+        }
+    }
+
+
+    private void play_space(GLT::animation::prepared_animation& g, mut GLT::animation::graph_player& s, usize index, GLT::animation::prepared_node& n, u32 state, f32 dt,
+        f32 weight, mut GLT::animation::moving_pose& out) {
+
+        out.root = GLT::animation::root_motion{};
+        GLT::animation::copy_pose(mut out.pose, g.rest);
+        std::option<std::shared_ptr<GLT::animation::bound_space>> found = if (n.thing >= 0 && cast::saturate<usize>(n.thing) < s.spaces.length()) {
+            s.spaces[cast::saturate<usize>(n.thing)].clone()
+        } else { std::none };
+        std::shared_ptr<GLT::animation::bound_space> b = match (found) {
+            std::some(one) => one.clone(),
+            std::none => return,
+        };
+        GLT::animation::blend_space& space = *(*b).space;
+        // where it is, following what it is given
+        std::array<f32, 4> wanted = [GLT::animation::number_at(g, s, n, 0, state), GLT::animation::number_at(g, s, n, 1, state), GLT::animation::number_at(g, s, n, 2, state), 0.0];
+        std::math::vec3 was = s.nodes[index].place;
+        mut std::array<f32, 3> at = [was.x, was.y, was.z];
+        for (usize i : 0..space.axes.length().min(3)) {
+            f32 to = wanted[i].clamp(space.axes[i].min.min(space.axes[i].max), space.axes[i].max.max(space.axes[i].min));
+            f32 smooth = space.axes[i].smooth;
+            // (three time constants: it is nearly there after `smooth` seconds)
+            at[i] = if (s.nodes[index].fresh || smooth <= 0.0) { to } else { at[i] + (to - at[i]) * (1.0 - std::math::exp(-3.0 * dt / smooth)) };
+        }
+        std::math::vec3 place = std::math::vec3::make(at[0], at[1], at[2]);
+        s.nodes[index].place = place;
+        if (s.nodes[index].fresh) {
+            f32 kept = s.clocks[cast<usize>(state)].start;
+            s.nodes[index].phase = kept.max(0.0);
+            s.nodes[index].fresh = false;
+        }
+        mut std::darray<f32> weights = default;
+        GLT::animation::space_weights(space.axes.as_span(), space.points.as_span(), place, mut weights);
+        // one cycle for all: their lengths, by weight
+        mut f32 cycle = 0.0;
+        mut f32 seen = 0.0;
+        for (usize i : 0..weights.length().min((*b).clips.length())) {
+            if ((*b).clips[i] is std::some(one)) {
+                cycle += weights[i] * (*(*one).set).clips[(*one).clip].duration / space.points[i].speed.max(0.01);
+                seen += weights[i];
+            }
+        }
+        if (seen <= 0.0) { return; }
+        cycle = (cycle / seen).max(1.0e-4);
+        f32 speed = GLT::animation::number_at(g, s, n, 3, state);
+        f32 before = s.nodes[index].phase;
+        mut f32 phase = before;
+        bool wrapped = GLT::animation::moved_on(mut phase, dt * speed / cycle, space.looping);
+        s.nodes[index].phase = phase;
+        s.nodes[index].left = if (speed == 0.0) { 1.0e9 } else { (if (speed > 0.0) { 1.0 - phase } else { phase }) * cycle / speed.abs() };
+        GLT::animation::tell_clock(mut s, state, weight, phase, s.nodes[index].left);
+        mut GLT::animation::moving_pose one_pose = GLT::animation::spare_pose(mut s);
+        mut f32 so_far = 0.0;
+        mut usize heaviest = 0;
+        for (usize i : 0..weights.length()) {
+            if (weights[i] > weights[heaviest]) { heaviest = i; }
+            if (weights[i] <= 0.0 || i >= (*b).clips.length()) { continue; }
+            if ((*b).clips[i] is std::some(one)) {
+                // (no cursors: which clips are seen changes; a clip's keys are found by a search)
+                mut std::darray<u32> none = default;
+                GLT::animation::sample_bound(*one, g.rest, phase, mut none, mut one_pose.pose);
+                one_pose.root = GLT::animation::root_motion{};
+                if (s.wants_root && g.root >= 0) {
+                    usize r = cast::saturate<usize>(g.root);
+                    one_pose.root = GLT::animation::way_of(*one, before, phase, wrapped);
+                    one_pose.pose.locals[r] = GLT::animation::root_locked(one_pose.pose.locals[r], (*one).root_first, g.root_above);
+                }
+                so_far += weights[i];
+                if (so_far == weights[i]) {
+                    GLT::animation::copy_pose(mut out.pose, one_pose.pose);
+                    out.root = one_pose.root;
+                } else {
+                    GLT::animation::blend_into(mut out.pose, one_pose.pose, weights[i] / so_far);
+                    out.root = out.root.mixed(one_pose.root, weights[i] / so_far);
+                }
+            }
+        }
+        if (dt > 0.0 && speed > 0.0 && heaviest < (*b).clips.length()) {
+            if ((*b).clips[heaviest] is std::some(one)) { GLT::animation::clip_events(g, mut s, *one, before, phase, wrapped, weight); }
+        }
+        s.spare.push(move one_pose);
+    }
+
+
+    // The share of a change `t` of its time in
+    private f32 curved(GLT::animation::change_curve curve, f32 t) {
+
+        return match (curve) {
+            GLT::animation::change_curve::ease => t * t * (3.0 - 2.0 * t),
+            GLT::animation::change_curve::linear => t,
+            GLT::animation::change_curve::ease_in => t * t,
+            GLT::animation::change_curve::ease_out => 1.0 - (1.0 - t) * (1.0 - t),
+        };
+    }
+
+
+    private void play_machine(GLT::animation::prepared_animation& g, mut GLT::animation::graph_player& s, usize index, f32 dt, f32 weight, bool tells, u32 depth,
+        mut GLT::animation::moving_pose& out) {
+
+        GLT::animation::prepared_machine& m = g.machines[index];
+        if (m.states.is_empty()) {
+            GLT::animation::copy_pose(mut out.pose, g.rest);
+            out.root = GLT::animation::root_motion{};
+            return;
+        }
+        mut GLT::animation::machine_progress p = std::take(mut s.machines[index]);
+        if (!p.started) {
+            p.started = true;
+            p.at = std::fsm::follower::make(m.entry);
+            p.frozen = false;
+            p.inertia.active = false;
+            p.last.locals.clear();
+            p.before.locals.clear();
+            GLT::animation::restart_part(g, mut s, m.states[cast<usize>(m.entry)].part, -1.0);
+            if (tells) { GLT::animation::send(mut s, m.states[cast<usize>(m.entry)].on_enter, 0.0); }
+        }
+        u32 left_state = p.at.state;
+        u32 clock = cast::saturate<u32>(m.states[cast<usize>(left_state)].part);
+        // (nothing changes while it stands still: an editor's world)
+        std::option<usize> took = if (dt > 0.0) {
+            GLT::animation::graph_player& seen = s;
+            p.at.step(m.steps.as_span(), dt, [&g, &seen, &m, clock, dt](usize i) -> bool {
+                GLT::animation::prepared_way& way = m.ways[i];
+                bool asks = way.condition >= 0 && g.parts[cast::saturate<usize>(way.condition)].asks;
+                if (way.when_done) {
+                    GLT::animation::part_clock c = seen.clocks[cast<usize>(clock)];
+                    f32 seconds = GLT::animation::value_at(g, seen, way.seconds, clock).parts.x;
+                    if (!c.timed || c.left > seconds.max(dt)) { return false; }
+                    if (!asks) { return true; }
+                }
+                return asks && GLT::animation::value_at(g, seen, g.parts[cast::saturate<usize>(way.condition)].enter, clock).parts.x != 0.0;
+            })
+        } else { std::none };
+        mut bool starts_smooth = false;
+        if (took is std::some(i)) {
+            GLT::animation::prepared_way& way = m.ways[i];
+            f32 seconds = GLT::animation::value_at(g, s, way.seconds, clock).parts.x.max(0.0);
+            // the triggers it asked for are used up
+            if (way.condition >= 0) {
+                for (u32 t : g.parts[cast::saturate<usize>(way.condition)].triggers) {
+                    s.values[cast<usize>(t)] = std::math::vec4{};
+                    s.used.push(t);
+                }
+            }
+            if (tells) {
+                GLT::animation::send(mut s, m.states[cast<usize>(left_state)].on_leave, 0.0);
+                GLT::animation::send(mut s, way.event, 0.0);
+                GLT::animation::send(mut s, m.states[cast<usize>(p.at.state)].on_enter, 0.0);
+            }
+            bool jumps = way.look == GLT::animation::change_look::cut || way.look == GLT::animation::change_look::smooth || seconds <= 0.0 || p.last.locals.is_empty();
+            // what it starts from: the old state as it goes on, unless that can't (a change cut short shows a mix, a state that
+            // goes to itself starts again)
+            p.frozen = way.look == GLT::animation::change_look::frozen || p.at.cut.is_some() || p.inertia.active || left_state == p.at.state;
+            if (p.frozen) { GLT::animation::copy_pose(mut p.from, p.last); }
+            if (way.look == GLT::animation::change_look::smooth && seconds > 0.0 && !p.last.locals.is_empty()) { starts_smooth = true; }
+            else { p.inertia.active = false; }
+            if (jumps && !starts_smooth) { p.at.under_way = std::none; }
+            match (mut p.at.under_way) {
+                std::some(c) => { c.duration = seconds; },
+                std::none => {},
+            }
+            f32 phase = if (way.keep_phase) { s.clocks[cast<usize>(clock)].phase } else { -1.0 };
+            GLT::animation::restart_part(g, mut s, m.states[cast<usize>(p.at.state)].part, phase);
+            GLT::animation::restart_part(g, mut s, way.mix, -1.0);
+        }
+        // the state it is in, and what is left of the one before
+        usize now = cast<usize>(p.at.state);
+        mut f32 share = 1.0;
+        mut std::option<usize> way_now = std::none;
+        match (p.at.under_way) {
+            std::some(c) => {
+                usize w = cast<usize>(c.taken);
+                way_now = std::some(w);
+                share = GLT::animation::curved(m.ways[w].curve, c.share());
+            },
+            std::none => {},
+        }
+        bool smooth = match (way_now) {
+            std::some(w) => m.ways[w].look == GLT::animation::change_look::smooth,
+            std::none => false,
+        };
+        GLT::animation::play_part(g, mut s, cast::saturate<u32>(m.states[now].part), dt, weight * (if (smooth) { 1.0 } else { share }), tells, depth + 1, mut out);
+        if (starts_smooth) {
+            GLT::animation::start_inertia(mut p.inertia, p.before, p.last, p.step, out.pose, match (p.at.under_way) {
+                std::some(c) => c.duration,
+                std::none => 0.0,
+            });
+        }
+        GLT::animation::apply_inertia(mut p.inertia, mut out.pose, if (starts_smooth) { 0.0 } else { dt });
+        if (way_now is std::some(w)) {
+            if (!smooth && share < 1.0) {
+                mut GLT::animation::moving_pose old = GLT::animation::spare_pose(mut s);
+                usize from = match (p.at.under_way) {
+                    std::some(c) => cast<usize>(c.from),
+                    std::none => now,
+                };
+                if (p.frozen) {
+                    GLT::animation::copy_pose(mut old.pose, p.from);
+                    old.root = GLT::animation::root_motion{};
+                } else {
+                    GLT::animation::play_part(g, mut s, cast::saturate<u32>(m.states[from].part), dt, weight * (1.0 - share), false, depth + 1, mut old);
+                }
+                if (m.ways[w].look == GLT::animation::change_look::graph && m.ways[w].mix >= 0) {
+                    // its own graph gets both
+                    mut GLT::animation::moving_pose entered = GLT::animation::spare_pose(mut s);
+                    std::swap(mut entered, mut out);
+                    mut std::darray<GLT::animation::moving_pose> outer = std::take(mut s.mixing);
+                    f32 outer_share = s.share;
+                    s.mixing.push(move old);
+                    s.mixing.push(move entered);
+                    s.share = share;
+                    GLT::animation::play_part(g, mut s, cast::saturate<u32>(m.ways[w].mix), dt, weight, tells, depth + 1, mut out);
+                    while (s.mixing.pop() is std::some(back)) { s.spare.push(move back); }
+                    s.mixing = move outer;
+                    s.share = outer_share;
+                } else {
+                    GLT::animation::blend_into(mut out.pose, old.pose, 1.0 - share);
+                    out.root = old.root.mixed(out.root, share);
+                    s.spare.push(move old);
+                }
+            }
+        }
+        if (dt > 0.0 && !m.ways.is_empty()) {
+            if (m.smooth) {
+                std::swap(mut p.before, mut p.last);
+                p.step = if (p.before.locals.is_empty()) { 0.0 } else { dt };
+            }
+            GLT::animation::copy_pose(mut p.last, out.pose);
+        }
+        s.machines[index] = move p;
+    }
+
+
+    private void play_node(GLT::animation::prepared_animation& g, mut GLT::animation::graph_player& s, i32 which, u32 state, f32 dt, f32 weight, bool tells, u32 depth,
+        mut GLT::animation::moving_pose& out) {
+
+        if (which < 0 || depth > GLT::animation::deepest) {
+            GLT::animation::copy_pose(mut out.pose, g.rest);
+            out.root = GLT::animation::root_motion{};
+            return;
+        }
+        usize index = cast::saturate<usize>(which);
+        GLT::animation::prepared_node& n = g.nodes[index];
+        // one pose for all who read it
+        if (n.readers > 1 && s.shared_in[index] == s.passes) {
+            GLT::animation::copy_pose(mut out.pose, s.shared[index].pose);
+            out.root = s.shared[index].root;
+            return;
+        }
+        auto input = [&n](usize i) -> i32 { return if (i < n.poses.length()) { n.poses[i] } else { -1 }; };
+        match (n.does) {
+            GLT::animation::node_does::rest => GLT::animation::play_node(g, mut s, -1, state, dt, weight, tells, depth, mut out),
+            GLT::animation::node_does::animation => GLT::animation::play_clip(g, mut s, index, n, state, dt, weight, mut out),
+            GLT::animation::node_does::space => GLT::animation::play_space(g, mut s, index, n, state, dt, weight, mut out),
+            GLT::animation::node_does::machine => {
+                if (n.thing >= 0) {
+                    usize m = cast::saturate<usize>(n.thing);
+                    GLT::animation::play_machine(g, mut s, m, dt, weight, tells, depth, mut out);
+                    // the time of what plays in it is the time of the part it stands in
+                    if (!g.machines[m].states.is_empty()) {
+                        GLT::animation::part_clock inner = s.clocks[cast::saturate<usize>(g.machines[m].states[cast<usize>(s.machines[m].at.state)].part)];
+                        if (inner.timed) { GLT::animation::tell_clock(mut s, state, weight, inner.phase, inner.left); }
+                    }
+                }
+                else { GLT::animation::play_node(g, mut s, -1, state, dt, weight, tells, depth, mut out); }
+            },
+            GLT::animation::node_does::blend => {
+                f32 share = GLT::animation::number_at(g, s, n, 0, state).clamp(0.0, 1.0);
+                GLT::animation::play_node(g, mut s, input(if (share >= 1.0) { 1 } else { 0 }), state, dt, weight * (if (share >= 1.0) { 1.0 } else { 1.0 - share }), tells, depth + 1, mut out);
+                if (share > 0.0 && share < 1.0) {
+                    mut GLT::animation::moving_pose other = GLT::animation::spare_pose(mut s);
+                    GLT::animation::play_node(g, mut s, input(1), state, dt, weight * share, tells, depth + 1, mut other);
+                    GLT::animation::blend_into(mut out.pose, other.pose, share);
+                    out.root = out.root.mixed(other.root, share);
+                    s.spare.push(move other);
+                }
+            },
+            GLT::animation::node_does::truth => GLT::animation::play_choice(g, mut s, index, n, state, dt, weight, tells, depth, mut out),
+            GLT::animation::node_does::choose => GLT::animation::play_choice(g, mut s, index, n, state, dt, weight, tells, depth, mut out),
+            GLT::animation::node_does::layer => {
+                GLT::animation::play_node(g, mut s, input(0), state, dt, weight, tells, depth + 1, mut out);
+                f32 share = GLT::animation::number_at(g, s, n, 0, state).clamp(0.0, 1.0);
+                if (share > 0.0) {
+                    mut GLT::animation::moving_pose over = GLT::animation::spare_pose(mut s);
+                    GLT::animation::play_node(g, mut s, input(1), state, dt, weight * share * 0.5, tells, depth + 1, mut over);
+                    GLT::animation::blend_masked_into(mut out.pose, over.pose, share, n.mask);
+                    s.spare.push(move over);
+                }
+            },
+            GLT::animation::node_does::add => {
+                GLT::animation::play_node(g, mut s, input(0), state, dt, weight, tells, depth + 1, mut out);
+                f32 share = GLT::animation::number_at(g, s, n, 0, state);
+                if (share != 0.0) {
+                    mut GLT::animation::moving_pose added = GLT::animation::spare_pose(mut s);
+                    mut GLT::animation::moving_pose reference = GLT::animation::spare_pose(mut s);
+                    mut GLT::animation::moving_pose changed = GLT::animation::spare_pose(mut s);
+                    GLT::animation::play_node(g, mut s, input(1), state, dt, weight * 0.4, tells, depth + 1, mut added);
+                    GLT::animation::play_node(g, mut s, input(2), state, dt, weight * 0.4, tells, depth + 1, mut reference);
+                    GLT::animation::difference(added.pose, reference.pose, mut changed.pose);
+                    GLT::animation::add_difference_into(mut out.pose, changed.pose, share, n.mask);
+                    s.spare.push(move added);
+                    s.spare.push(move reference);
+                    s.spare.push(move changed);
+                }
+            },
+            GLT::animation::node_does::mirror => {
+                GLT::animation::play_node(g, mut s, input(0), state, dt, weight, tells, depth + 1, mut out);
+                if (GLT::animation::number_at(g, s, n, 0, state) != 0.0 && n.thing >= 0) {
+                    mut GLT::animation::moving_pose straight = GLT::animation::spare_pose(mut s);
+                    std::swap(mut straight.pose, mut out.pose);
+                    GLT::animation::mirror_pose(*g.skeleton, g.mirrors[cast::saturate<usize>(n.thing)], straight.pose, mut out.pose);
+                    s.spare.push(move straight);
+                }
+            },
+            _ => GLT::animation::change_bones(g, mut s, index, n, state, dt, weight, tells, depth, mut out),
+        }
+        if (n.readers > 1) {
+            GLT::animation::copy_pose(mut s.shared[index].pose, out.pose);
+            s.shared[index].root = out.root;
+            s.shared_in[index] = s.passes;
+        }
+    }
+
+
+    // One of the poses of a node that chooses (a truth's two, a number's many), crossfading when the choice changes
+    private void play_choice(GLT::animation::prepared_animation& g, mut GLT::animation::graph_player& s, usize index, GLT::animation::prepared_node& n, u32 state, f32 dt,
+        f32 weight, bool tells, u32 depth, mut GLT::animation::moving_pose& out) {
+
+        auto input = [&n](usize i) -> i32 { return if (i < n.poses.length()) { n.poses[i] } else { -1 }; };
+        bool truth = n.does == GLT::animation::node_does::truth;
+        f32 value = GLT::animation::number_at(g, s, n, 0, state);
+        u32 last = cast::truncate<u32>(n.poses.length().max(1) - 1);
+        u32 wanted = if (truth) { if (value != 0.0) { 0 } else { 1 } } else { cast::saturate<u32>(value.round()).min(last) };
+        f32 seconds = GLT::animation::number_at(g, s, n, 1, state);
+        {
+            mut GLT::animation::node_progress& at = s.nodes[index];
+            if (at.fresh) {
+                at.fresh = false;
+                at.chosen = wanted;
+                at.before = wanted;
+                at.share = 1.0;
+            } else if (at.chosen != wanted) {
+                // back where it came from: the way back is as long as it came
+                at.share = if (wanted == at.before) { 1.0 - at.share } else { 0.0 };
+                at.before = at.chosen;
+                at.chosen = wanted;
+            }
+            at.share = if (seconds > 0.0) { (at.share + dt / seconds).min(1.0) } else { 1.0 };
+        }
+        f32 share = GLT::animation::curved(GLT::animation::change_curve::ease, s.nodes[index].share);
+        usize to = cast<usize>(s.nodes[index].chosen);
+        usize from = cast<usize>(s.nodes[index].before);
+        GLT::animation::play_node(g, mut s, input(to), state, dt, weight * share, tells, depth + 1, mut out);
+        if (share < 1.0 && from != to) {
+            mut GLT::animation::moving_pose other = GLT::animation::spare_pose(mut s);
+            GLT::animation::play_node(g, mut s, input(from), state, dt, weight * (1.0 - share), tells, depth + 1, mut other);
+            GLT::animation::blend_into(mut out.pose, other.pose, 1.0 - share);
+            out.root = out.root.mixed(other.root, 1.0 - share);
+            s.spare.push(move other);
+        }
+    }
+
+
+    // The nodes that change single bones of the pose they get, and the two poses a transition's own graph mixes
+    private void change_bones(GLT::animation::prepared_animation& g, mut GLT::animation::graph_player& s, usize index, GLT::animation::prepared_node& n, u32 state, f32 dt,
+        f32 weight, bool tells, u32 depth, mut GLT::animation::moving_pose& out) {
+
+        if (n.does == GLT::animation::node_does::old_pose || n.does == GLT::animation::node_does::new_pose) {
+            usize which = if (n.does == GLT::animation::node_does::old_pose) { 0 } else { 1 };
+            if (which < s.mixing.length()) {
+                GLT::animation::copy_pose(mut out.pose, s.mixing[which].pose);
+                out.root = s.mixing[which].root;
+            } else { GLT::animation::play_node(g, mut s, -1, state, dt, weight, tells, depth, mut out); }
+            return;
+        }
+        GLT::animation::play_node(g, mut s, if (n.poses.is_empty()) { -1 } else { n.poses[0] }, state, dt, weight, tells, depth + 1, mut out);
+        GLT::animation::skeleton_asset& skeleton = *g.skeleton;
+        if (n.bones.is_empty()) { return; }
+        usize bone = cast<usize>(n.bones[0]);
+        match (n.does) {
+            GLT::animation::node_does::move_bone => {
+                std::math::vec3 turn = GLT::animation::place_at(g, s, n, 1, state);
+                GLT::animation::move_bone(skeleton, bone, GLT::animation::place_at(g, s, n, 0, state),
+                    std::math::quat::from_euler(std::math::deg(turn.x), std::math::deg(turn.y), std::math::deg(turn.z)), GLT::animation::place_at(g, s, n, 2, state), n.own_axes,
+                    GLT::animation::number_at(g, s, n, 3, state).clamp(0.0, 1.0), mut out.pose);
+            },
+            GLT::animation::node_does::look_at => {
+                GLT::animation::solve_look_at(skeleton, mut out.pose, bone, GLT::animation::place_at(g, s, n, 1, state), GLT::animation::place_at(g, s, n, 0, state),
+                    std::math::deg(GLT::animation::number_at(g, s, n, 2, state)), GLT::animation::number_at(g, s, n, 3, state).clamp(0.0, 1.0));
+            },
+            GLT::animation::node_does::reach => {
+                if (n.bones.length() < 3) { return; }
+                std::math::vec3 bend = GLT::animation::place_at(g, s, n, 1, state);
+                std::option<std::math::vec3> pole = if (std::math::length(bend) > 1.0e-6) { std::some(bend) } else { std::none };
+                GLT::animation::solve_two_bone(skeleton, mut out.pose, cast<usize>(n.bones[0]), cast<usize>(n.bones[1]), cast<usize>(n.bones[2]),
+                    GLT::animation::place_at(g, s, n, 0, state), pole, GLT::animation::number_at(g, s, n, 2, state).clamp(0.0, 1.0));
+            },
+            GLT::animation::node_does::reach_chain => {
+                mut std::darray<usize> line = default;
+                for (u32 b : n.bones) { line.push(cast<usize>(b)); }
+                GLT::animation::solve_chain(skeleton, mut out.pose, line.as_span(), GLT::animation::place_at(g, s, n, 0, state), 10, 0.001,
+                    GLT::animation::number_at(g, s, n, 1, state).clamp(0.0, 1.0));
+            },
+            GLT::animation::node_does::wave => {
+                if (s.nodes[index].fresh) {
+                    s.nodes[index].fresh = false;
+                    s.nodes[index].phase = s.clocks[cast<usize>(state)].start.max(0.0);
+                }
+                mut f32 phase = s.nodes[index].phase;
+                GLT::animation::moved_on(mut phase, dt * GLT::animation::number_at(g, s, n, 4, state), true);
+                s.nodes[index].phase = phase;
+                GLT::animation::wave_line(n.bones.as_span(), g.rest_turns.as_span(), GLT::animation::place_at(g, s, n, 0, state),
+                    GLT::animation::number_at(g, s, n, 1, state) * std::math::tau / 360.0, GLT::animation::number_at(g, s, n, 2, state), GLT::animation::number_at(g, s, n, 3, state), phase,
+                    GLT::animation::number_at(g, s, n, 5, state).clamp(0.0, 1.0), mut out.pose);
+            },
+            GLT::animation::node_does::bone_place => {
+                mut std::math::mat4x3 at = std::math::mat4x3::identity();
+                mut i32 up_to = cast::truncate<i32>(bone);
+                while (up_to >= 0) {
+                    at = GLT::animation::matrix_of(out.pose.locals[cast::saturate<usize>(up_to)]) * at;
+                    up_to = skeleton.bones[cast::saturate<usize>(up_to)].parent;
+                }
+                s.nodes[index].place = at.c3;
+            },
+            _ => {},
+        }
+    }
+
+
+    private void play_part(GLT::animation::prepared_animation& g, mut GLT::animation::graph_player& s, u32 part, f32 dt, f32 weight, bool tells, u32 depth,
+        mut GLT::animation::moving_pose& out) {
+
+        usize at = cast<usize>(part);
+        if (at >= g.parts.length() || depth > GLT::animation::deepest) {
+            GLT::animation::copy_pose(mut out.pose, g.rest);
+            out.root = GLT::animation::root_motion{};
+            return;
+        }
+        s.clocks[at].seconds += dt;
+        s.clocks[at].weight = 0.0;
+        s.clocks[at].timed = false;
+        GLT::animation::play_node(g, mut s, g.parts[at].pose, part, dt, weight, tells, depth + 1, mut out);
+        if (!tells) { return; }
+        for (GLT::animation::prepared_sink sink : g.parts[at].sinks) {
+            std::math::vec4 value = GLT::animation::value_at(g, s, sink.value, part).parts;
+            if (sink.output >= 0) {
+                if (cast::saturate<usize>(sink.output) < s.outputs.length()) { s.outputs[cast::saturate<usize>(sink.output)] = value; }
+                continue;
+            }
+            bool holds = GLT::animation::value_at(g, s, sink.when, part).parts.x != 0.0;
+            usize sender = cast<usize>(sink.number);
+            if (holds && !s.sent[sender] && dt > 0.0) { GLT::animation::send(mut s, cast::truncate<i32>(sink.event), value.x); }
+            s.sent[sender] = holds;
+        }
+    }
+
+
+    // The part of a vector `letter` is
+    private std::option<u32> part_index(std::str letter) {
+
+        return match (letter) {
+            "x" => std::some(0u32),
+            "y" => std::some(1u32),
+            "z" => std::some(2u32),
+            "w" => std::some(3u32),
+            _ => std::none,
+        };
+    }
+
+
+    // Where the parent of bone `bone` rests in the body's space (the origin for a root, or none)
+    private std::math::mat4x3 rest_above(GLT::animation::skeleton_asset& skeleton, i32 bone) {
+
+        mut std::math::mat4x3 out = std::math::mat4x3::identity();
+        if (bone < 0 || cast::saturate<usize>(bone) >= skeleton.bones.length()) { return out; }
+        mut i32 at = skeleton.bones[cast::saturate<usize>(bone)].parent;
+        while (at >= 0) {
+            out = GLT::animation::matrix_of(skeleton.bones[cast::saturate<usize>(at)].rest) * out;
+            at = skeleton.bones[cast::saturate<usize>(at)].parent;
+        }
+        return out;
+    }
+
+
+    // Whether two skeletons are the same but for their files: animations of one play on the other as they are
+    private bool alike(GLT::animation::skeleton_asset& a, GLT::animation::skeleton_asset& b) {
+
+        if (a.bones.length() != b.bones.length()) { return false; }
+        for (usize i : 0..a.bones.length()) {
+            if (a.bones[i].parent != b.bones[i].parent || !(a.bones[i].name == b.bones[i].name)) { return false; }
+            if (std::math::length(a.bones[i].rest.translation - b.bones[i].rest.translation) > 1.0e-4) { return false; }
+            if (std::math::dot(a.bones[i].rest.rotation, b.bones[i].rest.rotation).abs() < 0.99999) { return false; }
+        }
+        return true;
+    }
+
+
+    // The name of T's field `I` in a graph: its own, or the one an annotation gives it
+    private template<type T, usize I>
+    std::static_str field_input_name() {
+
+        mut std::static_str out = "";
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            if compile_time (f.index == I) {
+                out = f.name;
+                if compile_time (f.has<GLT::animation::output>()) {
+                    std::static_str said = f.annotation<GLT::animation::output>().expect("has it").name;
+                    if (!said.is_empty()) { out = said; }
+                }
+                if compile_time (f.has<GLT::animation::input_named>()) { out = f.annotation<GLT::animation::input_named>().expect("has it").name; }
+            }
+        }
+        return out;
+    }
+
+
+    // The graph of the file `path` made ready for `skeleton`, from the ones there are when it hasn't changed; none when the
+    // file can't be read (told once)
+    private std::option<std::shared_ptr<GLT::animation::prepared_animation>> prepared_for(mut std::ecs::world& world, std::str path,
+        std::shared_ptr<GLT::animation::skeleton_asset>& skeleton) {
+
+        mut GLT::animation::animation_files& files = world.resource_mut<GLT::animation::animation_files>();
+        std::string named = std::string::from(path);
+        if (!files.files.contains(named)) { GLT::animation::look_at_file(mut files, path); }
+        std::string problem = files.files[named].problem.clone();
+        std::shared_ptr<GLT::animation::animation_graph_file> graph = match (files.files[named].graph) {
+            std::some(g) => g.clone(),
+            std::none => {
+                GLT::animation::tell_once(mut files, problem.as_str());
+                return std::none;
+            },
+        };
+        usize body = GLT::animation::address_in(skeleton);
+        std::string key = std::format(f"{path} {files.files[named].version} {body}");
+        if (files.prepared.get(key) is std::some(found)) { return std::some(found.clone()); }
+        std::shared_ptr<GLT::animation::prepared_animation> made = std::shared_ptr<GLT::animation::prepared_animation>::make(
+            GLT::animation::prepared_animation::make(move graph, skeleton.clone()));
+        for (GLT::animation::graph_finding& f : (*made).problems) { GLT::animation::tell_once(mut files, std::format(f"{path}: {f.message.as_str()} (part {f.part}, node {f.node})").as_str()); }
+        // (older versions of the same file aren't asked for again)
+        std::string old = std::format(f"{path} ");
+        mut std::darray<std::string> gone = default;
+        for (std::map_entry<std::string, std::shared_ptr<GLT::animation::prepared_animation>> one : files.prepared.entries()) {
+            if (one.key.starts_with(old.as_str()) && !one.key.starts_with(std::format(f"{path} {files.files[named].version} ").as_str())) { gone.push(one.key.clone()); }
+        }
+        for (std::string& g : gone) { files.prepared.remove(g); }
+        files.prepared.insert(move key, made.clone());
+        return std::some(move made);
+    }
+
+
+    // A blend space's or graph's file as last read, read again when it was written since; none when it can't be
+    private bool look_at_file(mut GLT::animation::animation_files& files, std::str path) {
+
+        std::string key = std::string::from(path);
+        i64 written = match (std::filesystem::info(files.root / path)) {
+            std::ok(about) => about.modified.unix_nanoseconds(),
+            std::error(_) => 0,
+        };
+        u64 version = match (files.files.get(key)) {
+            std::some(known) => {
+                if (known.held || known.written == written) { return false; }
+                known.version + 1
+            },
+            std::none => 1,
+        };
+        mut GLT::animation::read_file made = GLT::animation::read_file{ .written = written, .version = version };
+        match (std::filesystem::read_text(files.root / path)) {
+            std::ok(text) => {
+                if (path.ends_with(GLT::animation::graph_extension)) {
+                    match (GLT::animation::read_animation_graph(text.as_str())) {
+                        std::ok(g) => { made.graph = std::some(std::shared_ptr<GLT::animation::animation_graph_file>::make(move g)); },
+                        std::error(why) => { made.problem = std::format(f"{path}, line {why.line}: {why.message.as_str()}"); },
+                    }
+                } else if (path.ends_with(GLT::animation::space_extension)) {
+                    match (GLT::animation::read_space(text.as_str())) {
+                        std::ok(g) => { made.space = std::some(std::shared_ptr<GLT::animation::blend_space>::make(move g)); },
+                        std::error(why) => { made.problem = std::format(f"{path}, line {why.line}: {why.message.as_str()}"); },
+                    }
+                } else {
+                    match (GLT::animation::read_map(text.as_str())) {
+                        std::ok(g) => { made.map = std::some(std::shared_ptr<GLT::animation::bone_map>::make(move g)); },
+                        std::error(why) => { made.problem = std::format(f"{path}, line {why.line}: {why.message.as_str()}"); },
+                    }
+                }
+            },
+            std::error(_) => { made.problem = std::format(f"{path} can't be read"); },
+        }
+        files.files.insert(move key, move made);
+        return true;
+    }
+
+
+    private void tell_once(mut GLT::animation::animation_files& files, std::str what) {
+
+        for (std::string& t : files.told) { if (t.as_str() == what) { return; } }
+        files.told.push(std::string::from(what));
+        std::log::warn(f"animation: {what}");
+    }
+
+
+    // The number or text an input's written text says
+    private void take_text(mut GLT::animation::graph_player& s, GLT::animation::prepared_animation& g, usize input, std::str text) {
+
+        u32 width = GLT::animation::width_of((*g.graph).inputs[input].value_type.as_str());
+        if (width == 0) {
+            std::string said = std::text::unquoted(text.trim());
+            if (!(s.texts[input] == said)) {
+                s.texts[input] = move said;
+                s.rebind = true;
+            }
+            return;
+        }
+        if (std::graph::read_plain(text) is std::some(v)) { s.values[input] = GLT::animation::numbers_of(v); }
+    }
+
+
+    private void take_value(mut GLT::animation::graph_player& s, GLT::animation::prepared_animation& g, usize input, std::graph::value& value) {
+
+        if (GLT::animation::width_of((*g.graph).inputs[input].value_type.as_str()) == 0) {
+            if (!(s.texts[input] == value.text)) {
+                s.texts[input] = value.text.clone();
+                s.rebind = true;
+            }
+        } else { s.values[input] = GLT::animation::numbers_of(value); }
+    }
+
+
+    // The file and the clip an animation's text names
+    private (std::string, std::string) split_animation(std::str text) {
+
+        std::str whole = text.trim();
+        return match (whole.rfind("#")) {
+            std::some(at) => (std::string::from(whole.slice(0, at)), std::string::from(whole.slice(at + 1, whole.length()))),
+            std::none => (std::string::from(whole), std::string{}),
+        };
+    }
+
+
+    // What a name says for this entity: its own text, or the input's (with the clip setting beside it)
+    private std::string said_by_name(GLT::animation::graph_player& s, GLT::animation::prepared_name& name) {
+
+        std::string text = if (name.input >= 0 && cast::saturate<usize>(name.input) < s.texts.length()) { s.texts[cast::saturate<usize>(name.input)].clone() } else { name.text.clone() };
+        if (name.clip.is_empty() || text.is_empty()) { return text; }
+        (std::string file, std::string clip) = GLT::animation::split_animation(text.as_str());
+        return std::format(f"{file.as_str()}#{name.clip.as_str()}");
+    }
+
+
+    private void know_events(mut GLT::animation::graph_player& s, GLT::animation::bound_clip& b) {
+
+        for (GLT::animation::clip_event& ev : (*b.set).clips[b.clip].events) { if (!s.event_names.contains(ev.name)) { s.event_names.push(ev.name.clone()); } }
+    }
+
+
+    // Binds the player's animations and blend spaces to what its inputs name now
+    private void bind_all(mut std::ecs::world& world, mut std::asset::registry& assets, mut GLT::animation::graph_player& s) {
+
+        s.rebind = false;
+        std::shared_ptr<GLT::animation::prepared_animation> g = match (s.prepared) {
+            std::some(p) => p.clone(),
+            std::none => return,
+        };
+        std::option<usize> root = if ((*g).root >= 0) { std::some(cast::saturate<usize>((*g).root)) } else { std::none };
+        mut std::string problem = default;
+        s.clips.clear();
+        for (GLT::animation::prepared_name& name : (*g).clips) {
+            std::string text = GLT::animation::said_by_name(s, name);
+            s.clips.push(if (text.is_empty()) { std::none } else {
+                GLT::animation::bind_clip(mut world, mut assets, (*g).skeleton, s.skeleton.as_str(), text.as_str(), s.bone_map.as_str(), root, mut problem)
+            });
+            if (!problem.is_empty()) {
+                GLT::animation::tell_once(mut world.resource_mut<GLT::animation::animation_files>(), problem.as_str());
+                problem.clear();
+            }
+        }
+        s.spaces.clear();
+        for (GLT::animation::prepared_name& name : (*g).spaces) {
+            mut std::option<std::shared_ptr<GLT::animation::blend_space>> space = std::none;
+            if (name.own >= 0) {
+                space = std::some(std::shared_ptr<GLT::animation::blend_space>::make((*(*g).graph).spaces[cast::saturate<usize>(name.own)].space.clone()));
+            } else {
+                std::string path = GLT::animation::said_by_name(s, name);
+                if (!path.is_empty()) {
+                    mut GLT::animation::animation_files& files = world.resource_mut<GLT::animation::animation_files>();
+                    GLT::animation::look_at_file(mut files, path.as_str());
+                    mut std::string why = default;
+                    if (files.files.get(path) is std::some(read)) {
+                        space = read.space.clone();
+                        why = read.problem.clone();
+                    }
+                    if (!why.is_empty()) { GLT::animation::tell_once(mut files, why.as_str()); }
+                }
+            }
+            std::shared_ptr<GLT::animation::blend_space> found = match (space) {
+                std::some(one) => one.clone(),
+                std::none => {
+                    s.spaces.push(std::none);
+                    continue;
+                },
+            };
+            mut std::darray<std::option<std::shared_ptr<GLT::animation::bound_clip>>> clips = default;
+            for (GLT::animation::space_point& p : (*found).points) {
+                std::str written = p.animation.as_str().trim();
+                std::string text = if (written.starts_with("$")) {
+                    match ((*g).input_index(written.slice(1, written.length()))) {
+                        std::some(i) => s.texts[i].clone(),
+                        std::none => std::string{},
+                    }
+                } else { std::string::from(written) };
+                clips.push(if (text.is_empty()) { std::none } else {
+                    GLT::animation::bind_clip(mut world, mut assets, (*g).skeleton, s.skeleton.as_str(), text.as_str(), s.bone_map.as_str(), root, mut problem)
+                });
+                if (!problem.is_empty()) {
+                    GLT::animation::tell_once(mut world.resource_mut<GLT::animation::animation_files>(), problem.as_str());
+                    problem.clear();
+                }
+            }
+            s.spaces.push(std::some(std::shared_ptr<GLT::animation::bound_space>::make(GLT::animation::bound_space{ .space = found.clone(), .clips = move clips })));
+        }
+        // what the clips may tell
+        for (std::option<std::shared_ptr<GLT::animation::bound_clip>>& c : s.clips.clone()) { if (c is std::some(b)) { GLT::animation::know_events(mut s, *b); } }
+        for (std::option<std::shared_ptr<GLT::animation::bound_space>>& one : s.spaces.clone()) {
+            if (one is std::some(space)) {
+                for (std::option<std::shared_ptr<GLT::animation::bound_clip>>& c : (*space).clips) { if (c is std::some(b)) { GLT::animation::know_events(mut s, *b); } }
+            }
+        }
+        // the keys looked for from the start
+        for (mut GLT::animation::node_progress& n : s.nodes.as_mut_span()) { n.cursors.clear(); }
+    }
+
+
+    // Puts a player at the start of `g`
+    private void start_player(mut GLT::animation::graph_player& s, std::shared_ptr<GLT::animation::prepared_animation> prepared) {
+
+        GLT::animation::prepared_animation& g = *prepared;
+        std::darray<std::math::vec4> values = std::take(mut s.values);
+        std::darray<std::string> texts = std::take(mut s.texts);
+        std::darray<GLT::animation::machine_progress> machines = std::take(mut s.machines);
+        s.values = g.defaults.clone();
+        s.texts = g.texts.clone();
+        s.outputs.clear();
+        for (std::graph::variable& v : (*g.graph).outputs) {
+            s.outputs.push(match (std::graph::read_plain(v.text.as_str())) {
+                std::some(value) => GLT::animation::numbers_of(value),
+                std::none => std::math::vec4{},
+            });
+        }
+        s.nodes.clear();
+        s.nodes.resize(g.nodes.length(), GLT::animation::node_progress{});
+        s.clocks.clear();
+        s.clocks.resize(g.parts.length(), GLT::animation::part_clock{});
+        s.machines.resize(g.machines.length(), GLT::animation::machine_progress{});
+        // a graph that changed while it played (edited, saved again): it goes on in the states it was in with the inputs it
+        // was given
+        if (s.prepared is std::some(before)) {
+            GLT::animation::prepared_animation& old = *before;
+            for (usize i : 0..(*g.graph).inputs.length()) {
+                std::graph::parameter& input = (*g.graph).inputs[i];
+                usize was = match ((*old.graph).inputs.position([&input](std::graph::parameter& p) -> bool { return p.name == input.name && p.value_type == input.value_type && p.text == input.text; })) {
+                    std::some(found) => found,
+                    std::none => continue,
+                };
+                if (was < values.length() && i < s.values.length()) { s.values[i] = values[was]; }
+                if (was < texts.length() && i < s.texts.length()) { s.texts[i] = texts[was].clone(); }
+            }
+            for (usize i : 0..g.machines.length()) {
+                u64 id = g.machines[i].id;
+                usize was = match (old.machines.position([id](GLT::animation::prepared_machine& m) -> bool { return m.id == id; })) {
+                    std::some(found) => found,
+                    std::none => continue,
+                };
+                if (was >= machines.length() || !machines[was].started) { continue; }
+                u64 state = old.machines[was].states[cast<usize>(machines[was].at.state)].id;
+                if (g.machines[i].states.position([state](GLT::animation::prepared_state& one) -> bool { return one.id == state; }) is std::some(now)) {
+                    s.machines[i].at = std::fsm::follower::make(cast::truncate<u32>(now));
+                    s.machines[i].at.seconds = machines[was].at.seconds;
+                    s.machines[i].started = true;
+                }
+            }
+        }
+        s.sent.clear();
+        s.sent.resize(cast<usize>(g.senders), false);
+        s.shared.clear();
+        s.shared.resize(g.nodes.length(), GLT::animation::moving_pose{});
+        s.shared_in.clear();
+        s.shared_in.resize(g.nodes.length(), 0);
+        s.events.clear();
+        s.event_names = g.event_names.clone();
+        s.rebind = true;
+        s.prepared = std::some(move prepared);
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    template<type T>
+    void register_controls(mut std::ecs::world& world) {
+
+        world.register_component<T>();
+        if (!world.has_resource<GLT::animation::animation_files>()) { world.set_resource(GLT::animation::animation_files{}); }
+        u64 id = std::meta::type_id<T>();
+        for (GLT::animation::controls_type& c : world.resource<GLT::animation::animation_files>().controls) { if (c.type == id) { return; } }
+        world.resource_mut<GLT::animation::animation_files>().controls.push(GLT::animation::controls_type{
+            .type = id,
+            .name = std::type_name<T>(),
+            .has = [](std::ecs::world& w, std::ecs::entity e) -> bool { return w.has<T>(e); },
+            .give = [](std::ecs::world& w, std::ecs::entity e, mut GLT::animation::graph_player& s) {
+                std::shared_ptr<GLT::animation::prepared_animation> g = match (s.prepared) {
+                    std::some(p) => p.clone(),
+                    std::none => return,
+                };
+                T& from = w.get<T>(e);
+                for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                    compile_time type ft = f.type;
+                    if compile_time (!f.has<GLT::animation::output>()) {
+                        std::str name = GLT::animation::field_input_name<T, f.index>();
+                        if ((*g).input_index(name) is std::some(i)) {
+                            if compile_time (std::is_same<ft, f32>()) { s.values[i] = std::math::vec4::make(f.get(from), 0.0, 0.0, 0.0); }
+                            else if compile_time (std::is_same<ft, i32>()) { s.values[i] = std::math::vec4::make(cast::round<f32>(f.get(from)), 0.0, 0.0, 0.0); }
+                            else if compile_time (std::is_same<ft, bool>()) { s.values[i] = std::math::vec4::make(if (f.get(from)) { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0); }
+                            else if compile_time (std::is_same<ft, GLT::animation::trigger>()) { s.values[i] = std::math::vec4::make(if (f.get(from).set) { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0); }
+                            else if compile_time (std::is_same<ft, std::math::vec2>()) { s.values[i] = std::math::vec4::make(f.get(from).x, f.get(from).y, 0.0, 0.0); }
+                            else if compile_time (std::is_same<ft, std::math::vec3>()) { s.values[i] = std::math::vec4::make(f.get(from).x, f.get(from).y, f.get(from).z, 0.0); }
+                            else if compile_time (std::is_same<ft, std::string>()) {
+                                // (an empty text leaves what the graph or the component says)
+                                if (!f.get(from).is_empty() && !(s.texts[i] == f.get(from))) {
+                                    s.texts[i] = f.get(from).clone();
+                                    s.rebind = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            .take = [](mut std::ecs::world& w, std::ecs::entity e, GLT::animation::graph_player& s) {
+                std::shared_ptr<GLT::animation::prepared_animation> g = match (s.prepared) {
+                    std::some(p) => p.clone(),
+                    std::none => return,
+                };
+                mut T& into = w.get_mut_unmarked<T>(e);
+                for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                    compile_time type ft = f.type;
+                    std::str name = GLT::animation::field_input_name<T, f.index>();
+                    if compile_time (f.has<GLT::animation::output>()) {
+                        if ((*g).output_index(name) is std::some(i)) {
+                            std::math::vec4 v = s.outputs[i];
+                            if compile_time (std::is_same<ft, f32>()) { f.get(mut into) = v.x; }
+                            else if compile_time (std::is_same<ft, i32>()) { f.get(mut into) = cast::saturate<i32>(v.x.round()); }
+                            else if compile_time (std::is_same<ft, bool>()) { f.get(mut into) = v.x != 0.0; }
+                            else if compile_time (std::is_same<ft, std::math::vec2>()) { f.get(mut into) = std::math::vec2::make(v.x, v.y); }
+                            else if compile_time (std::is_same<ft, std::math::vec3>()) { f.get(mut into) = std::math::vec3::make(v.x, v.y, v.z); }
+                        }
+                    } else if compile_time (std::is_same<ft, GLT::animation::trigger>()) {
+                        if ((*g).input_index(name) is std::some(i)) { if (s.used.contains(cast::truncate<u32>(i))) { f.get(mut into).set = false; } }
+                    }
+                }
+            },
+        });
+    }
+
+
+    template<type E>
+    std::darray<E> events_of(std::ecs::world& world, std::ecs::entity e) {
+
+        mut std::darray<E> out = default;
+        for ((std::string, f32)& ev : GLT::animation::events_passed(world, e)) {
+            if (std::meta::from_name<E>(ev.0.as_str()) is std::some(v)) { out.push(v); }
+        }
+        if (world.find<GLT::animation::animator_state>(e) is std::some(s)) {
+            for (GLT::animation::clip_event& ev : s.events) { if (std::meta::from_name<E>(ev.name.as_str()) is std::some(v)) { out.push(v); } }
+        }
+        return out;
+    }
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    void register_player_components(mut std::ecs::world& world) {
+
+        world.register_component<GLT::animation::animation_graph>();
+        world.register_component<GLT::animation::graph_player>();
+    }
+
+
+    std::option<std::shared_ptr<GLT::animation::bound_clip>> bind_clip(mut std::ecs::world& world, mut std::asset::registry& assets,
+        std::shared_ptr<GLT::animation::skeleton_asset>& skeleton, std::str skeleton_path, std::str text, std::str map_path,
+        std::option<usize> root, mut std::string& problem) {
+
+        (std::string file, std::string clip_name) = GLT::animation::split_animation(text);
+        std::asset::ref<GLT::animation::animation_asset> named = std::asset::ref<GLT::animation::animation_asset>::to(std::uuid{}, file.as_str());
+        (std::uuid set_id, std::shared_ptr<GLT::animation::animation_asset> set) = match (GLT::animation::shared_clips(mut world, mut assets, named)) {
+            std::some(found) => move found,
+            std::none => {
+                problem = std::format(f"the animation {text} can't be read");
+                return std::none;
+            },
+        };
+        usize clip = match (if (clip_name.is_empty()) { if ((*set).clips.is_empty()) { std::none } else { std::some(0usize) } } else { (*set).find(clip_name.as_str()) }) {
+            std::some(i) => i,
+            std::none => {
+                problem = std::format(f"{file.as_str()} has no clip {clip_name.as_str()}");
+                return std::none;
+            },
+        };
+        // (a skeleton read again is another one)
+        usize body = GLT::animation::address_in(skeleton);
+        std::string key = std::format(f"{set_id} {clip} {body} {map_path} {root.value_or(0)}");
+        if (world.resource<GLT::animation::animation_files>().clips.get(key) is std::some(known)) { return known.clone(); }
+
+        // the skeleton it was made for, and how that goes onto this one
+        mut std::string source_path = (*set).skeleton.clone();
+        mut std::option<std::shared_ptr<GLT::animation::bone_map>> map = std::none;
+        if (!map_path.is_empty()) {
+            mut GLT::animation::animation_files& files = world.resource_mut<GLT::animation::animation_files>();
+            GLT::animation::look_at_file(mut files, map_path);
+            mut std::string why = default;
+            if (files.files.get(std::string::from(map_path)) is std::some(read)) {
+                map = read.map.clone();
+                why = read.problem.clone();
+            }
+            if (!why.is_empty()) { GLT::animation::tell_once(mut files, why.as_str()); }
+            // (the map is for one skeleton's animations: others go by their bones' names)
+            bool fits = match (map) {
+                std::some(m) => source_path.is_empty() || source_path == (*m).source,
+                std::none => false,
+            };
+            if (!fits) { map = std::none; }
+            if (map is std::some(m)) { source_path = (*m).source.clone(); }
+        }
+        mut std::option<std::shared_ptr<GLT::animation::retarget_plan>> plan = std::none;
+        if (!source_path.is_empty() && source_path.as_str() != skeleton_path) {
+            std::asset::ref<GLT::animation::skeleton_asset> from = std::asset::ref<GLT::animation::skeleton_asset>::to(std::uuid{}, source_path.as_str());
+            if (GLT::animation::shared_skeleton(mut world, mut assets, from) is std::some(found)) {
+                std::shared_ptr<GLT::animation::skeleton_asset> source = found.1.clone();
+                GLT::animation::bone_map used = match (map) {
+                    std::some(m) => (*m).clone(),
+                    std::none => GLT::animation::bone_map{ .pairs = GLT::animation::same_names(*source, *skeleton) },
+                };
+                if (map.is_some() || !GLT::animation::alike(*source, *skeleton)) {
+                    plan = std::some(std::shared_ptr<GLT::animation::retarget_plan>::make(GLT::animation::plan_of(used, move source, skeleton.clone())));
+                }
+            }
+        }
+        GLT::animation::animation_clip& c = (*set).clips[clip];
+        GLT::animation::clip_binding binding = match (plan) {
+            std::some(p) => GLT::animation::bind(c, *(*p).source),
+            std::none => GLT::animation::bind(c, *skeleton),
+        };
+        // the bone whose way over the ground is the entity's: the one that moves it here, there
+        mut i32 root_source = match (root) {
+            std::some(r) => cast::truncate<i32>(r),
+            std::none => -1,
+        };
+        mut f32 root_size = 1.0;
+        if (plan is std::some(p)) {
+            if (root is std::some(r)) {
+                root_source = (*p).partner[r];
+                root_size = (*p).move[r];
+            }
+        }
+        mut i32 root_track = -1;
+        for (usize t : 0..binding.bone_of_track.length()) { if (root_source >= 0 && binding.bone_of_track[t] == root_source) { root_track = cast::truncate<i32>(t); } }
+        GLT::animation::skeleton_asset& played = match (plan) {
+            std::some(p) => *(*p).source,
+            std::none => *skeleton,
+        };
+        std::math::mat4x3 above = GLT::animation::rest_above(played, root_source);
+        if (binding.bound == 0) { problem = std::format(f"no track of {text} moves a bone of the skeleton {skeleton_path}: it needs a bone map"); }
+        mut GLT::animation::bound_clip made = GLT::animation::bound_clip{
+            .set = set.clone(),
+            .clip = clip,
+            .binding = move binding,
+            .plan = plan.clone(),
+            .source_rest = match (plan) {
+                std::some(p) => GLT::animation::rest_pose(*(*p).source),
+                std::none => GLT::animation::pose{},
+            },
+            .root_track = root_track,
+            .root_above = above,
+            .root_size = root_size,
+            .root_first = std::math::transform{},
+        };
+        if (root is std::some(r)) {
+            mut GLT::animation::pose first = default;
+            mut std::darray<u32> none = default;
+            GLT::animation::sample_bound(made, GLT::animation::rest_pose(*skeleton), 0.0, mut none, mut first);
+            if (r < first.locals.length()) { made.root_first = first.locals[r]; }
+        }
+        std::option<std::shared_ptr<GLT::animation::bound_clip>> out = std::some(std::shared_ptr<GLT::animation::bound_clip>::make(move made));
+        world.resource_mut<GLT::animation::animation_files>().clips.insert(move key, out.clone());
+        return out;
+    }
+
+
+    void sample_bound(GLT::animation::bound_clip& clip, GLT::animation::pose& rest, f32 phase, mut std::darray<u32>& cursors, mut GLT::animation::pose& out) {
+
+        GLT::animation::animation_clip& c = (*clip.set).clips[clip.clip];
+        f32 at = phase * c.duration;
+        if (cursors.length() < c.tracks.length() * 3) { cursors.resize(c.tracks.length() * 3, 0); }
+        match (clip.plan) {
+            std::none => {
+                GLT::animation::copy_pose(mut out, rest);
+                GLT::animation::sample_from(c, clip.binding, at, mut out, cursors.as_mut_span());
+            },
+            std::some(plan) => {
+                mut GLT::animation::pose from = clip.source_rest.clone();
+                mut GLT::animation::retarget_parts parts = default;
+                GLT::animation::sample_from(c, clip.binding, at, mut from, cursors.as_mut_span());
+                GLT::animation::retarget(*plan, from, mut out, mut parts);
+            },
+        }
+    }
+
+
+    GLT::animation::root_motion step_player(mut GLT::animation::graph_player& player, f32 seconds, mut GLT::animation::pose& out) {
+
+        std::shared_ptr<GLT::animation::prepared_animation> g = match (player.prepared) {
+            std::some(p) => p.clone(),
+            std::none => return GLT::animation::root_motion{},
+        };
+        player.passes += 1;
+        player.used.clear();
+        // (an event of a pass that stands still is still the last pass's)
+        if (seconds > 0.0) { player.events.clear(); }
+        mut GLT::animation::moving_pose whole = GLT::animation::spare_pose(mut player);
+        std::swap(mut whole.pose, mut out);
+        GLT::animation::play_part(*g, mut player, (*g).main, seconds, 1.0, true, 0, mut whole);
+        std::swap(mut whole.pose, mut out);
+        GLT::animation::root_motion moved = whole.root;
+        player.spare.push(move whole);
+        return moved;
+    }
+
+
+    void play_animation_graphs(mut std::ecs::world& world, mut std::asset::registry& assets, std::span<std::asset::change> changes,
+        std::thread_pool& workers, f32 seconds, bool running) {
+
+        if (!world.has_resource<GLT::animation::animation_files>()) { world.set_resource(GLT::animation::animation_files{}); }
+        world.resource_mut<GLT::animation::animation_files>().root = assets.root() / "";
+        {
+            // players whose component is gone
+            mut std::darray<std::ecs::entity> orphans = default;
+            world.each([mut &orphans](std::ecs::entity e, GLT::animation::graph_player& s) { orphans.push(e); });
+            for (std::ecs::entity e : orphans) {
+                if (world.has<GLT::animation::animation_graph>(e)) { continue; }
+                world.remove<GLT::animation::graph_player>(e);
+                if (world.has<GLT::animation::skeleton_pose>(e)) { world.get_mut_unmarked<GLT::animation::skeleton_pose>(e).by_graph = false; }
+            }
+        }
+        if (world.count_with<GLT::animation::animation_graph>() == 0) { return; }
+        // what changed on disk
+        mut bool read_again = false;
+        {
+            mut GLT::animation::animation_files& files = world.resource_mut<GLT::animation::animation_files>();
+            files.clock += cast<f64>(seconds).max(0.001);
+            if (files.clock - files.looked >= GLT::animation::look_every) {
+                files.looked = files.clock;
+                mut std::darray<std::string> paths = default;
+                for (std::map_entry<std::string, GLT::animation::read_file> f : files.files.entries()) { paths.push(f.key.clone()); }
+                for (std::string& p : paths) { if (GLT::animation::look_at_file(mut files, p.as_str())) { read_again = true; } }
+            }
+            bool animations = changes.any([](std::asset::change& c) -> bool { return c.what != std::asset::change_kind::loaded; });
+            if (files.fresh) {
+                files.fresh = false;
+                read_again = true;
+            }
+            if (read_again || animations) {
+                files.clips.clear();
+                files.told.clear();
+                read_again = true;
+            }
+        }
+
+        // set up, one after the other, what is new or changed
+        mut std::darray<std::ecs::entity> retold = default;
+        std::ecs::filter changed = std::ecs::filter::make().changed<GLT::animation::animation_graph>();
+        world.each(changed, [mut &retold](std::ecs::entity e, GLT::animation::animation_graph& g) { retold.push(e); });
+        mut std::darray<std::ecs::entity> playing = default;
+        world.each([mut &playing](std::ecs::entity e, GLT::animation::animation_graph& g, GLT::animation::skeleton_pose& p) { playing.push(e); });
+        for (std::ecs::entity e : playing) {
+            bool told = retold.contains(e);
+            std::option<std::shared_ptr<GLT::animation::skeleton_asset>> body = world.get<GLT::animation::skeleton_pose>(e).skeleton.clone();
+            std::shared_ptr<GLT::animation::skeleton_asset> skeleton = match (body) {
+                std::some(b) => b.clone(),
+                std::none => continue,
+            };
+            bool known = match (world.find<GLT::animation::graph_player>(e)) {
+                std::some(s) => match (s.prepared) {
+                    std::some(p) => GLT::animation::address_in((*p).skeleton) == GLT::animation::address_in(skeleton),
+                    std::none => false,
+                },
+                std::none => false,
+            };
+            if (known && !told && !read_again) { continue; }
+            GLT::animation::animation_graph wanted = world.get<GLT::animation::animation_graph>(e).clone();
+            if (wanted.graph.is_empty()) { continue; }
+            std::option<std::shared_ptr<GLT::animation::prepared_animation>> made = GLT::animation::prepared_for(mut world, wanted.graph.as_str(), skeleton);
+            std::shared_ptr<GLT::animation::prepared_animation> prepared = match (made) {
+                std::some(p) => p.clone(),
+                std::none => continue,
+            };
+            if (!world.has<GLT::animation::graph_player>(e)) { world.add(e, GLT::animation::graph_player{}); }
+            mut GLT::animation::graph_player s = std::take(mut world.get_mut_unmarked<GLT::animation::graph_player>(e));
+            bool same = match (s.prepared) {
+                std::some(p) => GLT::animation::address_in(p) == GLT::animation::address_in(prepared),
+                std::none => false,
+            };
+            if (!same) { GLT::animation::start_player(mut s, prepared.clone()); }
+            s.wants_root = wanted.root_motion;
+            if (!(s.bone_map == wanted.bone_map) || read_again) {
+                s.bone_map = wanted.bone_map.clone();
+                s.rebind = true;
+            }
+            s.skeleton = match (world.find<GLT::animation::skeleton>(e)) {
+                std::some(k) => std::string::from(k.asset.path()),
+                std::none => std::string{},
+            };
+            // the component's values: all of them for a new player, after that when they are told again
+            for (std::graph::setting& v : wanted.inputs) {
+                if ((*prepared).input_index(v.name.as_str()) is std::some(i)) { GLT::animation::take_text(mut s, *prepared, i, v.text.as_str()); }
+            }
+            for ((std::string, std::graph::value)& w : std::take(mut s.waiting)) {
+                if ((*prepared).input_index(w.0.as_str()) is std::some(i)) { GLT::animation::take_value(mut s, *prepared, i, w.1); }
+            }
+            world.get_mut_unmarked<GLT::animation::graph_player>(e) = move s;
+            world.get_mut_unmarked<GLT::animation::skeleton_pose>(e).by_graph = true;
+        }
+
+        // game code's controls, and what they or a script changed
+        std::darray<GLT::animation::controls_type> controls = world.resource<GLT::animation::animation_files>().controls.clone();
+        mut std::darray<(std::ecs::entity, usize)> controlled = default;
+        for (std::ecs::entity e : playing) {
+            if (!world.has<GLT::animation::graph_player>(e)) { continue; }
+            mut GLT::animation::graph_player s = std::take(mut world.get_mut_unmarked<GLT::animation::graph_player>(e));
+            for (usize c : 0..controls.length()) {
+                if (!controls[c].has(world, e)) { continue; }
+                controls[c].give(world, e, mut s);
+                controlled.push((e, c));
+            }
+            if (s.rebind) { GLT::animation::bind_all(mut world, mut assets, mut s); }
+            world.get_mut_unmarked<GLT::animation::graph_player>(e) = move s;
+        }
+
+        f32 dt = if (running) { seconds } else { 0.0 };
+        world.par_each_rows(workers, GLT::animation::entities_per_task, [dt](mut GLT::animation::graph_player& s, mut GLT::animation::skeleton_pose& p) {
+            if (s.prepared.is_none()) { return; }
+            s.root = GLT::animation::step_player(mut s, dt, mut p.pose);
+        });
+
+        for ((std::ecs::entity, usize) one : controlled) {
+            GLT::animation::graph_player s = std::take(mut world.get_mut_unmarked<GLT::animation::graph_player>(one.0));
+            controls[one.1].take(mut world, one.0, s);
+            world.get_mut_unmarked<GLT::animation::graph_player>(one.0) = move s;
+        }
+        if (dt == 0.0) { return; }
+        for (std::ecs::entity e : playing) {
+            GLT::animation::root_motion root = match (world.find<GLT::animation::graph_player>(e)) {
+                std::some(s) => if (s.wants_root) { s.root } else { continue },
+                std::none => continue,
+            };
+            if (world.find_mut<GLT::render::transform>(e) is std::some(t)) {
+                std::math::vec3 one = std::math::vec3::make(1.0, 1.0, 1.0);
+                t.world = t.world * std::math::mat4x3::trs(root.translation, std::math::quat::from_axis_angle(std::math::vec3::make(0.0, 1.0, 0.0), std::math::rad(root.yaw)), one);
+            }
+        }
+    }
+
+
+    bool set_input(mut std::ecs::world& world, std::ecs::entity e, std::str name, std::graph::value& value) {
+
+        if (!world.has<GLT::animation::animation_graph>(e)) { return false; }
+        if (!world.has<GLT::animation::graph_player>(e)) { world.add(e, GLT::animation::graph_player{}); }
+        mut GLT::animation::graph_player& s = world.get_mut_unmarked<GLT::animation::graph_player>(e);
+        std::shared_ptr<GLT::animation::prepared_animation> g = match (s.prepared) {
+            std::some(p) => p.clone(),
+            std::none => {
+                s.waiting.push((std::string::from(name), value.clone()));
+                return true;
+            },
+        };
+        usize i = match ((*g).input_index(name)) {
+            std::some(found) => found,
+            std::none => return false,
+        };
+        GLT::animation::take_value(mut s, *g, i, value);
+        return true;
+    }
+
+
+    bool fire_input(mut std::ecs::world& world, std::ecs::entity e, std::str name) {
+
+        return GLT::animation::set_input(mut world, e, name, std::graph::value::number(1.0));
+    }
+
+
+    std::option<std::graph::value> output_of(std::ecs::world& world, std::ecs::entity e, std::str name) {
+
+        GLT::animation::graph_player& s = match (world.find<GLT::animation::graph_player>(e)) {
+            std::some(found) => found,
+            std::none => return std::none,
+        };
+        std::shared_ptr<GLT::animation::prepared_animation> g = match (s.prepared) {
+            std::some(p) => p.clone(),
+            std::none => return std::none,
+        };
+        usize i = match ((*g).output_index(name)) {
+            std::some(found) => found,
+            std::none => return std::none,
+        };
+        std::array<f32, 4> all = GLT::animation::listed(s.outputs[i]);
+        mut std::darray<f64> parts = default;
+        for (u32 k : 0..GLT::animation::width_of((*(*g).graph).outputs[i].value_type.as_str()).clamp(1, 4)) { parts.push(cast<f64>(all[cast<usize>(k)])); }
+        return std::some(std::graph::value::vector(parts.as_span()));
+    }
+
+
+    std::darray<(std::string, f32)> events_passed(std::ecs::world& world, std::ecs::entity e) {
+
+        mut std::darray<(std::string, f32)> out = default;
+        if (world.find<GLT::animation::graph_player>(e) is std::some(s)) {
+            if (s.prepared.is_some()) {
+                for (GLT::animation::graph_event ev : s.events) { out.push((s.event_names[cast<usize>(ev.event)].clone(), ev.value)); }
+            }
+        }
+        return out;
+    }
+
+
+    std::darray<(u64, u64, u64, f32)> states_of(std::ecs::world& world, std::ecs::entity e) {
+
+        mut std::darray<(u64, u64, u64, f32)> out = default;
+        if (world.find<GLT::animation::graph_player>(e) is std::some(s)) {
+            if (s.prepared is std::some(g)) {
+                for (usize i : 0..s.machines.length()) {
+                    GLT::animation::prepared_machine& m = (*g).machines[i];
+                    if (!s.machines[i].started || m.states.is_empty()) { continue; }
+                    (u64 way, f32 share) = match (s.machines[i].at.under_way) {
+                        std::some(c) => (m.ways[cast<usize>(c.taken)].id, c.share()),
+                        std::none => (0u64, 1.0f32),
+                    };
+                    out.push((m.id, m.states[cast<usize>(s.machines[i].at.state)].id, way, share));
+                }
+            }
+        }
+        return out;
+    }
+
+
+    void show_graph(mut std::ecs::world& world, std::str path, std::option<GLT::animation::animation_graph_file> graph) {
+
+        if (!world.has_resource<GLT::animation::animation_files>()) { world.set_resource(GLT::animation::animation_files{}); }
+        mut GLT::animation::animation_files& files = world.resource_mut<GLT::animation::animation_files>();
+        std::string key = std::string::from(path);
+        u64 version = match (files.files.get(key)) {
+            std::some(known) => known.version + 1,
+            std::none => 1,
+        };
+        files.files.insert(move key, match (graph) {
+            std::some(g) => GLT::animation::read_file{ .graph = std::some(std::shared_ptr<GLT::animation::animation_graph_file>::make(g.clone())), .version = version, .held = true },
+            std::none => GLT::animation::read_file{ .written = -1, .version = version },
+        });
+        files.looked = -10.0;
+        files.fresh = true;
+    }
+
+
+    void show_map(mut std::ecs::world& world, std::str path, GLT::animation::bone_map& map) {
+
+        if (!world.has_resource<GLT::animation::animation_files>()) { world.set_resource(GLT::animation::animation_files{}); }
+        mut GLT::animation::animation_files& files = world.resource_mut<GLT::animation::animation_files>();
+        std::string key = std::string::from(path);
+        u64 version = match (files.files.get(key)) {
+            std::some(known) => known.version + 1,
+            std::none => 1,
+        };
+        files.files.insert(move key, GLT::animation::read_file{ .map = std::some(std::shared_ptr<GLT::animation::bone_map>::make(map.clone())), .version = version, .held = true });
+        files.fresh = true;
+    }
+
+
+    std::darray<GLT::animation::graph_finding> problems_of(std::ecs::world& world, std::ecs::entity e) {
+
+        if (world.find<GLT::animation::graph_player>(e) is std::some(s)) { if (s.prepared is std::some(g)) { return (*g).problems.clone(); } }
+        return std::darray<GLT::animation::graph_finding>{};
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    // Works a graph out into a prepared one
+    private struct preparer {
+
+        std::shared_ptr<GLT::animation::animation_graph_file> graph;
+        std::shared_ptr<GLT::animation::skeleton_asset> skeleton;
+        std::darray<GLT::animation::value_step>     steps = default;
+        std::darray<GLT::animation::prepared_node>  nodes = default;
+        std::darray<GLT::animation::prepared_part>  parts = default;
+        std::darray<GLT::animation::prepared_name>  clips = default;
+        std::darray<GLT::animation::prepared_name>  spaces = default;
+        std::darray<GLT::animation::mirror_plan>    mirrors = default;
+        std::darray<std::string>                    event_names = default;
+        std::darray<GLT::animation::graph_finding>  problems = default;
+        std::hash_map<u64, u32>                     node_at = default;      // of the part being worked out: a node's pose node
+        std::darray<u32>                            triggers = default;     // the trigger inputs its condition reads
+        u32                                         senders = 0;
+        u64                                         part = 0;
+
+        void wrong(u64 node, std::str why) mut {
+
+            this.problems.push(GLT::animation::graph_finding{ .part = this.part, .node = node, .message = std::string::from(why) });
+        }
+
+
+        u32 event_index(std::str name) mut {
+
+            for (usize i : 0..this.event_names.length()) { if (this.event_names[i].as_str() == name) { return cast::truncate<u32>(i); } }
+            this.event_names.push(std::string::from(name));
+            return cast::truncate<u32>(this.event_names.length() - 1);
+        }
+
+
+        // The bone a setting names (0 with a problem when the skeleton hasn't got it)
+        u32 bone(std::graph::document& doc, u64 node, std::str setting) mut {
+
+            std::string name = std::text::unquoted(doc.setting(node, setting).value_or(std::string{}).as_str());
+            if ((*this.skeleton).find(name.as_str()) is std::some(i)) { return cast::truncate<u32>(i); }
+            this.wrong(node, if (name.is_empty()) { std::format(f"it names no bone ({setting})") } else { std::format(f"the skeleton has no bone {name.as_str()}") }.as_str());
+            return u32::max;
+        }
+
+
+        void push(GLT::animation::value_step step) mut { this.steps.push(step); }
+
+
+        void constant(std::math::vec4 number, u32 width) mut {
+
+            this.push(GLT::animation::value_step{ .does = GLT::animation::value_does::constant, .number = number, .width = width.max(1) });
+        }
+
+
+        // Setting `setting` of `node` worked out: its steps
+        GLT::animation::value_range value(std::graph::document& doc, u64 node, std::str setting, std::str usual) mut {
+
+            u32 first = cast::truncate<u32>(this.steps.length());
+            this.setting_steps(doc, node, setting, usual, 0);
+            return GLT::animation::value_range{ .first = first, .count = cast::truncate<u32>(this.steps.length()) - first };
+        }
+
+
+        // What is linked into the setting, else what is written there (`usual`: when nothing is), its linked parts on top
+        void setting_steps(std::graph::document& doc, u64 node, std::str setting, std::str usual, u32 depth) mut {
+
+            if (depth > GLT::animation::deepest) {
+                this.wrong(node, "its values go round in a circle");
+                this.constant(std::math::vec4{}, 1);
+                return;
+            }
+            if (doc.setting_link(node, setting) is std::some(l)) {
+                this.link_steps(doc, l, depth + 1);
+                return;
+            }
+            std::string written = doc.setting(node, setting).value_or(std::string::from(usual));
+            this.text_steps(doc, node, written.as_str(), depth);
+            std::array<std::static_str, 4> letters = ["x", "y", "z", "w"];
+            for (u32 i : 0..4) {
+                std::string piece = std::format(f"{setting}.{letters[cast<usize>(i)]}");
+                if (doc.setting_link(node, piece.as_str()) is std::some(l)) {
+                    this.link_steps(doc, l, depth + 1);
+                    this.push(GLT::animation::value_step{ .does = GLT::animation::value_does::put_part, .a = i });
+                }
+            }
+        }
+
+
+        // The value link `l` brings
+        void link_steps(std::graph::document& doc, std::graph::link& l, u32 depth) mut {
+
+            std::graph::node n = match (doc.find(l.from)) {
+                std::some(found) => found.clone(),
+                std::none => {
+                    this.constant(std::math::vec4{}, 1);
+                    return;
+                },
+            };
+            std::str kind = n.kind.as_str();
+            if (kind == "reroute") {
+                std::darray<std::graph::link> into = doc.links_into(n.id, 0);
+                if (into.is_empty() || depth > GLT::animation::deepest) { this.constant(std::math::vec4{}, 1); }
+                else { this.link_steps(doc, into[0], depth + 1); }
+            } else if (kind == "value") { this.setting_steps(doc, n.id, "value", "0", depth + 1); }
+            else if (kind == "get_variable") {
+                std::string name = std::text::unquoted(doc.setting(n.id, "variable").value_or(std::string{}).as_str());
+                this.text_steps(doc, n.id, std::format(f"${name.as_str()}").as_str(), depth + 1);
+            } else if (kind == "formula") {
+                this.text_steps(doc, n.id, doc.setting(n.id, "formula").value_or(std::string::from("$a")).as_str(), depth + 1);
+            } else if (kind == "state_time") { this.push(GLT::animation::value_step{ .does = GLT::animation::value_does::state_seconds }); }
+            else if (kind == "time_left") { this.push(GLT::animation::value_step{ .does = if (l.output == 0) { GLT::animation::value_does::time_left } else { GLT::animation::value_does::time_phase } }); }
+            else if (kind == "change_share") { this.push(GLT::animation::value_step{ .does = GLT::animation::value_does::change_share }); }
+            else if (GLT::animation::operation_formula(kind) is std::some(formula)) { this.text_steps(doc, n.id, formula, depth + 1); }
+            else if ((kind == "animation" || kind == "blend_space" || kind == "bone_place") && l.output > 0) {
+                // (a node that makes a pose: what it said in the last pass)
+                i32 made = this.pose_of(doc, l, depth + 1);
+                if (made < 0) { this.constant(std::math::vec4{}, 1); }
+                else {
+                    this.push(GLT::animation::value_step{ .does = if (kind == "bone_place") { GLT::animation::value_does::node_place }
+                        else if (l.output == 1) { GLT::animation::value_does::node_phase } else { GLT::animation::value_does::node_left }, .a = cast::saturate<u32>(made) });
+                }
+            } else {
+                this.wrong(l.to, std::format(f"what comes from {kind} is no value").as_str());
+                this.constant(std::math::vec4{}, 1);
+            }
+            if (l.part.is_empty()) { return; }
+            std::option<u32> letter = GLT::animation::part_index(l.part.as_str());
+            this.push(GLT::animation::value_step{ .does = GLT::animation::value_does::take_part, .a = letter.value_or(0) });
+        }
+
+
+        // What `text` says: a plain value, or an expression of the inputs and the node's own $a, $b, ...
+        void text_steps(std::graph::document& doc, u64 node, std::str text, u32 depth) mut {
+
+            if (!std::graph::is_expression(text)) {
+                match (std::graph::read_plain(text)) {
+                    std::some(v) => this.constant(GLT::animation::numbers_of(v), v.width),
+                    std::none => {
+                        this.wrong(node, std::format(f"[{text}] is no value").as_str());
+                        this.constant(std::math::vec4{}, 1);
+                    },
+                }
+                return;
+            }
+            std::graph::expression e = std::graph::read_expression(text);
+            if (!e.error.is_empty()) {
+                this.wrong(node, e.error.as_str());
+                this.constant(std::math::vec4{}, 1);
+                return;
+            }
+            this.part_steps(doc, node, e, e.root, depth);
+        }
+
+
+        void part_steps(std::graph::document& doc, u64 node, std::graph::expression& e, u32 at, u32 depth) mut {
+
+            std::graph::expression_part p = e.parts[cast<usize>(at)].clone();
+            if (p.kind == std::graph::expression_kind::constant) {
+                this.constant(GLT::animation::numbers_of(p.value), p.value.width);
+                return;
+            }
+            if (p.kind == std::graph::expression_kind::parameter) {
+                std::str name = p.name.as_str();
+                // the node's own pins first (a formula's $a, an operation's)
+                std::graph::node own = match (doc.find(node)) {
+                    std::some(n) => n.clone(),
+                    std::none => return this.constant(std::math::vec4{}, 1),
+                };
+                std::array<std::static_str, 4> letters = ["a", "b", "c", "d"];
+                for (u32 i : 0..4) {
+                    if (name != letters[cast<usize>(i)]) { continue; }
+                    if (own.kind.as_str() == "formula") {
+                        std::darray<std::graph::link> into = doc.links_into(node, i);
+                        if (!into.is_empty() && depth < GLT::animation::deepest) { this.link_steps(doc, into[0], depth + 1); }
+                        else { this.constant(std::math::vec4{}, 1); }
+                        return;
+                    }
+                    if (GLT::animation::operation_formula(own.kind.as_str()).is_some()) {
+                        this.setting_steps(doc, node, name, "0", depth + 1);
+                        return;
+                    }
+                }
+                for (usize i : 0..(*this.graph).inputs.length()) {
+                    if ((*this.graph).inputs[i].name.as_str() != name) { continue; }
+                    std::str typed = (*this.graph).inputs[i].value_type.as_str();
+                    if (GLT::animation::width_of(typed) == 0) {
+                        this.wrong(node, std::format(f"${name} is a {typed}, not a number").as_str());
+                        break;
+                    }
+                    if (typed == GLT::animation::trigger_type && !this.triggers.contains(cast::truncate<u32>(i))) { this.triggers.push(cast::truncate<u32>(i)); }
+                    this.push(GLT::animation::value_step{ .does = GLT::animation::value_does::input, .a = cast::truncate<u32>(i), .width = GLT::animation::width_of(typed) });
+                    return;
+                }
+                this.wrong(node, std::format(f"the graph has no input {name}").as_str());
+                this.constant(std::math::vec4{}, 1);
+                return;
+            }
+            for (u32 a : p.args) { this.part_steps(doc, node, e, a, depth); }
+            u32 count = cast::truncate<u32>(p.args.length());
+            mut GLT::animation::value_step step = GLT::animation::value_step{ .a = count, .width = count };
+            match (p.kind) {
+                std::graph::expression_kind::either => { step.does = GLT::animation::value_does::either; },
+                std::graph::expression_kind::both => { step.does = GLT::animation::value_does::both; },
+                std::graph::expression_kind::negated => { step.does = GLT::animation::value_does::negated; },
+                std::graph::expression_kind::opposite => { step.does = GLT::animation::value_does::opposite; },
+                std::graph::expression_kind::vector => { step.does = GLT::animation::value_does::make_vector; },
+                std::graph::expression_kind::compared => {
+                    step.does = GLT::animation::value_does::compared;
+                    std::array<std::static_str, 6> signs = ["<", "<=", ">", ">=", "==", "!="];
+                    for (u32 i : 0..6) { if (p.name.as_str() == signs[cast<usize>(i)]) { step.a = i; } }
+                },
+                std::graph::expression_kind::arithmetic => {
+                    step.does = match (p.op) {
+                        43 => GLT::animation::value_does::add,
+                        45 => GLT::animation::value_does::subtract,
+                        42 => GLT::animation::value_does::multiply,
+                        47 => GLT::animation::value_does::divide,
+                        _ => GLT::animation::value_does::remainder,
+                    };
+                },
+                std::graph::expression_kind::component => {
+                    step.does = GLT::animation::value_does::take_part;
+                    step.a = GLT::animation::part_index(p.name.as_str()).value_or(cast<u32>(p.op));
+                },
+                std::graph::expression_kind::called => {
+                    step.does = GLT::animation::value_does::called;
+                    mut bool found = false;
+                    for (u32 i : 0..25) {
+                        if (p.name.as_str() == GLT::animation::value_functions[cast<usize>(i)]) {
+                            step.a = i;
+                            found = true;
+                        }
+                    }
+                    if (!found) { this.wrong(node, std::format(f"an animation graph has no function {p.name.as_str()}").as_str()); }
+                },
+                _ => this.wrong(node, "lists, maps and @names aren't known to animation graphs"),
+            }
+            this.push(step);
+        }
+
+
+        // The node that gives the pose of input `input` of `node` (-1: nothing linked)
+        i32 pose(std::graph::document& doc, u64 node, u32 input, u32 depth) mut {
+
+            std::darray<std::graph::link> into = doc.links_into(node, input);
+            return if (into.is_empty()) { -1 } else { this.pose_of(doc, into[0], depth) };
+        }
+
+
+        GLT::animation::prepared_name named(std::graph::document& doc, u64 node, std::str setting) mut {
+
+            mut GLT::animation::prepared_name out = GLT::animation::prepared_name{};
+            mut std::string written = doc.setting(node, setting).value_or(std::string{});
+            if (doc.setting_link(node, setting) is std::some(first)) {
+                mut std::graph::link l = first.clone();
+                for (u32 i : 0..16) {
+                    std::graph::node from = match (doc.find(l.from)) {
+                        std::some(n) => n.clone(),
+                        std::none => break,
+                    };
+                    if (from.kind.as_str() == "reroute") {
+                        std::darray<std::graph::link> into = doc.links_into(from.id, 0);
+                        if (into.is_empty()) { break; }
+                        l = into[0].clone();
+                        continue;
+                    }
+                    if (from.kind.as_str() == "get_variable") { written = std::format(f"${std::text::unquoted(doc.setting(from.id, "variable").value_or(std::string{}).as_str()).as_str()}"); }
+                    else if (from.kind.as_str() == "value") { written = doc.setting(from.id, "value").value_or(std::string{}); }
+                    break;
+                }
+            }
+            std::string said = std::text::unquoted(written.as_str().trim());
+            if (said.starts_with("$")) {
+                std::str name = said.as_str().slice(1, said.length());
+                for (usize i : 0..(*this.graph).inputs.length()) { if ((*this.graph).inputs[i].name.as_str() == name) { out.input = cast::truncate<i32>(i); } }
+                if (out.input < 0) { this.wrong(node, std::format(f"the graph has no input {name}").as_str()); }
+            } else { out.text = said.clone(); }
+            return out;
+        }
+
+
+        i32 pose_of(std::graph::document& doc, std::graph::link& l, u32 depth) mut {
+
+            if (this.node_at.get(l.from) is std::some(made)) {
+                if (l.output == 0) { this.nodes[cast<usize>(made)].readers += 1; }
+                return cast::truncate<i32>(made);
+            }
+            std::graph::node n = match (doc.find(l.from)) {
+                std::some(found) => found.clone(),
+                std::none => return -1,
+            };
+            if (depth > GLT::animation::deepest) {
+                this.wrong(n.id, "its poses go round in a circle");
+                return -1;
+            }
+            std::str kind = n.kind.as_str();
+            u64 id = n.id;
+            if (kind == "reroute") { return this.pose(doc, id, 0, depth + 1); }
+            mut GLT::animation::prepared_node out = GLT::animation::prepared_node{ .part = this.part, .node = id, .readers = if (l.output == 0) { 1 } else { 0 } };
+            // (its place first: what reads its phase may stand before it)
+            u32 place = cast::truncate<u32>(this.nodes.length());
+            this.nodes.push(GLT::animation::prepared_node{});
+            this.node_at.insert(id, place);
+            // (kinds that are made alike)
+            std::str alike = if (kind == "add_pose") { "layer" } else if (kind == "reach_chain") { "reach" } else { kind };
+            match (alike) {
+                "rest" => {},
+                "animation" => {
+                    out.does = GLT::animation::node_does::animation;
+                    mut GLT::animation::prepared_name name = this.named(doc, id, "animation");
+                    name.clip = std::text::unquoted(doc.setting(id, "clip").value_or(std::string{}).as_str());
+                    out.thing = cast::truncate<i32>(this.clips.length());
+                    this.clips.push(move name);
+                    out.values.push(this.value(doc, id, "speed", "1"));
+                    out.values.push(this.value(doc, id, "looping", "true"));
+                    out.values.push(this.value(doc, id, "start", "0"));
+                },
+                "blend_space" => {
+                    out.does = GLT::animation::node_does::space;
+                    mut GLT::animation::prepared_name name = this.named(doc, id, "space");
+                    if (name.input < 0 && name.text.is_empty()) {
+                        u64 own = doc.setting(id, "own").value_or(std::string{}).as_str().trim().parse<u64>().value_or(0);
+                        match ((*this.graph).space_index(own)) {
+                            std::some(i) => { name.own = cast::truncate<i32>(i); },
+                            std::none => this.wrong(id, "its blend space is gone"),
+                        }
+                    }
+                    out.thing = cast::truncate<i32>(this.spaces.length());
+                    this.spaces.push(move name);
+                    std::array<std::static_str, 3> axes = ["x", "y", "z"];
+                    for (std::static_str axis : axes) { out.values.push(this.value(doc, id, axis, "0")); }
+                    out.values.push(this.value(doc, id, "speed", "1"));
+                },
+                "state_machine" => {
+                    out.does = GLT::animation::node_does::machine;
+                    u64 which = doc.setting(id, "machine").value_or(std::string{}).as_str().trim().parse<u64>().value_or(0);
+                    match ((*this.graph).machine_index(which)) {
+                        std::some(i) => { out.thing = cast::truncate<i32>(i); },
+                        std::none => this.wrong(id, "its state machine is gone"),
+                    }
+                },
+                "blend" => {
+                    out.does = GLT::animation::node_does::blend;
+                    out.poses.push(this.pose(doc, id, 0, depth + 1));
+                    out.poses.push(this.pose(doc, id, 1, depth + 1));
+                    out.values.push(this.value(doc, id, "weight", "0.5"));
+                },
+                "blend_by_truth" => {
+                    out.does = GLT::animation::node_does::truth;
+                    out.poses.push(this.pose(doc, id, 0, depth + 1));
+                    out.poses.push(this.pose(doc, id, 1, depth + 1));
+                    out.values.push(this.value(doc, id, "which", "false"));
+                    out.values.push(this.value(doc, id, "seconds", "0.2"));
+                },
+                "choose" => {
+                    out.does = GLT::animation::node_does::choose;
+                    for (std::graph::link& into : doc.links_into(id, 0)) { out.poses.push(this.pose_of(doc, into, depth + 1)); }
+                    out.values.push(this.value(doc, id, "which", "0"));
+                    out.values.push(this.value(doc, id, "seconds", "0.2"));
+                },
+                "layer" => {
+                    out.does = if (kind == "layer") { GLT::animation::node_does::layer } else { GLT::animation::node_does::add };
+                    out.poses.push(this.pose(doc, id, 0, depth + 1));
+                    out.poses.push(this.pose(doc, id, 1, depth + 1));
+                    if (kind == "add_pose") { out.poses.push(this.pose(doc, id, 2, depth + 1)); }
+                    out.values.push(this.value(doc, id, "weight", "1"));
+                    mut std::darray<std::string> names = default;
+                    if (std::graph::read_plain(doc.setting(id, "bones").value_or(std::string::from("[]")).as_str()) is std::some(list)) {
+                        for (std::graph::value& one : list.items) { names.push(one.text.clone()); }
+                        if (list.is_text() && !list.text.is_empty()) { names.push(list.text.clone()); }
+                    }
+                    for (std::string& name : names) { if ((*this.skeleton).find(name.as_str()).is_none()) { this.wrong(id, std::format(f"the skeleton has no bone {name.as_str()}").as_str()); } }
+                    out.mask = GLT::animation::mask_of(*this.skeleton, names.as_span());
+                },
+                "mirror" => {
+                    out.does = GLT::animation::node_does::mirror;
+                    out.poses.push(this.pose(doc, id, 0, depth + 1));
+                    out.values.push(this.value(doc, id, "on", "true"));
+                    std::string across = std::text::unquoted(doc.setting(id, "across").value_or(std::string::from("x")).as_str());
+                    std::string left = std::text::unquoted(doc.setting(id, "left").value_or(std::string::from("_l")).as_str());
+                    std::string right = std::text::unquoted(doc.setting(id, "right").value_or(std::string::from("_r")).as_str());
+                    out.thing = cast::truncate<i32>(this.mirrors.length());
+                    this.mirrors.push(GLT::animation::mirror_of(*this.skeleton, if (across.as_str() == "y") { 1 } else if (across.as_str() == "z") { 2 } else { 0 }, left.as_str(), right.as_str()));
+                },
+                "move_bone" => {
+                    out.does = GLT::animation::node_does::move_bone;
+                    out.poses.push(this.pose(doc, id, 0, depth + 1));
+                    out.values.push(this.value(doc, id, "move", "(0, 0, 0)"));
+                    out.values.push(this.value(doc, id, "turn", "(0, 0, 0)"));
+                    out.values.push(this.value(doc, id, "scale", "(1, 1, 1)"));
+                    out.values.push(this.value(doc, id, "weight", "1"));
+                    out.own_axes = std::text::unquoted(doc.setting(id, "in").value_or(std::string{}).as_str()).as_str() == "bone";
+                    u32 b = this.bone(doc, id, "bone");
+                    if (b != u32::max) { out.bones.push(b); }
+                },
+                "look_at" => {
+                    out.does = GLT::animation::node_does::look_at;
+                    out.poses.push(this.pose(doc, id, 0, depth + 1));
+                    out.values.push(this.value(doc, id, "target", "(0, 1, 10)"));
+                    out.values.push(this.value(doc, id, "axis", "(0, 0, 1)"));
+                    out.values.push(this.value(doc, id, "limit", "70"));
+                    out.values.push(this.value(doc, id, "weight", "1"));
+                    u32 b = this.bone(doc, id, "bone");
+                    if (b != u32::max) { out.bones.push(b); }
+                },
+                "reach" => {
+                    bool chain = kind == "reach_chain";
+                    out.does = if (chain) { GLT::animation::node_does::reach_chain } else { GLT::animation::node_does::reach };
+                    out.poses.push(this.pose(doc, id, 0, depth + 1));
+                    out.values.push(this.value(doc, id, "target", "(0, 0, 0)"));
+                    if (!chain) { out.values.push(this.value(doc, id, "bend", "(0, 0, 0)")); }
+                    out.values.push(this.value(doc, id, "weight", "1"));
+                    mut u32 length = 2;
+                    if (chain) {
+                        if (std::graph::read_plain(doc.setting(id, "length").value_or(std::string::from("4")).as_str()) is std::some(v)) { length = cast::saturate<u32>(v.numbers[0]).max(1); }
+                    }
+                    u32 end = this.bone(doc, id, "end");
+                    if (end != u32::max) {
+                        out.bones.push(end);
+                        mut i32 at = (*this.skeleton).bones[cast<usize>(end)].parent;
+                        while (at >= 0 && cast::truncate<u32>(out.bones.length()) <= length) {
+                            out.bones.push(cast::saturate<u32>(at));
+                            at = (*this.skeleton).bones[cast::saturate<usize>(at)].parent;
+                        }
+                        GLT::animation::turn_around(mut out.bones);
+                        if (!chain && out.bones.length() < 3) { this.wrong(id, "a limb needs two bones above its end"); }
+                    }
+                },
+                "wave" => {
+                    out.does = GLT::animation::node_does::wave;
+                    out.poses.push(this.pose(doc, id, 0, depth + 1));
+                    out.values.push(this.value(doc, id, "around", "(0, 1, 0)"));
+                    out.values.push(this.value(doc, id, "angle", "12"));
+                    out.values.push(this.value(doc, id, "start", "0.2"));
+                    out.values.push(this.value(doc, id, "waves", "0.8"));
+                    out.values.push(this.value(doc, id, "beats", "1.5"));
+                    out.values.push(this.value(doc, id, "weight", "1"));
+                    u32 from = this.bone(doc, id, "from");
+                    u32 to = this.bone(doc, id, "to");
+                    if (from != u32::max && to != u32::max) {
+                        out.bones = GLT::animation::line_between(*this.skeleton, cast<usize>(from), cast<usize>(to));
+                        if (out.bones.is_empty()) { this.wrong(id, "the bone it ends at isn't below the one it begins at"); }
+                    }
+                },
+                "bone_place" => {
+                    out.does = GLT::animation::node_does::bone_place;
+                    out.poses.push(this.pose(doc, id, 0, depth + 1));
+                    u32 b = this.bone(doc, id, "bone");
+                    if (b != u32::max) { out.bones.push(b); }
+                },
+                "old_pose" => { out.does = GLT::animation::node_does::old_pose; },
+                "new_pose" => { out.does = GLT::animation::node_does::new_pose; },
+                _ => this.wrong(id, std::format(f"{kind} gives no pose").as_str()),
+            }
+            // (more may have come to read it meanwhile)
+            out.readers += this.nodes[cast<usize>(place)].readers;
+            this.nodes[cast<usize>(place)] = move out;
+            return cast::truncate<i32>(place);
+        }
+
+
+        GLT::animation::prepared_part whole_part(GLT::animation::graph_part& from) mut {
+
+            this.part = from.id;
+            this.node_at.clear();
+            this.triggers.clear();
+            mut GLT::animation::prepared_part out = GLT::animation::prepared_part{ .id = from.id, .first_node = cast::truncate<u32>(this.nodes.length()) };
+            std::graph::document& doc = from.doc;
+            for (std::graph::node& n : doc.nodes) {
+                std::str kind = n.kind.as_str();
+                if (kind == GLT::animation::output_kind) { out.pose = this.pose(doc, n.id, 0, 0); }
+                else if (kind == GLT::animation::enter_kind) {
+                    out.enter = this.value(doc, n.id, "enter", "false");
+                    out.asks = doc.setting_link(n.id, "enter").is_some() || doc.setting(n.id, "enter").value_or(std::string{}).as_str().trim() != "false" && doc.setting(n.id, "enter").is_some();
+                    out.triggers = this.triggers.clone();
+                } else if (kind == "set_output") {
+                    std::string name = std::text::unquoted(doc.setting(n.id, "output").value_or(std::string{}).as_str());
+                    match ((*this.graph).outputs.position([&name](std::graph::variable& v) -> bool { return v.name == name; })) {
+                        std::some(i) => out.sinks.push(GLT::animation::prepared_sink{ .output = cast::truncate<i32>(i), .value = this.value(doc, n.id, "value", "0") }),
+                        std::none => this.wrong(n.id, std::format(f"the graph has no output {name.as_str()}").as_str()),
+                    }
+                } else if (kind == "send_event") {
+                    std::string name = std::text::unquoted(doc.setting(n.id, "event").value_or(std::string::from("event")).as_str());
+                    out.sinks.push(GLT::animation::prepared_sink{ .event = this.event_index(name.as_str()), .number = this.senders, .value = this.value(doc, n.id, "value", "0"),
+                        .when = this.value(doc, n.id, "when", "false") });
+                    this.senders += 1;
+                }
+            }
+            out.node_count = cast::truncate<u32>(this.nodes.length()) - out.first_node;
+            return move out;
+        }
+    }
+
+
+    struct prepared_animation {
+
+        static GLT::animation::prepared_animation make(std::shared_ptr<GLT::animation::animation_graph_file> graph,
+            std::shared_ptr<GLT::animation::skeleton_asset> skeleton) {
+
+            GLT::animation::animation_graph_file& file = *graph;
+            mut GLT::animation::preparer p = GLT::animation::preparer{ .graph = graph.clone(), .skeleton = skeleton.clone() };
+            for (GLT::animation::graph_part& part : file.parts) {
+                GLT::animation::prepared_part made = p.whole_part(part);
+                p.parts.push(move made);
+            }
+            auto part_at = [&file](u64 id) -> i32 {
+                return match (file.part_index(id)) {
+                    std::some(i) => cast::truncate<i32>(i),
+                    std::none => -1,
+                };
+            };
+            mut std::darray<GLT::animation::prepared_machine> machines = default;
+            for (GLT::animation::state_machine& m : file.machines) {
+                mut GLT::animation::prepared_machine made = GLT::animation::prepared_machine{ .id = m.id };
+                for (usize i : 0..m.states.length()) {
+                    GLT::animation::machine_state& s = m.states[i];
+                    if (s.id == m.entry) { made.entry = cast::truncate<u32>(i); }
+                    made.states.push(GLT::animation::prepared_state{ .id = s.id, .part = part_at(s.pose),
+                        .on_enter = if (s.on_enter.is_empty()) { -1 } else { cast::truncate<i32>(p.event_index(s.on_enter.as_str())) },
+                        .on_leave = if (s.on_leave.is_empty()) { -1 } else { cast::truncate<i32>(p.event_index(s.on_leave.as_str())) } });
+                }
+                for (GLT::animation::transition& t : m.transitions) {
+                    std::option<usize> from = m.state_index(t.from);
+                    std::option<usize> to = m.state_index(t.to);
+                    if (to.is_none() || (t.from != 0 && from.is_none())) { continue; }
+                    p.part = 0;
+                    std::graph::document no_doc = std::graph::document{};
+                    u32 first = cast::truncate<u32>(p.steps.length());
+                    p.text_steps(no_doc, 0, t.seconds.as_str(), 0);
+                    made.ways.push(GLT::animation::prepared_way{
+                        .id = t.id,
+                        .condition = part_at(t.condition),
+                        .mix = part_at(t.mix),
+                        .seconds = GLT::animation::value_range{ .first = first, .count = cast::truncate<u32>(p.steps.length()) - first },
+                        .when_done = t.when_done,
+                        .keep_phase = t.keep_phase,
+                        .look = t.look,
+                        .curve = t.curve,
+                        .event = if (t.event.is_empty()) { -1 } else { cast::truncate<i32>(p.event_index(t.event.as_str())) },
+                    });
+                    if (t.look == GLT::animation::change_look::smooth) { made.smooth = true; }
+                    // (its time is worked out as it is taken)
+                    made.steps.push(std::fsm::way{ .from = if (from is std::some(i)) { cast::truncate<i32>(i) } else { -1 }, .to = cast::truncate<u32>(to.value_or(0)), .duration = 1.0,
+                        .interrupted = t.interrupted });
+                }
+                machines.push(move made);
+            }
+            // the events of the clips: any name one of them may send, known when they are bound
+            mut std::darray<std::math::vec4> defaults = default;
+            mut std::darray<std::string> texts = default;
+            for (std::graph::parameter& input : file.inputs) {
+                std::option<std::graph::value> v = std::graph::read_plain(input.text.as_str());
+                bool text = GLT::animation::width_of(input.value_type.as_str()) == 0;
+                defaults.push(match (v) {
+                    std::some(one) => if (text) { std::math::vec4{} } else { GLT::animation::numbers_of(one) },
+                    std::none => std::math::vec4{},
+                });
+                texts.push(if (text) { std::text::unquoted(input.text.as_str()) } else { std::string{} });
+            }
+            i32 root = if (file.root_bone.is_empty()) { -1 } else {
+                match ((*skeleton).find(file.root_bone.as_str())) {
+                    std::some(i) => cast::truncate<i32>(i),
+                    std::none => -1,
+                }
+            };
+            mut std::darray<std::math::quat> rest_turns = default;
+            GLT::animation::pose rest = GLT::animation::rest_pose(*skeleton);
+            GLT::animation::model_rotations(*skeleton, rest, mut rest_turns);
+            std::math::mat4x3 above = GLT::animation::rest_above(*skeleton, root);
+            u32 main = cast::saturate<u32>(part_at(file.main));
+            return GLT::animation::prepared_animation{
+                .steps = std::take(mut p.steps),
+                .nodes = std::take(mut p.nodes),
+                .parts = std::take(mut p.parts),
+                .machines = move machines,
+                .clips = std::take(mut p.clips),
+                .spaces = std::take(mut p.spaces),
+                .mirrors = std::take(mut p.mirrors),
+                .event_names = std::take(mut p.event_names),
+                .problems = std::take(mut p.problems),
+                .senders = p.senders,
+                .defaults = move defaults,
+                .texts = move texts,
+                .main = main,
+                .root = root,
+                .root_above = above,
+                .rest = move rest,
+                .rest_turns = move rest_turns,
+                .graph = graph.clone(),
+                .skeleton = skeleton.clone(),
+            };
+        }
+
+
+        std::option<usize> input_index(std::str name) {
+
+            return (*this.graph).inputs.position([name](std::graph::parameter& p) -> bool { return p.name.as_str() == name; });
+        }
+
+
+        std::option<usize> output_index(std::str name) {
+
+            return (*this.graph).outputs.position([name](std::graph::variable& v) -> bool { return v.name.as_str() == name; });
+        }
+    }
+
+
+    struct trigger {
+
+        void fire() mut { this.set = true; }
+
+        bool is_set() { return this.set; }
+    }
+
+
+    struct animation_graph {
+
+        static GLT::animation::animation_graph play(std::str path) { return GLT::animation::animation_graph{ .graph = std::string::from(path) }; }
+
+
+        GLT::animation::animation_graph with(std::str name, std::str text) {
+
+            mut GLT::animation::animation_graph out = GLT::animation::animation_graph{ .graph = this.graph.clone(), .inputs = this.inputs.clone(),
+                .bone_map = this.bone_map.clone(), .root_motion = this.root_motion };
+            out.inputs.push(std::graph::setting{ .name = std::string::from(name), .text = std::string::from(text) });
+            return move out;
+        }
+    }
+
+    // CLASS PUBLIC ====================================================================================================
+
+    // CLASS PROTECTED =================================================================================================
+
+    // CLASS PRIVATE ===================================================================================================
+
+}

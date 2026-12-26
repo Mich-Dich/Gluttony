@@ -838,7 +838,12 @@ void main() {
         vec3 n = payload.normal;
         vec3 geometric = payload.geometric;
         float roughness = payload.roughness;
-        if ((f.lighting_flags & LIGHTING_SHADOWS) != 0u && f.sun.z >= 0.0) {
+        // (a floor so deep under the sea that less than a hundredth of the sun's light gets down to it and up to the eye: its
+        // shadows can't be seen. Not counting the highest waves over the level)
+        float under = f.water_level - p.y;
+        float in_water = under > 0.0 && f.water_level < 0.0 ? distance * under / max(-p.y, under) + under - 4.0 : 0.0;
+        bool lost = in_water * f.camera_absorption.w > 4.6;
+        if ((f.lighting_flags & LIGHTING_SHADOWS) != 0u && f.sun.z >= 0.0 && !lost) {
             light s = f.lights.items[uint(f.sun.z)];
             vec3 to_sun = normalize(-s.direction_kind.xyz);
             vec3 t;
@@ -872,7 +877,7 @@ void main() {
             }
             sun_through = sum / float(asked);
         }
-        if ((f.lighting_flags & LIGHTING_REFLECTIONS) != 0u && roughness < 0.4) {
+        if ((f.lighting_flags & LIGHTING_REFLECTIONS) != 0u && roughness < 0.4 && !lost) {
             vec3 r = reflect(dir, n);
             float across = dot(r, geometric);
             if (across <= 0.0) {
@@ -931,8 +936,13 @@ void main() {
             payload.opacity = 1.0;
             payload.transmission = 0.0;
             payload.translucency = 0.0;
-            traceRayEXT(scene, gl_RayFlagsNoneEXT, MASK_LOOKED_UP, 0, 2, 0, r_origin, T_MIN, r, T_MAX, 0);
-            if (payload.t >= 0.0 && !(payload.transmission > 0.0)) {
+            payload.t = -1.0;
+            // (glass and water aren't asked for: over the sea such a ray skims thousands of waves, the dearest way of all
+            // through the structures, only to be told that it met one. From level water one that goes down meets the next wave)
+            if (r.y > 0.0 || geometric.y < 0.9) {
+                traceRayEXT(scene, gl_RayFlagsNoneEXT, MASK_LOOKED_UP ^ MASK_REFRACTS, 0, 2, 0, r_origin, T_MIN, r, T_MAX, 0);
+            }
+            if (payload.t >= 0.0) {
                 glass = at;
                 mirrored = min(reflected_surface(r_origin, r, false, seed), vec3(HALF_MAX));
             }

@@ -199,23 +199,7 @@ namespace forward_plus {
         GLT::render::texture_data& t, mut bool& uploaded) {
 
         // a render feature's texture: its image in place of the texel the library has under its name
-        for (usize i : 0..s.published.length()) {
-            if (s.published[i].name.as_str() != t.name()) { continue; }
-            for (mut forward_plus::feature_image& known : s.feature_images) {
-                if (known.name.as_str() != t.name()) { continue; }
-                if (known.view != s.published[i].view || known.generation != s.published[i].generation) {
-                    s.table.remove_sampled_image(known.index);
-                    known.index = s.table.add_sampled_image(s.published[i].view);
-                    known.view = s.published[i].view;
-                    known.generation = s.published[i].generation;
-                }
-                return std::ok(known.index);
-            }
-            u32 index = s.table.add_sampled_image(s.published[i].view);
-            s.feature_images.push(forward_plus::feature_image{ .name = s.published[i].name.clone(), .view = s.published[i].view,
-                .generation = s.published[i].generation, .index = index });
-            return std::ok(index);
-        }
+        if (forward_plus::published_index(mut s, t.name()) is std::some(published)) { return std::ok(published); }
         match (s.textures.get_mut(t.serial())) {
             std::some(found) => {
                 found.used = ctx.frame;
@@ -321,6 +305,29 @@ namespace forward_plus {
     // TEMPLATE IMPLEMENTATION =========================================================================================
 
     // FUNCTION IMPLEMENTATION =========================================================================================
+
+    std::option<u32> published_index(mut forward_plus::render_state& s, std::str name) {
+
+        for (usize i : 0..s.published.length()) {
+            if (s.published[i].name.as_str() != name) { continue; }
+            for (mut forward_plus::feature_image& known : s.feature_images) {
+                if (known.name.as_str() != name) { continue; }
+                if (known.view != s.published[i].view || known.generation != s.published[i].generation) {
+                    s.table.remove_sampled_image(known.index);
+                    known.index = s.table.add_sampled_image(s.published[i].view);
+                    known.view = s.published[i].view;
+                    known.generation = s.published[i].generation;
+                }
+                return std::some(known.index);
+            }
+            u32 index = s.table.add_sampled_image(s.published[i].view);
+            s.feature_images.push(forward_plus::feature_image{ .name = s.published[i].name.clone(), .view = s.published[i].view,
+                .generation = s.published[i].generation, .index = index });
+            return std::some(index);
+        }
+        return std::none;
+    }
+
 
     std::result<vk::shader<GLT::platform::vulkan>, std::string> compile_plain(vk::device<GLT::platform::vulkan>& g,
         mut GLT::render::shader_compiler& c, std::str body,
@@ -592,6 +599,7 @@ namespace forward_plus {
                         mut forward_plus::draw_item d = found;
                         d.mesh = forward_plus::mesh_ref::entity(p.entity);
                         d.model = p.model;
+                        if (p.moves) { d.flags = d.flags | forward_plus::draw_moves; }
                         d.first_index = part.first_index;
                         d.index_count = part.index_count;
                         d.part = cast::truncate<u32>(part_index);
@@ -742,6 +750,8 @@ namespace forward_plus {
                 r.vertex_offset = cast::truncate<i32>(m.vertices.start);
                 r.cull_size = m.cull_size;
                 u32 base = m.index_range.start;
+                // (a mesh without parts is one draw of everything; a part without triangles is drawn at a further level only)
+                u32 whole = if (m.parts.is_empty()) { m.count } else { d.index_count };
                 if (clusters) {
                     part = m.cluster_parts[p];
                     u64 address = match (m.clusters) {
@@ -755,7 +765,7 @@ namespace forward_plus {
                     r.error_scale = m.clustering.error_scale;
                     r.debug_base = part.first_cluster;
                     r.shadow_first = base + d.first_index;
-                    r.shadow_count = if (d.index_count > 0) { d.index_count } else { m.count };
+                    r.shadow_count = whole;
                     if (p < m.cluster_roots.length() && p < m.node_depths.length()) {
                         match (m.nodes) {
                             std::some(b) => {
@@ -768,7 +778,7 @@ namespace forward_plus {
                     }
                 } else {
                     r.first_index[0] = base + d.first_index;
-                    r.index_count[0] = if (d.index_count > 0) { d.index_count } else { m.count };
+                    r.index_count[0] = whole;
                     r.screen_size[0] = 1.0;
                     mut u32 levels = 1;
                     for (GLT::render::lod_level& l : m.levels) {

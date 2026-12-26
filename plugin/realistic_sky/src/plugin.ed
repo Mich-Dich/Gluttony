@@ -6,10 +6,12 @@ import engine::inspect::registry;
 import engine::render::scene;
 import engine::render::material;
 import engine::render::feature;
+import engine::world::area;
 import engine::world::naming;
 import weather;
 import sky;
 import cover;
+import places;
 import feature;
 
 
@@ -24,7 +26,8 @@ import feature;
 // GLT_SKY_DEMO="<hour> <weather> <latitude> <day>" (each may be left out from the end; the weather is a preset's name) gives
 // every session a sky at that time: a test hook, as are GLT_SKY_DEMO_DAY=<minutes>, the length of its day,
 // GLT_SKY_DEMO_PLANET="<tilt> <nearest> <farthest> <star's size> <red> <green> <blue> <moon's size>" and
-// GLT_SKY_DEMO_COVER=1, which shows what keeps the rain off
+// GLT_SKY_DEMO_COVER=1, which shows what keeps the rain off, and GLT_SKY_DEMO_STORM="<m ahead of the camera> <m to its right>
+// <radius>", an area with a storm (a fourth word: an outline)
 
 namespace sky {
 
@@ -51,6 +54,10 @@ namespace sky {
 
         @std::ui::tooltip{ .text = "The clouds. Low: fewer steps through them, at a third of the image's width and height. Medium and high: at half of it, high with the most steps. Off: an even grey where the weather closes the sky" }
         sky::cloud_quality                          clouds = sky::cloud_quality::high;
+        @std::ui::label{ .text = "Lightning" }
+        @std::ui::range{ .min = 0.0, .max = 1.0 }
+        @std::ui::tooltip{ .text = "How bright flashes of lightning are. 0: none are drawn, for eyes that don't bear flashing light" }
+        f32                                         flashes = 1.0;
     }
 
     // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
@@ -97,6 +104,22 @@ namespace sky {
         world.add(root, d);
         world.add(root, w);
         if (!world.has<GLT::world::name>(root)) { world.add(root, GLT::world::name{ .text = std::string::from("Sky of the demo") }); }
+        if (std::env::variable("GLT_SKY_DEMO_STORM") is std::some(where)) {
+            mut std::array<f32, 3> n = [0.0, 0.0, 1000.0];
+            mut usize at = 0;
+            for (std::str word : where.as_str().split(' ')) {
+                if (at < 3) { n[at] = word.parse<f32>().value_or(n[at]); }
+                at += 1;
+            }
+            // (ahead of the camera and to its right)
+            mut std::math::mat4x3 view = std::math::mat4x3::identity();
+            if (GLT::render::view_camera(mut world) is std::some(camera)) { view = world.get<GLT::render::transform>(camera).world; }
+            std::math::vec3 ahead = std::math::normalize_or_zero(std::math::vec3::make(0.0 - view.c2.x, 0.0, 0.0 - view.c2.z));
+            std::math::vec3 middle = view.c3 + ahead * n[0] + std::math::vec3::make(0.0 - ahead.z, 0.0, ahead.x) * n[1];
+            std::math::mat4x3 there = std::math::mat4x3::translation(std::math::vec3::make(middle.x, 0.0, middle.z));
+            world.spawn(GLT::world::name{ .text = std::string::from("Storm of the demo") }, GLT::render::transform{ .local = there, .world = there },
+                sky::weather_area{ .edge = GLT::area::edge{ .form = if (at > 3) { GLT::area::form::outline } else { GLT::area::form::circle }, .radius = n[2], .transition = n[2] * 0.4 } });
+        }
         std::log::info(f"sky: the demo's sky at {d.time} on day {d.date}, {d.latitude} degrees north");
     }
 
@@ -112,6 +135,7 @@ namespace sky {
 
             GLT::inspect::register_component<sky::day>(mut ctx.services.inspectors);
             GLT::inspect::register_component<sky::weather>(mut ctx.services.inspectors);
+            GLT::inspect::register_component<sky::weather_area>(mut ctx.services.inspectors);
             if (sky::add_materials(mut ctx.services.materials) is std::error(problem)) { std::log::error(f"sky: {problem.as_str()}"); }
             ctx.services.features.add(sky::sky_source(ctx.library.clone()));
             std::settings::add<sky::render_settings>(mut ctx.services.settings);
@@ -140,9 +164,11 @@ namespace sky {
             }
             // an editor's world has no game time: its weather goes on by the pass's own
             bool edited = ctx.world.has_resource<GLT::game::session_clock>() && !ctx.world.resource<GLT::game::session_clock>().simulating;
-            ctx.world.set_resource(sky::clouds_wanted{ .quality = ctx.services.settings.get<sky::render_settings>().clouds });
+            ctx.world.set_resource(sky::clouds_wanted{ .quality = ctx.services.settings.get<sky::render_settings>().clouds,
+                .flashes = ctx.services.settings.get<sky::render_settings>().flashes });
             sky::update(mut ctx.world, if (edited) { ctx.pass_time } else { ctx.delta_time }, ctx.running, edited);
             sky::draw_cover(mut ctx.world);
+            sky::draw_edges(mut ctx.world, edited);
         }
 
 

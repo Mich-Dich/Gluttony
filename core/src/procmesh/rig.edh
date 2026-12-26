@@ -1,0 +1,78 @@
+import std;
+import animation::skeleton;
+import render::mesh;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Bones in a geometry: a graph that makes an animal lays its bones too, and the mesh it makes follows a skeleton
+// (animation::skeleton) that comes with it.
+//
+// A bone is a point no primitive uses (as sockets are, procmesh::output): named by the point text attribute "bone", under
+// the bone of "bone_parent", its z axis along "bone_z" with "bone_y" up. add_bone makes one, lay_bones a chain of them along
+// a line (a spine, a tail, a fin). What a point of the surface follows is said by its attributes "bind_a" and "bind_b" (two
+// bones by name) and "bind_share" (how much of the second); points that follow none take the nearest bone when the mesh is
+// made. Merges keep all of it, so a fin is bound to its bone before it is put on the body.
+//
+// to_mesh skins its mesh when there are bones; skeleton_of gives the skeleton.
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // The point attributes of bones and of the points they move
+    compile_time std::static_str bone_name = "bone";
+    compile_time std::static_str bone_parent_name = "bone_parent";
+    compile_time std::static_str bone_z_name = "bone_z";
+    compile_time std::static_str bone_y_name = "bone_y";
+    compile_time std::static_str bind_a_name = "bind_a";
+    compile_time std::static_str bind_b_name = "bind_b";
+    compile_time std::static_str bind_share_name = "bind_share";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A bone of a geometry: its frame as the geometry stands (columns x, y, z and where it is)
+    struct made_bone {
+
+        std::string                                 name = default;
+        std::string                                 parent = default;
+        std::math::mat4x3                           frame = std::math::mat4x3::identity();
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // Adds the bone `name` under the bone `parent` ("": a root) at `at`, pointing along `ahead` with `up` above it
+    void add_bone(mut std::modeling::geometry& g, std::str name, std::str parent, std::math::vec3 at, std::math::vec3 ahead, std::math::vec3 up);
+
+    // The bones of `g`, every parent before its children (a parent that isn't there: a root; a name twice: the first)
+    std::darray<GLT::procmesh::made_bone> bones_of(std::modeling::geometry& g);
+
+    // Makes the points of `g` that follow no bone yet follow `bone`; those with x below 0 follow `other` ("": the same)
+    void bind_points(mut std::modeling::geometry& g, std::str bone, std::str other);
+
+    // Lays `count` bones along `line` (`name`_1, `name`_2, ... from its first point to its last), the first under `parent`, and
+    // makes the points that follow none yet follow the two nearest along it; what is before the line follows `parent`
+    void lay_bones(mut std::modeling::geometry& g, std::str name, std::str parent, std::span<std::math::vec3> line, u32 count, std::math::vec3 up);
+
+    // The skeleton of a geometry's bones; none without bones
+    std::option<GLT::animation::skeleton_asset> skeleton_of(std::span<GLT::procmesh::made_bone> bones);
+
+    // The joints of a mesh that follows `bones`, one each
+    GLT::render::mesh_skin skin_of(std::span<GLT::procmesh::made_bone> bones);
+
+    // What moves each point of `g`, by joint
+    std::darray<GLT::render::skin_vertex> weights_of(std::modeling::geometry& g, std::span<GLT::procmesh::made_bone> bones);
+
+    // Where the skeleton of the mesh at `mesh_path` is written: beside it ("life/shark.gmesh": "life/shark.gskel")
+    std::string skeleton_path(std::str mesh_path);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+}

@@ -1,0 +1,108 @@
+import std;
+import render::material;
+import render::mesh;
+import render::scene;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// Levels of detail made by a graph itself. The polygons of one geometry say which level they belong to (the primitive
+// integer attribute "level", 0 without one): the lod node marks what is linked into it, a merge puts the levels
+// together, and to_mesh (procmesh::output) makes a mesh of them that draws the finest up close and the others from
+// farther and farther away. A level says from where on it is shown (the primitive attribute "level_distance", in
+// meters), or leaves it to usual_size: where its triangles, or its picture's pixels, become too small to tell.
+//
+// A level may be a picture: cards of the billboard and atlas nodes (std::modeling::pictures). Each picture is a
+// material of its own, `picture_slot` names it; add_pictures gives a material library the images and an instance of the
+// engine's impostor (an atlas) or standard material (one picture) under that name, for meshes that are not exported.
+//
+// Colliders, instances and hanging pieces belong to the whole thing: only level 0's are kept.
+
+namespace GLT::procmesh {
+
+    // CONSTANTS =======================================================================================================
+
+    // The primitive attributes of a level: its number (integer) and from how far away it is shown (0: worked out)
+    compile_time std::static_str level_name = "level";
+    compile_time std::static_str level_distance_name = "level_distance";
+
+    // Distances are told for a camera with a vertical field of view of 60 degrees and a picture 1080 pixels high: 1 / tan(30)
+    compile_time f32 level_focal = 1.7320508;
+    compile_time f32 level_height = 1080.0;
+
+    // How the material of a picture is named: this and the picture's hash
+    compile_time std::static_str picture_prefix = "picture:";
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // A level of a geometry: its number, its triangles, whether it is a picture, from how far away it is shown (0:
+    // worked out) and the size on the screen it takes over at (a fraction of the height; level 0: 1)
+    struct geometry_level {
+
+        u32                                         number = 0;
+        u32                                         triangles = 0;
+        bool                                        picture = false;
+        f32                                         distance = 0.0;
+        f32                                         screen_size = 1.0;
+    }
+
+    // An image a picture's material reads: which ("color", "normal", "directions") and its pixels
+    struct picture_image {
+
+        std::static_str                             part = "";
+        std::image::rgba8                           image = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The size on the screen (a fraction of the height) of a sphere of `radius` seen from `distance`, and the distance it
+    // has a size at
+    f32 size_from(f32 distance, f32 radius);
+    f32 distance_for(f32 size, f32 radius);
+
+
+    // Makes all of `g` level `level`, shown from `distance` meters on (0: worked out). Without what belongs to level 0 only
+    // (colliders, instances, hanging pieces, sockets) when it is another level
+    void mark_level(mut std::modeling::geometry& g, u32 level, f32 distance);
+
+
+    // The levels of `g` from the finest on (at least one), each taking over at a smaller size than the one before: at its
+    // distance, or at usual_size
+    std::darray<GLT::procmesh::geometry_level> levels_of(std::modeling::geometry& g);
+
+
+    // Where a level of `triangles` triangles (or a picture whose whole height is `pixels` pixels; 0: no picture) can
+    // take over: its triangles are about 6 pixels wide there, its pixels as large as the screen's
+    f32 usual_size(u32 triangles, f32 pixels);
+
+
+    // The polygons of level `number` of `g` alone
+    std::modeling::geometry level_geometry(std::modeling::geometry& g, u32 number);
+
+
+    // The same as something without levels: a part of a bigger thing, whose own levels say when it gets simpler. Level 0 with
+    // everything that belongs to it (colliders, sockets); a level `g` doesn't have: the next finer one
+    std::modeling::geometry level_alone(std::modeling::geometry& g, u32 number);
+
+
+    // The name of the material that shows `p`: the same for the same picture
+    std::string picture_slot(std::modeling::picture& p);
+
+
+    // The material instance that shows `p` with these textures (their names)
+    GLT::render::instance_source picture_instance(std::modeling::picture& p, std::str color, std::str normal, std::str directions);
+
+
+    // The images of `p` as its material reads them: colour, normals and (of an atlas) the map of its directions
+    std::darray<GLT::procmesh::picture_image> picture_images(std::modeling::picture& p);
+
+
+    // Gives `materials` the images and the material of each picture it doesn't have yet
+    void add_pictures(mut GLT::render::material_library& materials, std::span<std::shared_ptr<std::modeling::picture>> pictures);
+
+}

@@ -217,6 +217,13 @@ namespace GLT::render {
         void set_patch_size(u32 size) mut { patch_size = size; }
 
 
+        void set_materials(std::span<std::string> names) mut {
+
+            materials.clear();
+            for (std::string& name : names) { materials.push(name.clone()); }
+        }
+
+
         std::shared_ptr<GLT::render::geometry_data> share() move {
 
             return std::shared_ptr<GLT::render::geometry_data>::make(this);
@@ -244,6 +251,12 @@ namespace GLT::render {
         GLT::render::mesh_detail& get_detail() { return detail; }
 
 
+        std::span<std::string> get_materials() { return materials.as_span(); }
+
+
+        std::str material_of(usize slot) { return if (slot < materials.length()) { materials[slot].as_str() } else { "" }; }
+
+
         std::option<GLT::render::found_field> find_field(std::str name) {
 
             for (usize s : 0..streams.length()) {
@@ -263,6 +276,7 @@ namespace GLT::render {
 
         GLT::render::topology                       primitives = GLT::render::topology::triangles;    // how the elements make primitives
         u32                                         patch_size = 3;
+        std::darray<std::string>                    materials = default;
         std::darray<GLT::render::stream>            streams = default;
         std::darray<u32>                            indices = default;
         std::darray<GLT::render::submesh>           submeshes = default;

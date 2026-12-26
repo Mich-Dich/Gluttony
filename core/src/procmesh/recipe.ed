@@ -330,6 +330,7 @@ namespace GLT::procmesh {
             .parameter_types = GLT::procmesh::setting_types<T>(),
             .setting_holds = GLT::procmesh::setting_holds<T>(),
             .gives_type = std::string::from(about.gives_type),
+            .also = std::string::from(about.also),
             .parameter_names = GLT::procmesh::setting_names<T>(),
             .owner = unsafe { cast::reinterpret<std::raw_ptr<u8>>(defaults) },
             .defaults = defaults,
@@ -639,7 +640,8 @@ namespace GLT::procmesh {
     }
 
 
-    std::result<GLT::procmesh::recipe_asset, std::text::problem> parse_recipe(std::str text) {
+    // A recipe asset of the format before YAML: `procedural_mesh { generator = "crate"; } parameters { size = 2; }`
+    private std::result<GLT::procmesh::recipe_asset, std::text::problem> parse_blocks_recipe(std::str text) {
 
         mut GLT::procmesh::recipe_asset out = GLT::procmesh::recipe_asset{};
         mut std::string block = default;            // "" between blocks
@@ -649,8 +651,9 @@ namespace GLT::procmesh {
             line += 1;
             std::str whole = raw.trim();
             if (!any_block && (whole.is_empty() || whole.starts_with("//"))) {
-                out.header.push_str(raw);
-                out.header.push_str("\n");
+                if (whole.is_empty()) { continue; }
+                if (!out.header.is_empty()) { out.header.push('\n'); }
+                out.header.push_str(whole.slice(2, whole.length()).trim());
                 continue;
             }
             std::str l = std::text::uncommented(raw).trim();
@@ -705,18 +708,38 @@ namespace GLT::procmesh {
     }
 
 
+    // A recipe asset and its file, both ways
+    private void recipe_entries(mut std::serialize::yaml& file, mut GLT::procmesh::recipe_asset& asset) {
+
+        file.comment(mut asset.header);
+        file.entry("generator", mut asset.generator);
+        file.entry("seed", mut asset.seed);
+        mut std::darray<std::graph::setting> values = default;
+        for (GLT::procmesh::recipe_value& v : asset.values) { values.push(std::graph::setting{ .name = v.name.clone(), .text = v.text.clone() }); }
+        if (!file.saving() || !values.is_empty()) { std::graph::settings_entry(mut file, "parameters", mut values); }
+        asset.values.clear();
+        for (std::graph::setting& v : values) { asset.values.push(GLT::procmesh::recipe_value{ .name = v.name.clone(), .text = v.text.clone() }); }
+    }
+
+
+    std::result<GLT::procmesh::recipe_asset, std::text::problem> parse_recipe(std::str text) {
+
+        if (std::graph::is_blocks_text(text)) { return GLT::procmesh::parse_blocks_recipe(text); }
+        mut GLT::procmesh::recipe_asset out = GLT::procmesh::recipe_asset{};
+        mut std::serialize::yaml file = std::serialize::yaml::load_text(text);
+        GLT::procmesh::recipe_entries(mut file, mut out);
+        file.close()?;
+        if (out.generator.is_empty()) { return std::error(std::text::problem::at(1, "the recipe names no generator")); }
+        return std::ok(move out);
+    }
+
+
     std::string write_recipe(GLT::procmesh::recipe_asset& asset) {
 
-        mut std::string out = asset.header.clone();
-        out.push_str(std::format(f"procedural_mesh {{\n    generator = \"{asset.generator.as_str()}\";\n    seed = {asset.seed};\n}}\n").as_str());
-        if (!asset.values.is_empty()) {
-            out.push_str("parameters {\n");
-            for (GLT::procmesh::recipe_value& v : asset.values) {
-                out.push_str(std::format(f"    {v.name.as_str()} = {v.text.as_str()};\n").as_str());
-            }
-            out.push_str("}\n");
-        }
-        return out;
+        mut GLT::procmesh::recipe_asset held = asset.clone();
+        mut std::serialize::yaml file = std::serialize::yaml::save_text();
+        GLT::procmesh::recipe_entries(mut file, mut held);
+        return file.text();
     }
 
 
@@ -752,7 +775,7 @@ namespace GLT::procmesh {
                 if (std::filesystem::write_text(header, header_text.as_str()).is_error()) { return std::error(std::format(f"{header.as_str()} can't be written")); }
                 if (std::filesystem::write_text(body, body_text.as_str()).is_error()) { return std::error(std::format(f"{body.as_str()} can't be written")); }
                 GLT::procmesh::recipe_asset asset = GLT::procmesh::recipe_asset{
-                    .header = std::format(f"// A procedural mesh: made by the generator \"{name.as_str()}\" of the game code (code/src/mesh/{name.as_str()}.ed)\n"),
+                    .header = std::format(f"A procedural mesh: made by the generator \"{name.as_str()}\" of the game code (code/src/mesh/{name.as_str()}.ed)"),
                     .generator = name.clone(),
                     .seed = 1,
                 };

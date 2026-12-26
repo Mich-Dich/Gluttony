@@ -25,7 +25,7 @@ import render::mesh;
 // The sampling and the finishing run on the application's workers, entity by entity. Assets are shared: one copy of a
 // skeleton, of an animation asset and of a mesh's joints serves every entity (animation_cache), dropped when the asset
 // changes. A clip's events (footsteps) are in the animator_state of the pass that passed them (events_of in
-// animation::graph reads them as an enum).
+// animation::player reads them as an enum).
 
 namespace GLT::animation {
 
@@ -58,6 +58,10 @@ namespace GLT::animation {
         std::hash_map<std::uuid, std::shared_ptr<GLT::animation::skeleton_asset>> skeletons = default;
         std::hash_map<std::uuid, std::shared_ptr<GLT::animation::animation_asset>> clip_sets = default;
         std::hash_map<std::uuid, std::shared_ptr<GLT::animation::mesh_joints>> joints = default;
+        // the assets the copies are of, kept loaded: what is named only by an animation graph's inputs would be read again
+        // every pass, and a change of its file would go unnoticed
+        std::hash_map<std::uuid, std::asset::ref<GLT::animation::skeleton_asset>> skeletons_held = default;
+        std::hash_map<std::uuid, std::asset::ref<GLT::animation::animation_asset>> clip_sets_held = default;
     }
 
     // STATIC VARIABLES ================================================================================================
@@ -84,7 +88,7 @@ namespace GLT::animation {
 
 
     // The shared copy of the skeleton, the animation asset or the mesh joints `r` names, loaded when it isn't (with its
-    // id); none when it can't be loaded. For the modules that play poses (animation::graph)
+    // id); none when it can't be loaded. For the modules that play poses (animation::player)
     std::option<(std::uuid, std::shared_ptr<GLT::animation::skeleton_asset>)> shared_skeleton(mut std::ecs::world& world,
         mut std::asset::registry& assets, std::asset::ref<GLT::animation::skeleton_asset>& r);
     std::option<(std::uuid, std::shared_ptr<GLT::animation::animation_asset>)> shared_clips(mut std::ecs::world& world,

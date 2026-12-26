@@ -128,7 +128,8 @@ void graph_like_edax() {
     std::string written = GLT::procmesh::write_graph(asset);
     GLT::procmesh::graph_asset again = GLT::procmesh::parse_graph(written.as_str()).expect("it reads again");
     run_time check (GLT::procmesh::write_graph(again).as_str() == written.as_str()) else f"written back the same:\n{written.as_str()}";
-    run_time check (written.as_str() == post_graph) else f"written as it was read:\n{written.as_str()}";
+    run_time check (written.as_str().starts_with("# a post\nprocedural_graph:\n  seed: 3\n") && written.as_str().contains("      size: (0.3, $height, 0.3)\n"))
+        else f"the older file is written as YAML:\n{written.as_str()}";
 
     GLT::procmesh::generator_table table = GLT::procmesh::graph_table(asset, "post.gpgraph", registry, std::none).expect("a table");
     run_time check (table.parameters.length() == 1 && table.parameters[0].max == 4.0) else "its parameter";
@@ -566,7 +567,7 @@ void values_and_points() {
     GLT::procmesh::graph_asset parted_asset = GLT::procmesh::parse_graph(parted).expect("split pins read");
     run_time check (parted_asset.links[0].part == 3 && parted_asset.nodes[1].split.length() == 1 && parted_asset.links[1].setting.as_str() == "v.y")
         else "a link from a part, a node's split pins";
-    run_time check (GLT::procmesh::write_graph(parted_asset).as_str().contains("link 2.0.z -> 3.a;") && GLT::procmesh::write_graph(parted_asset).as_str().contains("split (o0)"))
+    run_time check (GLT::procmesh::write_graph(parted_asset).as_str().contains("2.0.z -> 3.a") && GLT::procmesh::write_graph(parted_asset).as_str().contains("split: [o0]"))
         else "split pins written back";
     GLT::procmesh::graph_result z_run = run_text(parted, 3, std::none);
     run_time check (z_run.made.is_some()) else f"z of (1, 2, 3) times 10 ({z_run.problem.as_str()})";
@@ -666,7 +667,7 @@ void values_and_points() {
     GLT::procmesh::graph_asset held_asset = GLT::procmesh::parse_graph(held).expect("a comment that holds nodes reads");
     run_time check (held_asset.comments[0].holds.length() == 2 && held_asset.comments[0].holds[1] == 2 && held_asset.comments[0].text.as_str() == "Parts")
         else "the comment holds nodes 1 and 2";
-    run_time check (GLT::procmesh::write_graph(held_asset).as_str().contains("holds (1, 2) \"Parts\"")) else "holds written back";
+    run_time check (GLT::procmesh::write_graph(held_asset).as_str().contains("holds: [1, 2]")) else "holds written back";
 }
 
 // A step: a box `size` big standing on the ground, its input (if any) moved up onto it
@@ -813,7 +814,7 @@ void split_spline_points() {
     std::str made = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 list at (0, 200) {\n    operation = make;\n    type = spline_point;\n}\nnode 3 spline_point at (0, 300) {\n    point = (5, 0, 0);\n    handle_out = (0, 2, 0);\n}\nnode 4 list at (300, 200) {\n    operation = push;\n}\nlink 2 -> 4.list;\nlink 3.0.handle_out -> 4.item.handle_out;\n";
     GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(made).expect("split spline points read");
     std::string written = GLT::procmesh::write_graph(asset);
-    run_time check (written.as_str().contains("link 3.0.handle_out -> 4.item.handle_out;")) else f"written by the fields' names: {written.as_str()}";
+    run_time check (written.as_str().contains("3.0.handle_out -> 4.item.handle_out")) else f"written by the fields' names: {written.as_str()}";
     GLT::procmesh::graph_result list = run_text(made, 4, std::none);
     run_time check (list.problem.is_empty()) else f"the list: {list.problem.as_str()}";
     std::graph::value items = GLT::procmesh::value_in(list.made.clone().expect("a list")).expect("a value");
@@ -830,11 +831,11 @@ void many_ghosts() {
     std::str one = "procedural_graph {\n    seed = 1;\n    ghost = 2;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 box at (240, 0) {\n}\nnode 3 box at (480, 0) {\n}\nstep 1 -> 2;\nstep 2 -> 3;\n";
     GLT::procmesh::graph_asset single = GLT::procmesh::parse_graph(one).expect("one ghost reads");
     run_time check (single.ghosts.length() == 1 && single.ghosts[0] == 2) else "one ghost";
-    run_time check (GLT::procmesh::write_graph(single).as_str().contains("    ghost = 2;\n")) else "one ghost is written as before";
+    run_time check (GLT::procmesh::write_graph(single).as_str().contains("  ghost: 2\n")) else "one ghost is written as before";
     std::str several = "procedural_graph {\n    seed = 1;\n    ghost = (2, 3, 3);\n}\nnode 1 start at (0, 0) {\n}\nnode 2 box at (240, 0) {\n}\nnode 3 box at (480, 0) {\n}\nstep 1 -> 2;\nstep 2 -> 3;\n";
     mut GLT::procmesh::graph_asset many = GLT::procmesh::parse_graph(several).expect("several ghosts read");
     run_time check (many.ghosts.length() == 2 && many.ghosts[1] == 3) else "several ghosts, each once";
-    run_time check (GLT::procmesh::write_graph(many).as_str().contains("    ghost = (2, 3);\n")) else "several ghosts are written in brackets";
+    run_time check (GLT::procmesh::write_graph(many).as_str().contains("  ghost: (2, 3)\n")) else "several ghosts are written in brackets";
     many.remove_node(2);
     run_time check (many.ghosts.length() == 1 && many.ghosts[0] == 3) else "a removed node is no ghost";
     run_time check (GLT::procmesh::parse_graph("procedural_graph {\n    ghost = (2, x);\n}\n").is_error()) else "a ghost that isn't a node";
@@ -849,7 +850,9 @@ void enums_and_results() {
     GLT::procmesh::enum_asset read = GLT::procmesh::parse_enum(text).expect("it reads");
     run_time check (read.items.length() == 3 && read.items[0].name.as_str() == "diesel" && read.items[0].tooltip.as_str() == "Diesel engines"
         && read.items[1].tooltip.is_empty()) else "three items, the first with what it means";
-    run_time check (GLT::procmesh::enum_text(read).as_str() == text) else f"written as read: {GLT::procmesh::enum_text(read).as_str()}";
+    std::str as_yaml = "# Propulsion\nitems:\n  - name: diesel\n    tooltip: Diesel engines\n  - name: electric\n  - name: sail\n";
+    run_time check (GLT::procmesh::enum_text(read).as_str() == as_yaml) else f"written as YAML: {GLT::procmesh::enum_text(read).as_str()}";
+    run_time check (GLT::procmesh::enum_text(GLT::procmesh::parse_enum(as_yaml).expect("it reads")).as_str() == as_yaml) else "and read from it";
     run_time check (GLT::procmesh::parse_enum("item a;\nitem a;\n").is_error() && GLT::procmesh::parse_enum("item 2fast;\n").is_error()
         && GLT::procmesh::parse_enum("// nothing\n").is_error()) else "twice, not a word, no item: refused";
 
@@ -862,13 +865,13 @@ void enums_and_results() {
     std::string part_text = std::string::from(part);
     _ = std::filesystem::write_text(root / "parts" / "block.gpgraph", part_text.as_str());
     GLT::procmesh::graph_asset part_asset = GLT::procmesh::parse_graph(part_text.as_str()).expect("the part reads");
-    run_time check (part_asset.variables[0].output && GLT::procmesh::write_graph(part_asset).as_str().contains("output = true;")) else "an output variable, written back";
+    run_time check (part_asset.variables[0].output && GLT::procmesh::write_graph(part_asset).as_str().contains("output: true")) else "an output variable, written back";
 
     // the outer graph: a string parameter of the enum, a switch on it; along electric a block of 2 whose top places a sphere
     std::str outer = "procedural_graph {\n    seed = 1;\n}\nparameter drive {\n    type = string;\n    value = electric;\n    enum = \"parts/propulsion.genum\";\n}\nvariable made {\n    type = geometry;\n}\nnode 1 start at (0, 0) {\n}\nnode 2 switch at (200, 0) {\n    asset = \"parts/propulsion.genum\";\n}\nnode 3 get_variable at (100, 200) {\n    variable = \"drive\";\n}\nnode 4 box at (400, -200) {\n    size = (5, 5, 5);\n}\nnode 5 include at (400, 0) {\n    recipe = \"parts/block.gpgraph\";\n    size = 2;\n}\nnode 6 sphere at (700, 0) {\n    radius = 0.25;\n}\nnode 12 transform at (850, 0) {\n}\nnode 7 merge at (1000, 0) {\n}\nnode 8 set_variable at (1300, 0) {\n    variable = \"made\";\n}\nnode 9 output at (1600, 0) {\n}\nnode 10 get_variable at (1300, 200) {\n    variable = \"made\";\n}\nnode 11 set_variable at (700, -200) {\n    variable = \"made\";\n}\nstep 1 -> 2;\nstep 2 -> 4;\nstep 4 -> 11;\nstep 11 -> 9;\nstep 2.1 -> 5;\nstep 5 -> 6;\nstep 6 -> 12;\nstep 12 -> 7;\nstep 7 -> 8;\nstep 8 -> 9;\nlink 3 -> 2.value;\nlink 4 -> 11.0;\nlink 5.1 -> 12.translate;\nlink 6 -> 12.0;\nlink 5 -> 7.0;\nlink 12 -> 7.0;\nlink 7 -> 8.0;\nlink 10 -> 9.0;\n";
     GLT::procmesh::generator_registry registry = test_registry();
     GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(outer).expect("it reads");
-    run_time check (asset.parameters[0].enum_path.as_str() == "parts/propulsion.genum" && GLT::procmesh::write_graph(asset).as_str().contains("enum = \"parts/propulsion.genum\";"))
+    run_time check (asset.parameters[0].enum_path.as_str() == "parts/propulsion.genum" && GLT::procmesh::write_graph(asset).as_str().contains("parts/propulsion.genum"))
         else "an enum parameter, written back";
     GLT::procmesh::graph_program program = GLT::procmesh::program_in(asset, "outer.gpgraph", registry, std::none, root.clone()).expect("its nodes are there");
     run_time check (program.enums.length() == 1 && program.enums[0].items.length() == 3 && program.included[0].outputs.length() == 1)
@@ -931,6 +934,67 @@ void rays_and_ghosts() {
 }
 
 
+// drop puts points onto a surface seen along a direction, the same places on a coarse and a fine one; an included graph's
+// scatter gives the same instances for an entity without making what they look like
+void dropped_points() {
+
+    mut std::modeling::geometry fine = std::modeling::grid(std::math::vec2::make(10.0, 10.0), 40, 40);
+    mut std::modeling::geometry coarse = std::modeling::grid(std::math::vec2::make(10.0, 10.0), 2, 2);
+    for (mut std::math::vec3& p : fine.positions.as_mut_span()) { p.y = p.x * 0.5; }
+    for (mut std::math::vec3& p : coarse.positions.as_mut_span()) { p.y = p.x * 0.5; }
+    mut std::modeling::geometry points = std::modeling::geometry{};
+    points.add_point(std::math::vec3::make(2.0, 100.0, 1.0));
+    points.add_point(std::math::vec3::make(-4.0, -100.0, 3.0));
+    points.add_point(std::math::vec3::make(9.0, 0.0, 0.0));
+    mut std::modeling::geometry others = points.clone();
+    std::darray<bool> met = std::modeling::drop_points(mut points, fine, std::math::vec3::make(0.0, -2.0, 0.0), "ground");
+    std::modeling::drop_points(mut others, coarse, std::math::vec3::make(0.0, -1.0, 0.0), "");
+    run_time check (met[0] && met[1] && !met[2]) else "two are over it";
+    run_time check ((points.positions[0].y - 1.0).abs() < 1.0e-4 && (points.positions[1].y + 2.0).abs() < 1.0e-4 && points.positions[2].y == 0.0)
+        else f"they lie on it: {points.positions[0].y} {points.positions[1].y} {points.positions[2].y}";
+    run_time check ((others.positions[0].y - 1.0).abs() < 1.0e-4 && (others.positions[1].y + 2.0).abs() < 1.0e-4) else "and on the coarse one at the same places";
+    std::math::vec3 n = points.get_vec3(points.find(std::modeling::owner::point, "ground"), 0);
+    run_time check ((n.y - 0.894427).abs() < 1.0e-3 && n.x < 0.0) else f"its normal: {n.x} {n.y} {n.z}";
+    // a formula reads the old value of the attribute it sets
+    std::array<std::static_str, 2> formulas = ["@index + 1", "@k * 10"];
+    for (std::static_str formula : formulas) {
+        GLT::procmesh::formula_attribute(mut points, std::modeling::owner::point, "k", 1, formula, [0.0, 0.0, 0.0, 0.0]).expect("worked out");
+    }
+    run_time check (points.get_f32(points.find(std::modeling::owner::point, "k"), 1) == 20.0) else "ten times what it was";
+    points.keep_points(met.as_span());
+    run_time check (points.point_count() == 2) else "only those that met something";
+
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"glt-procmesh-drop-{std::uuid::time_ordered().to_text().as_str()}").as_str();
+    std::filesystem::create_directories(root).expect("a folder");
+    std::filesystem::write_text(root / "piece.gpgraph", "procedural_graph:\n  seed: 1\nnodes:\n  - {id: 1, kind: start}\n  - {id: 2, kind: box}\n  - {id: 3, kind: output}\nsteps: [1 -> 2, 2 -> 3]\nlinks: [2 -> 3.0]\n").expect("written");
+    std::filesystem::write_text(root / "spread.gpgraph", "procedural_graph:\n  seed: 1\nnodes:\n  - {id: 1, kind: start}\n  - {id: 2, kind: input}\n  - {id: 3, kind: input, settings: {index: 1}}\n  - {id: 4, kind: random_points, settings: {count: 30, size: \"= (4, 0, 4)\"}}\n  - {id: 5, kind: drop}\n  - {id: 6, kind: instance, settings: {recipe: \"piece.gpgraph\", variants: 3}}\n  - {id: 7, kind: output}\nsteps: [1 -> 2, 2 -> 3, 3 -> 4, 4 -> 5, 5 -> 6, 6 -> 7]\nlinks: [4 -> 5.0, 2 -> 5.1, 3 -> 6.0, 5 -> 6.1, 6 -> 7.0]\n").expect("written");
+    std::static_str outer = "procedural_graph:\n  seed: 1\nnodes:\n  - {id: 1, kind: start}\n  - {id: 2, kind: grid, settings: {size: \"= (6, 6)\"}}\n  - {id: 3, kind: include, settings: {recipe: \"piece.gpgraph\"}}\n  - {id: 4, kind: include, settings: {recipe: \"spread.gpgraph\"}}\n  - {id: 5, kind: output}\nsteps: [1 -> 2, 2 -> 3, 3 -> 4, 4 -> 5]\nlinks: [2 -> 4.0, 3 -> 4.0, 4 -> 5.0]\n";
+    mut GLT::procmesh::generator_registry registry = GLT::procmesh::generator_registry::make();
+    GLT::procmesh::register_builtin_nodes(mut registry);
+    GLT::procmesh::graph_program program = GLT::procmesh::program_in(GLT::procmesh::parse_graph(outer).expect("it reads"), "outer.gpgraph", registry, std::none, root.clone()).expect("its nodes");
+    run_time check (program.only_shown.length() == 1 && program.only_shown[0] == 3) else "the piece only shows what the copies look like";
+    mut std::array<usize, 2> made = [0, 0];
+    mut std::array<usize, 2> meshes = [0, 0];
+    for (usize k : 0..2) {
+        mut GLT::procmesh::graph_cache cache = GLT::procmesh::graph_cache{};
+        mut GLT::procmesh::context ctx = GLT::procmesh::context::make(1);
+        ctx.for_entity = k == 1;
+        GLT::procmesh::graph_result got = GLT::procmesh::evaluate_graph(program, std::darray<GLT::script::field_value>{}.as_span(), 0, mut cache, mut ctx);
+        run_time check (got.problem.is_empty()) else f"it builds: {got.problem.as_str()}";
+        mut std::modeling::geometry g = got.made.clone().expect("made");
+        if (k == 0) { run_time check (g.primitive_count() == 180) else f"thirty boxes to see ({g.primitive_count()})"; }
+        std::darray<GLT::procmesh::placed_instance> placed = GLT::procmesh::take_instances(mut g);
+        made[k] = placed.length();
+        mut std::darray<u64> seeds = default;
+        for (GLT::procmesh::placed_instance& p : placed) { if (!seeds.contains(p.seed)) { seeds.push(p.seed); } }
+        meshes[k] = seeds.length();
+    }
+    run_time check (made[0] == 30 && made[1] == 30) else f"thirty instances both ways ({made[0]}, {made[1]})";
+    run_time check (meshes[0] <= 3 && meshes[0] == meshes[1]) else f"that share three meshes ({meshes[0]}, {meshes[1]})";
+    _ = std::filesystem::remove_all(root);
+}
+
+
 // The mesh's default material: read from the graph's block and written back; a graph without one writes none
 void default_material() {
 
@@ -938,10 +1002,10 @@ void default_material() {
     GLT::procmesh::graph_asset asset = GLT::procmesh::parse_graph(with_one).expect("a graph with a material reads");
     run_time check (asset.material.as_str() == "game:boat_machinery") else f"the material read: {asset.material.as_str()}";
     std::string written = GLT::procmesh::write_graph(asset);
-    run_time check (written.as_str().contains("    material = \"game:boat_machinery\";")) else f"written back: {written.as_str()}";
+    run_time check (written.as_str().contains("  material: \"game:boat_machinery\"\n")) else f"written back: {written.as_str()}";
     std::str without = "procedural_graph {\n    seed = 1;\n}\nnode 1 start at (0, 0) {\n}\n";
     GLT::procmesh::graph_asset plain = GLT::procmesh::parse_graph(without).expect("a graph without one reads");
-    run_time check (plain.material.is_empty() && !GLT::procmesh::write_graph(plain).as_str().contains("material =")) else "no material, none written";
+    run_time check (plain.material.is_empty() && !GLT::procmesh::write_graph(plain).as_str().contains("material:")) else "no material, none written";
 }
 
 
@@ -1382,6 +1446,7 @@ i32 main() {
     live_in_game();
     values_and_points();
     includes();
+    dropped_points();
     shaped_copies();
     reroutes_and_spline_lists();
     many_ghosts();
